@@ -20,8 +20,14 @@ export class OrderService {
     if (!customer || customer.deletedAt) {
       throw new BadRequestException('Không tìm thấy thông tin hồ sơ khách hàng liên kết với tài khoản này');
     }
-    if (customer.status !== 'ACTIVE') {
+    if (customer.status === 'BLOCKED') {
       throw new BadRequestException('Hồ sơ khách hàng của bạn đang bị khóa');
+    }
+    if (customer.status === 'INACTIVE') {
+      throw new BadRequestException('Hồ sơ khách hàng của bạn đã ngưng hoạt động');
+    }
+    if (customer.status !== 'ACTIVE') {
+      throw new BadRequestException('Hồ sơ khách hàng của bạn đang không hoạt động');
     }
     return customer.id;
   }
@@ -78,7 +84,6 @@ export class OrderService {
       const newAddr = await prisma.address.create({
         data: {
           addressLine1: dto.pickupAddress.addressLine1,
-          addressLine2: dto.pickupAddress.addressLine2 || null,
           ward: resolved.ward,
           province: resolved.province,
           country: dto.pickupAddress.country || 'Vietnam',
@@ -123,7 +128,6 @@ export class OrderService {
       const newAddr = await prisma.address.create({
         data: {
           addressLine1: dto.deliveryAddress.addressLine1,
-          addressLine2: dto.deliveryAddress.addressLine2 || null,
           ward: resolved.ward,
           province: resolved.province,
           country: dto.deliveryAddress.country || 'Vietnam',
@@ -289,10 +293,10 @@ export class OrderService {
           receiverName: resolvedReceiverName,
           receiverPhone: resolvedReceiverPhone,
 
-          shippingFee: pricing.shippingFee,
-          insuranceFee: pricing.insuranceFee,
-          codAmount: dto.codAmount || 0,
-          totalAmount: pricing.totalAmount,
+          estimatedShippingFee: pricing.shippingFee,
+          estimatedInsuranceFee: pricing.insuranceFee,
+          estimatedCodAmount: dto.codAmount || 0,
+          estimatedTotalAmount: pricing.totalAmount,
           estimatedDistance: distanceKm,
           estimatedDuration: durationMin,
           pricingVersion: pricing.pricingVersion,
@@ -325,9 +329,9 @@ export class OrderService {
       await tx.orderPayment.create({
         data: {
           orderId: order.id,
-          shippingFee: pricing.shippingFee,
-          insuranceFee: pricing.insuranceFee,
-          codAmount: dto.codAmount || 0,
+          finalShippingFee: pricing.shippingFee,
+          finalInsuranceFee: pricing.insuranceFee,
+          finalCodAmount: dto.codAmount || 0,
           feePayer: dto.feePayer,
           paymentMethod: dto.paymentMethod,
           paymentStatus: 'UNPAID',
@@ -794,5 +798,60 @@ export class OrderService {
     }
 
     return nearestFacilityId;
+  }
+
+  /**
+   * Process payment for an order
+   */
+  public async payOrder(orderId: string, paymentMethod: string, userId: string, userRoles: string[]) {
+    const order = await prisma.order.findUnique({
+      where: { id: orderId },
+      include: { payment: true, customer: { include: { user: true } } },
+    });
+
+    if (!order || order.deletedAt) {
+      throw new NotFoundException('Không tìm thấy đơn hàng');
+    }
+
+    // Verify ownership for customer role
+    if (userRoles.includes('CUSTOMER') && !userRoles.includes('ADMIN') && !userRoles.includes('STAFF')) {
+      const customerId = await this.getCustomerIdByUserId(userId);
+      if (order.customerId !== customerId) {
+        throw new ForbiddenException('Bạn không có quyền thực hiện thao tác này');
+      }
+    }
+
+    if (!order.payment) {
+      throw new BadRequestException('Không tìm thấy thông tin thanh toán của đơn hàng');
+    }
+
+    if (order.payment.paymentStatus === 'PAID') {
+      throw new BadRequestException('Đơn hàng này đã được thanh toán trước đó');
+    }
+
+    // Validate payment method
+    const validMethods = ['CASH', 'BANK_TRANSFER', 'E_WALLET', 'COD'];
+    if (!validMethods.includes(paymentMethod)) {
+      throw new BadRequestException('Phương thức thanh toán không hợp lệ');
+    }
+
+    // Update payment status to PAID
+    const updatedPayment = await prisma.orderPayment.update({
+      where: { id: order.payment.id },
+      data: {
+        paymentStatus: 'PAID',
+        paymentMethod: paymentMethod as any,
+      },
+    });
+
+    console.log(`💳 [PAYMENT] Order ${order.orderCode} paid via ${paymentMethod} by user ${userId}`);
+    return {
+      orderId: order.id,
+      orderCode: order.orderCode,
+      paymentStatus: updatedPayment.paymentStatus,
+      paymentMethod: updatedPayment.paymentMethod,
+      shippingFee: updatedPayment.finalShippingFee,
+      codAmount: updatedPayment.finalCodAmount,
+    };
   }
 }

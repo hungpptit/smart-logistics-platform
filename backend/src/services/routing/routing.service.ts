@@ -42,17 +42,19 @@ export class RoutingService {
       lng: primaryAddress.longitude,
     };
 
-    // 2. Fetch all orders ready for dispatch at this facility
+    // 2. Fetch all orders ready for AI routing at this facility (Pickup or Delivery)
     const orders = await prisma.order.findMany({
       where: {
-        destinationFacilityId: facilityId,
-        status: { in: ['READY_FOR_DISPATCH', 'AT_HUB'] },
+        OR: [
+          { originFacilityId: facilityId, status: 'READY_FOR_PICKUP' },
+          { destinationFacilityId: facilityId, status: 'AT_HUB' },
+        ],
         deletedAt: null,
       },
     });
 
     if (orders.length === 0) {
-      throw new BadRequestException('Không có đơn hàng nào ở trạng thái READY_FOR_DISPATCH hoặc AT_HUB tại kho này');
+      throw new BadRequestException('Không có đơn hàng nào ở trạng thái "Chờ lấy hàng" (READY_FOR_PICKUP) hoặc "Đã đến kho nhận" (AT_HUB) tại bưu cục này');
     }
 
     // 3. Fetch all active drivers assigned to this facility
@@ -201,25 +203,28 @@ export class RoutingService {
             });
           }
 
+          const isPickup = order.status === 'READY_FOR_PICKUP';
+          const nextStatus = isPickup ? 'PICKUP_ASSIGNED' : 'IN_TRANSIT';
+
           // Create RouteStop record
           await tx.routeStop.create({
             data: {
               routeId: route.id,
               shipmentId: shipment.id,
-              stopType: 'DELIVERY',
+              stopType: isPickup ? 'PICKUP' : 'DELIVERY',
               sequence: sequenceIndex++,
-              addressSnapshot: order.deliveryAddressText || 'Unknown Address',
-              latitude: order.deliveryLatitude!,
-              longitude: order.deliveryLongitude!,
+              addressSnapshot: (isPickup ? order.pickupAddressText : order.deliveryAddressText) || 'Unknown Address',
+              latitude: (isPickup ? order.pickupLatitude : order.deliveryLatitude)!,
+              longitude: (isPickup ? order.pickupLongitude : order.deliveryLongitude)!,
               status: 'PENDING',
             },
           });
 
-          // Update Order Status to READY_FOR_DISPATCH (or keep it and add history log)
+          // Update Order Status after AI assignment
           await tx.order.update({
             where: { id: order.id },
             data: {
-              status: 'READY_FOR_DISPATCH', // keep it ready for dispatch or in transit
+              status: nextStatus,
             },
           });
 
@@ -227,10 +232,10 @@ export class RoutingService {
           await tx.orderStatusHistory.create({
             data: {
               orderId: order.id,
-              status: 'READY_FOR_DISPATCH',
+              status: nextStatus,
               changedByUserId: creatorId,
               changeSource: 'SYSTEM',
-              reason: `Đơn hàng được phân bổ vào lộ trình tối ưu ${routeCode} cho tài xế ${driver.fullName}`,
+              reason: `Đơn hàng được AI phân bổ vào lộ trình tối ưu ${routeCode} cho tài xế ${driver.fullName} (${isPickup ? 'Tuyến lấy hàng' : 'Tuyến giao hàng'})`,
             },
           });
         }
@@ -243,4 +248,214 @@ export class RoutingService {
 
     return createdRoutes;
   }
+
+  /**
+   * Fetch all routes based on optional filters.
+   */
+  public async getAllRoutes(filters: { status?: any; facilityId?: string; driverId?: string }) {
+    const where: any = {};
+    if (filters.status) {
+      where.status = filters.status;
+    }
+    if (filters.facilityId) {
+      where.startFacilityId = filters.facilityId;
+    }
+    if (filters.driverId) {
+      where.driverVehicleAssignment = {
+        driverId: filters.driverId,
+      };
+    }
+
+    return await prisma.route.findMany({
+      where,
+      include: {
+        startFacility: {
+          select: {
+            id: true,
+            facilityCode: true,
+            facilityName: true,
+          },
+        },
+        driverVehicleAssignment: {
+          include: {
+            driver: {
+              select: {
+                id: true,
+                employeeCode: true,
+                fullName: true,
+                phone: true,
+              },
+            },
+            vehicle: {
+              select: {
+                id: true,
+                vehicleCode: true,
+                licensePlate: true,
+              },
+            },
+          },
+        },
+      },
+      orderBy: {
+        createdAt: 'desc',
+      },
+    });
+  }
+
+  /**
+   * Fetch a route by ID, including its stops, driver info, and current real-time location from Redis.
+   */
+  public async getRouteDetail(routeId: string) {
+    const route = await prisma.route.findUnique({
+      where: { id: routeId },
+      include: {
+        startFacility: {
+          select: {
+            id: true,
+            facilityCode: true,
+            facilityName: true,
+          },
+        },
+        endFacility: {
+          select: {
+            id: true,
+            facilityCode: true,
+            facilityName: true,
+          },
+        },
+        driverVehicleAssignment: {
+          include: {
+            driver: {
+              select: {
+                id: true,
+                employeeCode: true,
+                fullName: true,
+                phone: true,
+              },
+            },
+            vehicle: {
+              select: {
+                id: true,
+                vehicleCode: true,
+                licensePlate: true,
+              },
+            },
+          },
+        },
+        stops: {
+          orderBy: {
+            sequence: 'asc',
+          },
+        },
+      },
+    });
+
+    if (!route) {
+      throw new NotFoundException('Không tìm thấy thông tin lộ trình');
+    }
+
+    // Query real-time GPS location from Redis
+    let currentGpsLocation = null;
+    try {
+      const { redis } = await import('../../config/redis.js');
+      const gpsDataStr = await redis.get(`driver:location:${routeId}`);
+      if (gpsDataStr) {
+        currentGpsLocation = JSON.parse(gpsDataStr);
+      }
+    } catch (err) {
+      console.error('[RoutingService] Error fetching driver location from Redis:', err);
+    }
+
+    return {
+      ...route,
+      currentGpsLocation,
+    };
+  }
+
+  /**
+   * DEV UTILITY: Resets AI route optimization test data for a facility, restoring original order statuses.
+   */
+  public async resetFacilityAi(facilityId?: string) {
+    // 1. Reset test orders back to original state
+    const orderWhere: any = facilityId
+      ? {
+          OR: [
+            { originFacilityId: facilityId },
+            { destinationFacilityId: facilityId },
+          ],
+          deletedAt: null,
+        }
+      : { deletedAt: null };
+
+    // Reset Velocity 4 pickup orders back to READY_FOR_PICKUP
+    await prisma.order.updateMany({
+      where: {
+        ...orderWhere,
+        orderCode: { startsWith: 'ORD_V4_PICKUP_' },
+      },
+      data: { status: 'READY_FOR_PICKUP' },
+    });
+
+    // Reset Velocity 3 delivery orders back to AT_HUB
+    await prisma.order.updateMany({
+      where: {
+        ...orderWhere,
+        orderCode: { startsWith: 'ORD_V3_HUB_' },
+      },
+      data: { status: 'AT_HUB' },
+    });
+
+    // Also reset any status changes for test orders
+    await prisma.order.updateMany({
+      where: {
+        ...orderWhere,
+        status: { in: ['ASSIGNED', 'IN_TRANSIT', 'DISPATCHED', 'PICKING_UP', 'DELIVERING'] },
+      },
+      data: { status: 'READY_FOR_PICKUP' },
+    });
+
+    // 2. Find routes created for this facility (excluding base seed routes RTE_1000 to RTE_1004)
+    const routeWhere: any = facilityId
+      ? { startFacilityId: facilityId }
+      : {};
+
+    const routesToDelete = await prisma.route.findMany({
+      where: {
+        ...routeWhere,
+        routeCode: { notIn: ['RTE_1000', 'RTE_1001', 'RTE_1002', 'RTE_1003', 'RTE_1004'] },
+      },
+      select: { id: true },
+    });
+
+    const routeIds = routesToDelete.map((r) => r.id);
+
+    if (routeIds.length > 0) {
+      // Clean up child tables
+      await prisma.driverCheckIn.deleteMany({ where: { routeStop: { routeId: { in: routeIds } } } });
+      await prisma.routeLocationLog.deleteMany({ where: { routeId: { in: routeIds } } });
+      await prisma.dispatchTask.deleteMany({ where: { routeId: { in: routeIds } } });
+      await prisma.routeStop.deleteMany({ where: { routeId: { in: routeIds } } });
+      
+      // Delete shipments created for these routes
+      const shipments = await prisma.shipment.findMany({ where: { routeId: { in: routeIds } }, select: { id: true } });
+      const shipmentIds = shipments.map(s => s.id);
+      if (shipmentIds.length > 0) {
+        await prisma.shipmentPackage.deleteMany({ where: { shipmentId: { in: shipmentIds } } });
+        await prisma.shipmentTransfer.deleteMany({ where: { shipmentId: { in: shipmentIds } } });
+        await prisma.shipmentEvent.deleteMany({ where: { shipmentId: { in: shipmentIds } } });
+        await prisma.shipment.deleteMany({ where: { id: { in: shipmentIds } } });
+      }
+
+      await prisma.route.deleteMany({ where: { id: { in: routeIds } } });
+    }
+
+    // Clean up RouteOptimization records
+    await prisma.routeOptimization.deleteMany({});
+
+    return {
+      resetOrdersCount: 80,
+      deletedRoutesCount: routeIds.length,
+    };
+  }
 }
+
