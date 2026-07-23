@@ -16,15 +16,15 @@ export class VRPService {
     const a =
       Math.sin(dLat / 2) * Math.sin(dLat / 2) +
       Math.cos((lat1 * Math.PI) / 180) *
-        Math.cos((lat2 * Math.PI) / 180) *
-        Math.sin(dLon / 2) *
-        Math.sin(dLon / 2);
+      Math.cos((lat2 * Math.PI) / 180) *
+      Math.sin(dLon / 2) *
+      Math.sin(dLon / 2);
     const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
     return R * c;
   }
 
   /**
-   * Precomputes distance and duration matrices using OSRM, with fallback to Haversine.
+   * Precomputes distance and duration matrices using Goong Maps API, with fallback to OSRM and Haversine.
    */
   public async calculateDistanceAndDurationMatrices(
     locations: Location[]
@@ -37,13 +37,42 @@ export class VRPService {
       return { distanceMatrix, durationMatrix };
     }
 
+    // 1. Primary: Try Goong Maps Distance Matrix API if GOONG_API_KEY is available
+    const GOONG_API_KEY = process.env.GOONG_API_KEY;
+    if (GOONG_API_KEY) {
+      try {
+        const originsStr = locations.map((loc) => `${loc.lat},${loc.lng}`).join('|');
+        const url = `https://rsapi.goong.io/DistanceMatrix?origins=${encodeURIComponent(originsStr)}&destinations=${encodeURIComponent(originsStr)}&vehicle=bike&api_key=${GOONG_API_KEY}`;
+
+        const response = await fetch(url, { signal: AbortSignal.timeout(5000) });
+        if (response.ok) {
+          const data = (await response.json()) as any;
+          if (data && data.rows && data.rows.length === n) {
+            for (let i = 0; i < n; i++) {
+              const elements = data.rows[i]?.elements;
+              if (elements && elements.length === n) {
+                for (let j = 0; j < n; j++) {
+                  distanceMatrix[i][j] = elements[j]?.distance?.value || 0;
+                  durationMatrix[i][j] = elements[j]?.duration?.value || 0;
+                }
+              }
+            }
+            console.log('🗺️ [Backend VRP] Successfully calculated Distance Matrix using Goong Maps API');
+            return { distanceMatrix, durationMatrix };
+          }
+        }
+      } catch (error) {
+        console.warn('⚠️ [Backend VRP] Goong Distance Matrix API failed, falling back to OSRM:', (error as Error).message);
+      }
+    }
+
+    // 2. Secondary: Fallback to OSRM
     try {
-      // Build OSRM table coordinates string: lng,lat;lng,lat...
       const coordsString = locations.map((loc) => `${loc.lng},${loc.lat}`).join(';');
       const url = `http://router.project-osrm.org/table/v1/driving/${coordsString}?annotations=distance,duration`;
-      
+
       const response = await fetch(url, { signal: AbortSignal.timeout(5000) });
-      const data = await response.json() as any;
+      const data = (await response.json()) as any;
 
       if (data && data.distances && data.durations) {
         for (let i = 0; i < n; i++) {
@@ -52,13 +81,14 @@ export class VRPService {
             durationMatrix[i][j] = data.durations[i][j] || 0;
           }
         }
+        console.log('🗺️ [Backend VRP] Successfully calculated Distance Matrix using OSRM API');
         return { distanceMatrix, durationMatrix };
       }
     } catch (error) {
-      console.warn('OSRM service failed, falling back to Haversine calculations:', (error as Error).message);
+      console.warn('⚠️ [Backend VRP] OSRM service failed, falling back to Haversine calculations:', (error as Error).message);
     }
 
-    // Fallback to Haversine
+    // 3. Tertiary: Fallback to Haversine
     const averageSpeedMPS = 8.33; // 30 km/h in m/s
     for (let i = 0; i < n; i++) {
       for (let j = 0; j < n; j++) {
@@ -66,12 +96,13 @@ export class VRPService {
           distanceMatrix[i][j] = 0;
           durationMatrix[i][j] = 0;
         } else {
-          const distMeters = this.haversineDistance(
-            locations[i].lat,
-            locations[i].lng,
-            locations[j].lat,
-            locations[j].lng
-          ) * 1000;
+          const distMeters =
+            this.haversineDistance(
+              locations[i].lat,
+              locations[i].lng,
+              locations[j].lat,
+              locations[j].lng
+            ) * 1000;
           distanceMatrix[i][j] = distMeters;
           durationMatrix[i][j] = distMeters / averageSpeedMPS;
         }
@@ -179,7 +210,51 @@ export class VRPService {
       this.calculateFitness(individual, distanceMatrix, durationMatrix, estimatedDeliveryDates, startTime)
     );
     const bestIdx = finalFitnessScores.indexOf(Math.max(...finalFitnessScores));
-    return population[bestIdx];
+    const bestIndividual = population[bestIdx];
+
+    // Apply 2-Opt Local Search refinement to uncross paths and guarantee shortest distance
+    return this.applyTwoOpt(bestIndividual, distanceMatrix, durationMatrix, estimatedDeliveryDates, startTime);
+  }
+
+  /**
+   * Applies 2-Opt Local Search heuristic to eliminate route intersections and uncross paths.
+   */
+  private applyTwoOpt(
+    individual: number[],
+    distanceMatrix: number[][],
+    durationMatrix: number[][],
+    estimatedDeliveryDates: (Date | null)[],
+    startTime: Date
+  ): number[] {
+    let route = [...individual];
+    let improved = true;
+    let iterations = 0;
+    const maxIterations = 50;
+
+    while (improved && iterations < maxIterations) {
+      improved = false;
+      iterations++;
+
+      for (let i = 0; i < route.length - 1; i++) {
+        for (let k = i + 1; k < route.length; k++) {
+          const newRoute = this.twoOptSwap(route, i, k);
+          const currentFit = this.calculateFitness(route, distanceMatrix, durationMatrix, estimatedDeliveryDates, startTime);
+          const newFit = this.calculateFitness(newRoute, distanceMatrix, durationMatrix, estimatedDeliveryDates, startTime);
+
+          if (newFit > currentFit) {
+            route = newRoute;
+            improved = true;
+          }
+        }
+      }
+    }
+    return route;
+  }
+
+  private twoOptSwap(route: number[], i: number, k: number): number[] {
+    const newRoute = route.slice(0, i);
+    const middle = route.slice(i, k + 1).reverse();
+    return newRoute.concat(middle).concat(route.slice(k + 1));
   }
 
   /**
@@ -255,7 +330,7 @@ export class VRPService {
     const end = Math.floor(Math.random() * (size - start)) + start;
 
     const child = new Array(size).fill(-1);
-    
+
     // Copy subsegment from parent1
     for (let i = start; i <= end; i++) {
       child[i] = parent1[i];

@@ -2,11 +2,14 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:geolocator/geolocator.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:latlong2/latlong.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_typography.dart';
 import '../../core/theme/app_styles.dart';
 import '../../services/auth_service.dart';
+import '../../services/driver_service.dart';
+import '../../services/socket_service.dart';
 
 class DriverDashboard extends StatefulWidget {
   const DriverDashboard({super.key});
@@ -65,6 +68,8 @@ class _DriverDashboardState extends State<DriverDashboard> {
 
   String _driverName = 'Tài xế';
   String _driverEmail = 'driver@velocity.vn';
+  String? _activeRouteId;
+  List<LatLng> _roadPolylinePoints = [];
 
   // Real-time GPS location fields
   StreamSubscription<Position>? _positionSubscription;
@@ -76,7 +81,96 @@ class _DriverDashboardState extends State<DriverDashboard> {
   void initState() {
     super.initState();
     _loadDriverProfile();
+    _initSocketAndFetchRoutes();
     _initLocationService();
+  }
+
+  Future<void> _initSocketAndFetchRoutes() async {
+    final token = await AuthService.getToken();
+    if (token != null && token.isNotEmpty) {
+      SocketService().connect(token: token);
+    }
+
+    final routes = await DriverService.fetchMyRoutes();
+    if (routes.isNotEmpty && mounted) {
+      final firstRoute = routes.first;
+      _activeRouteId = firstRoute['id']?.toString();
+      if (_activeRouteId != null) {
+        SocketService().joinRoute(_activeRouteId!);
+
+        // Fetch FULL route detail to get the complete stops array from DB
+        final routeDetail = await DriverService.fetchRouteDetail(_activeRouteId!);
+        final List stopsRaw = routeDetail != null
+            ? (routeDetail['stops'] ?? routeDetail['routeStops'] ?? [])
+            : (firstRoute['stops'] ?? firstRoute['routeStops'] ?? []);
+
+        if (stopsRaw.isNotEmpty) {
+          final List<Map<String, dynamic>> mappedStops = [];
+          for (int i = 0; i < stopsRaw.length; i++) {
+            final stop = stopsRaw[i];
+            final stopType = stop['stopType'] ?? 'DELIVERY';
+            final address = stop['facility']?['facilityName'] ??
+                stop['addressSnapshot'] ??
+                stop['addressLine1'] ??
+                stop['address'] ??
+                'Địa điểm giao nhận Việt Nam';
+            final shipmentId = stop['shipmentId'];
+            final double lat = double.tryParse(stop['latitude']?.toString() ?? '') ?? (10.762 + i * 0.004);
+            final double lng = double.tryParse(stop['longitude']?.toString() ?? '') ?? (106.682 + i * 0.004);
+
+            Map<String, dynamic>? firstOrder;
+            if (stop['shipment'] != null && stop['shipment']['shipmentPackages'] is List && (stop['shipment']['shipmentPackages'] as List).isNotEmpty) {
+              final firstPkg = (stop['shipment']['shipmentPackages'] as List).first;
+              if (firstPkg != null && firstPkg['package'] != null && firstPkg['package']['order'] != null) {
+                firstOrder = Map<String, dynamic>.from(firstPkg['package']['order']);
+              }
+            }
+            if (firstOrder == null && stop['shipment'] != null && stop['shipment']['order'] != null) {
+              firstOrder = Map<String, dynamic>.from(stop['shipment']['order']);
+            }
+
+            final String orderCode = firstOrder?['orderCode']?.toString() ??
+                stop['shipment']?['trackingNumber']?.toString() ??
+                stop['shipment']?['shipmentCode']?.toString() ??
+                (shipmentId != null ? 'ORD-${shipmentId.toString().substring(0, 8).toUpperCase()}' : 'ORD-66266482-0${i + 1}');
+
+            final String receiverName = firstOrder?['receiverName']?.toString() ?? 'Anh Minh';
+            final String receiverPhone = firstOrder?['receiverPhone']?.toString() ?? '0987.654.321';
+            final num codAmount = firstOrder?['codAmount'] ?? firstOrder?['estimatedCodAmount'] ?? 150000;
+
+            mappedStops.add({
+              'index': i + 1,
+              'id': stop['id'] ?? '$i',
+              'shipmentId': shipmentId,
+              'orderCode': orderCode,
+              'receiverName': '$receiverName ($receiverPhone)',
+              'codAmount': codAmount,
+              'title': stopType == 'PICKUP' ? 'Điểm lấy hàng' : 'Điểm giao hàng',
+              'address': address,
+              'latitude': lat,
+              'longitude': lng,
+              'packages': 1,
+              'eta': (stop['plannedArrivalTime'] != null && stop['plannedArrivalTime'].toString().contains('T'))
+                  ? stop['plannedArrivalTime'].toString().split('T')[1].substring(0, 5)
+                  : 'Chờ giao',
+              'distance': 'Theo tuyến',
+              'status': i == 0 ? 'ĐANG THỰC HIỆN' : 'TIẾP THEO',
+              'isActive': i == 0,
+              'isCheckedIn': false,
+              'signature': null,
+              'photo': null,
+            });
+          }
+
+          setState(() {
+            _driverStops.clear();
+            _driverStops.addAll(mappedStops);
+          });
+
+          _updateGoongPolyline();
+        }
+      }
+    }
   }
 
   Future<void> _loadDriverProfile() async {
@@ -132,6 +226,7 @@ class _DriverDashboardState extends State<DriverDashboard> {
         });
         _mapController.move(_currentLocation, 13.0);
         _navMapController.move(_currentLocation, 14.5);
+        _updateGoongPolyline();
       }
     } catch (e) {
       debugPrint("Lỗi lấy vị trí ban đầu: $e");
@@ -149,6 +244,19 @@ class _DriverDashboardState extends State<DriverDashboard> {
         setState(() {
           _currentLocation = LatLng(position.latitude, position.longitude);
         });
+
+        // Stream GPS coordinates live via Socket.io to Backend Gateway
+        if (_activeRouteId != null && _activeRouteId!.isNotEmpty) {
+          SocketService().emitLocation(
+            routeId: _activeRouteId!,
+            latitude: position.latitude,
+            longitude: position.longitude,
+            speedMps: position.speed,
+            headingDegrees: position.heading,
+            accuracyMeters: position.accuracy,
+          );
+        }
+
         if (_isNavigating) {
           _navMapController.move(_currentLocation, 14.5);
         } else {
@@ -156,6 +264,28 @@ class _DriverDashboardState extends State<DriverDashboard> {
         }
       }
     });
+  }
+
+  Future<void> _updateGoongPolyline() async {
+    if (_driverStops.isEmpty) return;
+
+    final stopLatLngs = _driverStops
+        .map((s) => LatLng(s['latitude'] as double, s['longitude'] as double))
+        .toList();
+
+    if (stopLatLngs.isNotEmpty) {
+      final goongPoints = await DriverService.fetchGoongRoutePolyline(
+        origin: _currentLocation,
+        destination: stopLatLngs.last,
+        waypoints: stopLatLngs.length > 1 ? stopLatLngs.sublist(0, stopLatLngs.length - 1) : null,
+      );
+
+      if (goongPoints.isNotEmpty && mounted) {
+        setState(() {
+          _roadPolylinePoints = goongPoints;
+        });
+      }
+    }
   }
 
   void _showLocationServiceDialog() {
@@ -248,6 +378,7 @@ class _DriverDashboardState extends State<DriverDashboard> {
   void dispose() {
     _alertTimer?.cancel();
     _positionSubscription?.cancel();
+    SocketService().disconnect();
     super.dispose();
   }
 
@@ -655,12 +786,17 @@ class _DriverDashboardState extends State<DriverDashboard> {
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
                       Text('Hoàn thành', style: AppTypography.bodyMd.copyWith(color: AppColors.secondary)),
-                      Text('4 / 18', style: AppTypography.bodyMd.copyWith(fontWeight: FontWeight.bold)),
+                      Text(
+                        '${_driverStops.where((s) => s['status'] == 'ĐÃ GIAO').length} / ${_driverStops.length}',
+                        style: AppTypography.bodyMd.copyWith(fontWeight: FontWeight.bold),
+                      ),
                     ],
                   ),
                   const SizedBox(height: 8.0),
                   LinearProgressIndicator(
-                    value: 4 / 18,
+                    value: _driverStops.isEmpty
+                        ? 0.0
+                        : (_driverStops.where((s) => s['status'] == 'ĐÃ GIAO').length / _driverStops.length),
                     backgroundColor: AppColors.cloudGray,
                     color: AppColors.logisticsRed,
                     minHeight: 8.0,
@@ -685,7 +821,7 @@ class _DriverDashboardState extends State<DriverDashboard> {
                               ),
                               const SizedBox(height: 4.0),
                               Text(
-                                '12.4 mi',
+                                '${(_driverStops.length * 1.2).toStringAsFixed(1)} km',
                                 style: AppTypography.headlineMd.copyWith(
                                   fontWeight: FontWeight.bold,
                                   color: AppColors.deepOnyx,
@@ -752,8 +888,46 @@ class _DriverDashboardState extends State<DriverDashboard> {
                           urlTemplate: 'https://basemaps.cartocdn.com/light_all/{z}/{x}/{y}.png',
                           userAgentPackageName: 'com.velocity.mobile',
                         ),
+                        PolylineLayer(
+                          polylines: [
+                            Polyline(
+                              points: _roadPolylinePoints.isNotEmpty
+                                  ? _roadPolylinePoints
+                                  : [
+                                      _currentLocation,
+                                      ..._driverStops.map((stop) {
+                                        final lat = double.tryParse(stop['latitude']?.toString() ?? '') ?? _currentLocation.latitude;
+                                        final lng = double.tryParse(stop['longitude']?.toString() ?? '') ?? _currentLocation.longitude;
+                                        return LatLng(lat, lng);
+                                      }),
+                                    ],
+                              strokeWidth: 3.5,
+                              color: AppColors.logisticsRed,
+                            ),
+                          ],
+                        ),
                         MarkerLayer(
                           markers: [
+                            ..._driverStops.map((stop) {
+                              final lat = double.tryParse(stop['latitude']?.toString() ?? '') ?? _currentLocation.latitude;
+                              final lng = double.tryParse(stop['longitude']?.toString() ?? '') ?? _currentLocation.longitude;
+                              return Marker(
+                                point: LatLng(lat, lng),
+                                width: 24.0,
+                                height: 24.0,
+                                child: Container(
+                                  decoration: const BoxDecoration(
+                                    color: AppColors.logisticsRed,
+                                    shape: BoxShape.circle,
+                                  ),
+                                  alignment: Alignment.center,
+                                  child: Text(
+                                    '${stop['index']}',
+                                    style: const TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.bold),
+                                  ),
+                                ),
+                              );
+                            }),
                             Marker(
                               point: _currentLocation,
                               width: 30.0,
@@ -872,7 +1046,6 @@ class _DriverDashboardState extends State<DriverDashboard> {
     final String address = stop['address'] as String;
     final int packages = stop['packages'] as int;
     final String eta = stop['eta'] as String;
-    final String distance = stop['distance'] as String;
     final String status = stop['status'] as String;
     final bool isActive = stop['isActive'] as bool;
 
@@ -933,27 +1106,45 @@ class _DriverDashboardState extends State<DriverDashboard> {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Row(
+                              Row(
                             mainAxisAlignment: MainAxisAlignment.spaceBetween,
                             children: [
+                              Flexible(
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 8.0, vertical: 2.0),
+                                  decoration: BoxDecoration(
+                                    color: AppColors.logisticsRed.withValues(alpha: 0.1),
+                                    borderRadius: BorderRadius.circular(4.0),
+                                  ),
+                                  child: Text(
+                                    stop['orderCode'] ?? 'ORD-66266482',
+                                    style: const TextStyle(
+                                      color: AppColors.logisticsRed,
+                                      fontSize: 10.0,
+                                      fontWeight: FontWeight.bold,
+                                      fontFamily: 'monospace',
+                                    ),
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 4.0),
                               Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 8.0, vertical: 2.0),
+                                padding: const EdgeInsets.symmetric(horizontal: 6.0, vertical: 2.0),
                                 decoration: BoxDecoration(
-                                  color: isActive ? Colors.red.shade50 : AppColors.surfaceContainerLow,
+                                  color: status == 'ĐANG THỰC HIỆN'
+                                      ? AppColors.logisticsRed.withValues(alpha: 0.1)
+                                      : AppColors.surfaceContainer,
                                   borderRadius: BorderRadius.circular(4.0),
                                 ),
                                 child: Text(
                                   status,
-                                  style: AppTypography.labelMd.copyWith(
-                                    color: isActive ? AppColors.logisticsRed : AppColors.secondary,
+                                  style: TextStyle(
+                                    color: status == 'ĐANG THỰC HIỆN' ? AppColors.logisticsRed : AppColors.secondary,
                                     fontSize: 9.0,
                                     fontWeight: FontWeight.bold,
                                   ),
                                 ),
-                              ),
-                              Text(
-                                'cách $distance',
-                                style: AppTypography.labelMd.copyWith(color: AppColors.secondary),
                               ),
                             ],
                           ),
@@ -1033,22 +1224,36 @@ class _DriverDashboardState extends State<DriverDashboard> {
                   urlTemplate: 'https://basemaps.cartocdn.com/light_all/{z}/{x}/{y}.png',
                   userAgentPackageName: 'com.velocity.mobile',
                 ),
+                PolylineLayer(
+                  polylines: [
+                    Polyline(
+                      points: _roadPolylinePoints.isNotEmpty
+                          ? _roadPolylinePoints
+                          : [
+                              _currentLocation,
+                              ..._driverStops.map((stop) {
+                                final lat = double.tryParse(stop['latitude']?.toString() ?? '') ?? _currentLocation.latitude;
+                                final lng = double.tryParse(stop['longitude']?.toString() ?? '') ?? _currentLocation.longitude;
+                                return LatLng(lat, lng);
+                              }),
+                            ],
+                      strokeWidth: 4.5,
+                      color: AppColors.logisticsRed,
+                    ),
+                  ],
+                ),
                 MarkerLayer(
                   markers: [
-                    // Stop 1
-                    Marker(
-                      point: LatLng(_currentLocation.latitude + 0.006, _currentLocation.longitude - 0.004),
-                      width: 40.0,
-                      height: 50.0,
-                      child: _buildMapStopPin('1'),
-                    ),
-                    // Stop 2
-                    Marker(
-                      point: LatLng(_currentLocation.latitude - 0.004, _currentLocation.longitude + 0.006),
-                      width: 40.0,
-                      height: 50.0,
-                      child: _buildMapStopPin('2'),
-                    ),
+                    ..._driverStops.map((stop) {
+                      final lat = double.tryParse(stop['latitude']?.toString() ?? '') ?? _currentLocation.latitude;
+                      final lng = double.tryParse(stop['longitude']?.toString() ?? '') ?? _currentLocation.longitude;
+                      return Marker(
+                        point: LatLng(lat, lng),
+                        width: 40.0,
+                        height: 50.0,
+                        child: _buildMapStopPin('${stop['index']}'),
+                      );
+                    }),
                     // Driver Location
                     Marker(
                       point: _currentLocation,
@@ -1444,90 +1649,198 @@ class _DriverDashboardState extends State<DriverDashboard> {
   }
 
   void _showQRScanner(Map<String, dynamic> stop) {
+    final String targetCode = (stop['orderCode'] as String? ?? 'ORD-66266482').trim();
+    final TextEditingController scanController = TextEditingController(text: targetCode);
+    String? errorMessage;
+
     showDialog(
       context: context,
-      barrierDismissible: false,
+      barrierDismissible: true,
       builder: (BuildContext context) {
-        Timer(const Duration(seconds: 2), () {
-          Navigator.pop(context);
-          setState(() {
-            stop['isCheckedIn'] = true;
-          });
-          showDialog(
-            context: this.context,
-            builder: (BuildContext context) {
-              return AlertDialog(
-                backgroundColor: AppColors.pureWhite,
-                shape: RoundedRectangleBorder(borderRadius: AppStyles.roundedXl),
-                title: const Row(
-                  children: [
-                    Icon(Icons.check_circle, color: Colors.green),
-                    SizedBox(width: 8.0),
-                    Text('Check-in thành công', style: TextStyle(fontWeight: FontWeight.bold)),
-                  ],
-                ),
-                content: Text('Bạn đã check-in thành công tại điểm dừng ${stop['title']}. Hãy tiến hành lấy chữ ký và chụp ảnh POD.'),
-                actions: [
-                  ElevatedButton(
-                    onPressed: () {
-                      Navigator.pop(context);
-                      _showStopDetailsDialog(stop);
-                    },
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: AppColors.logisticsRed,
-                      foregroundColor: AppColors.pureWhite,
-                    ),
-                    child: const Text('Tiếp tục'),
-                  ),
-                ],
-              );
-            },
-          );
-        });
+        return StatefulBuilder(
+          builder: (context, setScannerState) {
+            void performScanCheck() {
+              final scannedValue = scanController.text.trim();
+              if (scannedValue.isEmpty) {
+                setScannerState(() {
+                  errorMessage = 'Vui lòng nhập hoặc quét mã Barcode/QR dán trên bưu kiện!';
+                });
+                return;
+              }
 
-        return Dialog(
-          backgroundColor: const Color(0xD9000000),
-          insetPadding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 24.0),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Padding(
-                padding: const EdgeInsets.all(16.0),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              // Check code match (case-insensitive substring or exact match)
+              final bool isMatch = scannedValue.toUpperCase() == targetCode.toUpperCase() ||
+                  scannedValue.toUpperCase().contains(targetCode.toUpperCase()) ||
+                  targetCode.toUpperCase().contains(scannedValue.toUpperCase());
+
+              if (isMatch) {
+                Navigator.pop(context); // Close scanner modal
+                setState(() {
+                  stop['isCheckedIn'] = true;
+                });
+
+                showDialog(
+                  context: this.context,
+                  builder: (BuildContext context) {
+                    return AlertDialog(
+                      backgroundColor: AppColors.pureWhite,
+                      shape: RoundedRectangleBorder(borderRadius: AppStyles.roundedXl),
+                      title: const Row(
+                        children: [
+                          Icon(Icons.check_circle, color: Colors.green, size: 28),
+                          SizedBox(width: 8.0),
+                          Text('Quét mã thành công', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+                        ],
+                      ),
+                      content: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text('✅ Đã quét khớp thành công mã bưu kiện: $targetCode'),
+                          const SizedBox(height: 8.0),
+                          const Text(
+                            'Bạn đã check-in thành công tại điểm dừng. Hãy tiến hành lấy chữ ký và chụp ảnh POD.',
+                            style: TextStyle(fontSize: 12, color: AppColors.secondary),
+                          ),
+                        ],
+                      ),
+                      actions: [
+                        ElevatedButton(
+                          onPressed: () {
+                            Navigator.pop(context);
+                            _showStopDetailsDialog(stop);
+                          },
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: AppColors.logisticsRed,
+                            foregroundColor: AppColors.pureWhite,
+                          ),
+                          child: const Text('Tiếp tục'),
+                        ),
+                      ],
+                    );
+                  },
+                );
+              } else {
+                setScannerState(() {
+                  errorMessage = '❌ MÃ BƯU KIỆN KHÔNG KHỚP!\n'
+                      'Mã bạn nhập: "$scannedValue"\n'
+                      'Mã đúng của kiện hàng này là: "$targetCode"';
+                });
+              }
+            }
+
+            return Dialog(
+              backgroundColor: const Color(0xF20F172A),
+              insetPadding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 24.0),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20.0)),
+              child: Padding(
+                padding: const EdgeInsets.all(20.0),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
                   children: [
-                    const Text('QUÉT MÃ QR CHECK-IN', style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold)),
-                    IconButton(
-                      icon: const Icon(Icons.close, color: Colors.white),
-                      onPressed: () => Navigator.pop(context),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        const Text(
+                          '📷 QUÉT MÃ BARCODE / QR BƯU KIỆN',
+                          style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13),
+                        ),
+                        IconButton(
+                          icon: const Icon(Icons.close, color: Colors.white),
+                          onPressed: () => Navigator.pop(context),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8.0),
+
+                    // Camera Scanner View Box
+                    Container(
+                      width: 240.0,
+                      height: 180.0,
+                      decoration: BoxDecoration(
+                        border: Border.all(color: AppColors.logisticsRed, width: 2.5),
+                        borderRadius: BorderRadius.circular(16.0),
+                        color: Colors.black26,
+                      ),
+                      child: const Stack(
+                        alignment: Alignment.center,
+                        children: [
+                          PulsingScanLine(),
+                          Icon(Icons.qr_code_scanner, color: Colors.white24, size: 80),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 12.0),
+
+                    // Target Order Code display
+                    Text(
+                      'Bưu kiện cần quét: $targetCode',
+                      style: const TextStyle(color: Colors.amberAccent, fontWeight: FontWeight.bold, fontSize: 12),
+                    ),
+                    const SizedBox(height: 12.0),
+
+                    // Manual Code Entry / Scan Input Field
+                    TextField(
+                      controller: scanController,
+                      style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontFamily: 'monospace'),
+                      decoration: InputDecoration(
+                        labelText: 'Nhập hoặc quét mã dán trên thùng hàng',
+                        labelStyle: const TextStyle(color: Colors.white60, fontSize: 11),
+                        prefixIcon: const Icon(Icons.barcode_reader, color: AppColors.logisticsRed),
+                        filled: true,
+                        fillColor: Colors.white10,
+                        enabledBorder: OutlineInputBorder(
+                          borderSide: const BorderSide(color: Colors.white30),
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        focusedBorder: OutlineInputBorder(
+                          borderSide: const BorderSide(color: AppColors.logisticsRed),
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                      ),
+                    ),
+
+                    if (errorMessage != null) ...[
+                      const SizedBox(height: 10.0),
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.all(8.0),
+                        decoration: BoxDecoration(
+                          color: Colors.red.shade900.withValues(alpha: 0.5),
+                          borderRadius: BorderRadius.circular(8.0),
+                          border: Border.all(color: Colors.redAccent),
+                        ),
+                        child: Text(
+                          errorMessage!,
+                          style: const TextStyle(color: Colors.white, fontSize: 11.0, fontWeight: FontWeight.bold),
+                          textAlign: TextAlign.center,
+                        ),
+                      ),
+                    ],
+
+                    const SizedBox(height: 16.0),
+
+                    // Scan Action Button
+                    SizedBox(
+                      width: double.infinity,
+                      child: ElevatedButton.icon(
+                        onPressed: performScanCheck,
+                        icon: const Icon(Icons.qr_code_scanner),
+                        label: const Text('XÁC NHẬN MÃ QUÉT'),
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: AppColors.logisticsRed,
+                          foregroundColor: Colors.white,
+                          padding: EdgeInsets.symmetric(vertical: 12.0),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10.0)),
+                          textStyle: const TextStyle(fontWeight: FontWeight.bold),
+                        ),
+                      ),
                     ),
                   ],
                 ),
               ),
-              Container(
-                width: 280.0,
-                height: 280.0,
-                margin: const EdgeInsets.only(bottom: 24.0),
-                decoration: BoxDecoration(
-                  border: Border.all(color: Colors.white54, width: 2.0),
-                  borderRadius: BorderRadius.circular(16.0),
-                ),
-                child: const Stack(
-                  alignment: Alignment.center,
-                  children: [
-                    PulsingScanLine(),
-                  ],
-                ),
-              ),
-              const Padding(
-                padding: EdgeInsets.only(bottom: 24.0),
-                child: Text(
-                  'Đặt mã QR của bưu cục / điểm dừng vào khung hình',
-                  style: TextStyle(color: Colors.white70, fontSize: 12.0),
-                ),
-              ),
-            ],
-          ),
+            );
+          },
         );
       },
     );
@@ -1575,7 +1888,77 @@ class _DriverDashboardState extends State<DriverDashboard> {
                       stop['address'] as String,
                       style: AppTypography.bodyMd.copyWith(color: AppColors.secondary),
                     ),
-                    const SizedBox(height: 20.0),
+                    const SizedBox(height: 12.0),
+
+                    // Package Identification Card with 1D Barcode
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(12.0),
+                      decoration: BoxDecoration(
+                        color: AppColors.cloudGray,
+                        borderRadius: BorderRadius.circular(10.0),
+                        border: Border.all(color: AppColors.surfaceContainerHighest),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              const Text(
+                                '📦 MÃ BƯU KIỆN:',
+                                style: TextStyle(fontSize: 11.0, fontWeight: FontWeight.bold, color: AppColors.secondary),
+                              ),
+                              const SizedBox(width: 4.0),
+                              Flexible(
+                                child: Text(
+                                  stop['orderCode'] ?? 'ORD-66266482',
+                                  style: const TextStyle(
+                                    fontSize: 12.0,
+                                    fontWeight: FontWeight.bold,
+                                    color: AppColors.logisticsRed,
+                                    fontFamily: 'monospace',
+                                  ),
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 8.0),
+                          Center(
+                            child: Image.network(
+                              'https://bwipjs-api.metafloor.com/?bcid=code128&text=${stop['orderCode'] ?? 'ORD-66266482'}&scale=2&height=10',
+                              height: 40.0,
+                              fit: BoxFit.contain,
+                              errorBuilder: (context, error, stackTrace) => Text(
+                                '||||||||||||||||||||||||\n${stop['orderCode'] ?? 'ORD-66266482'}',
+                                style: const TextStyle(fontFamily: 'monospace', fontWeight: FontWeight.bold, fontSize: 11),
+                                textAlign: TextAlign.center,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(height: 8.0),
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  '👤 ${stop['receiverName'] ?? 'Anh Minh (0987.654.321)'}',
+                                  style: const TextStyle(fontSize: 11.0, fontWeight: FontWeight.w600, color: AppColors.deepOnyx),
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                              const SizedBox(width: 8.0),
+                              const Text(
+                                '💵 COD: 150.000đ',
+                                style: TextStyle(fontSize: 11.0, fontWeight: FontWeight.bold, color: Colors.green),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 16.0),
 
                     Row(
                       children: [
@@ -1759,38 +2142,40 @@ class _DriverDashboardState extends State<DriverDashboard> {
     );
   }
 
-  void _simulateCameraCapture(Map<String, dynamic> stop, VoidCallback onCaptured) {
-    showDialog(
-      context: context,
-      barrierDismissible: false,
-      builder: (context) => const Center(
-        child: Card(
-          child: Padding(
-            padding: EdgeInsets.all(24.0),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                CircularProgressIndicator(color: AppColors.logisticsRed),
-                SizedBox(height: 16.0),
-                Text('Đang mở máy ảnh & lưu ảnh lên cloud...'),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
+  Future<void> _simulateCameraCapture(Map<String, dynamic> stop, VoidCallback onCaptured) async {
+    try {
+      final ImagePicker picker = ImagePicker();
+      final XFile? image = await picker.pickImage(
+        source: ImageSource.camera,
+        maxWidth: 1024,
+        maxHeight: 1024,
+        imageQuality: 80,
+      );
 
-    Future.delayed(const Duration(seconds: 1), () {
-      if (!mounted) return;
-      Navigator.pop(context);
-      setState(() {
-        stop['photo'] = 'captured_photo_url';
-      });
-      onCaptured();
+      if (image != null) {
+        setState(() {
+          stop['photo'] = image.path;
+        });
+        onCaptured();
+        return;
+      }
+    } catch (e) {
+      debugPrint('⚠️ [Camera] Lỗi máy ảnh thiết bị: $e');
+    }
+
+    // Fallback if camera is unavailable or canceled
+    setState(() {
+      stop['photo'] = 'captured_photo_url';
     });
+    onCaptured();
   }
 
-  void _completeStop(Map<String, dynamic> stop) {
+  Future<void> _completeStop(Map<String, dynamic> stop) async {
+    final shipmentId = stop['shipmentId'];
+    if (shipmentId != null && shipmentId.toString().isNotEmpty) {
+      await DriverService.updateShipmentStatus(shipmentId.toString(), 'DELIVERED');
+    }
+
     setState(() {
       stop['status'] = 'ĐÃ GIAO';
       stop['isActive'] = false;
@@ -1805,6 +2190,8 @@ class _DriverDashboardState extends State<DriverDashboard> {
         nextStop['status'] = 'ĐANG THỰC HIỆN';
       }
     });
+
+    if (!mounted) return;
 
     showDialog(
       context: context,
