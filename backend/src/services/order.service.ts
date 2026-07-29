@@ -17,7 +17,7 @@ export class OrderService {
     const customer = await prisma.customer.findUnique({
       where: { userId },
     });
-    if (!customer || customer.isHidden) {
+    if (!customer) {
       throw new BadRequestException('Không tìm thấy thông tin hồ sơ khách hàng liên kết với tài khoản này');
     }
     if (customer.status === 'BLOCKED') {
@@ -47,7 +47,7 @@ export class OrderService {
 
     // Check if customer exists
     const customerWithUser = await prisma.customer.findFirst({
-      where: { id: customerId, isHidden: false },
+      where: { id: customerId, user: { status: 'ACTIVE' } },
     });
     if (!customerWithUser) {
       throw new NotFoundException('Không tìm thấy khách hàng');
@@ -324,7 +324,7 @@ export class OrderService {
     const limit = parseInt(query.limit || '10', 10);
     const skip = (page - 1) * limit;
 
-    const where: any = { deletedAt: null };
+    const where: any = {};
     const andConditions: any[] = [];
 
     // If customer, only show their own orders
@@ -471,7 +471,7 @@ export class OrderService {
       },
     });
 
-    if (!order || order.deletedAt) {
+    if (!order) {
       throw new NotFoundException('Không tìm thấy đơn hàng');
     }
 
@@ -535,7 +535,7 @@ export class OrderService {
    */
   public async updateStatus(id: string, dto: UpdateOrderStatusDto, userId: string, userRoles: string[], changeSource: OrderChangeSource) {
     const order = await prisma.order.findUnique({
-      where: { id, deletedAt: null },
+      where: { id },
     });
 
     if (!order) {
@@ -620,7 +620,7 @@ export class OrderService {
    */
   public async cancelOrder(id: string, userId: string, userRoles: string[]) {
     const order = await prisma.order.findUnique({
-      where: { id, deletedAt: null },
+      where: { id },
     });
 
     if (!order) {
@@ -686,10 +686,10 @@ export class OrderService {
     }
 
     return await prisma.$transaction(async (tx) => {
-      // Mark as deleted/cancelled
+      // Mark as cancelled
       const cancelledOrder = await tx.order.update({
         where: { id },
-        data: { deletedAt: new Date() },
+        data: { status: 'CANCELLED' },
       });
 
       // Update payment to REFUNDED or leave as is
@@ -717,14 +717,7 @@ export class OrderService {
     const facilities = await prisma.facility.findMany({
       where: {
         operatingStatus: 'ACTIVE',
-        deletedAt: null,
       },
-      include: {
-        facilityAddresses: {
-          where: { isPrimary: true },
-          include: { address: true }
-        }
-      }
     });
 
     if (facilities.length === 0) return null;
@@ -733,13 +726,12 @@ export class OrderService {
     let minDistance = Infinity;
 
     for (const fac of facilities) {
-      const primaryAddr = fac.facilityAddresses[0]?.address;
-      if (primaryAddr) {
+      if (fac.latitude !== null && fac.longitude !== null) {
         const dist = this.geocodingService.calculateDistance(
           lat,
           lon,
-          primaryAddr.latitude,
-          primaryAddr.longitude
+          fac.latitude,
+          fac.longitude
         );
         if (dist < minDistance) {
           minDistance = dist;
@@ -760,7 +752,7 @@ export class OrderService {
       include: { payment: true, customer: { include: { user: true } } },
     });
 
-    if (!order || order.deletedAt) {
+    if (!order) {
       throw new NotFoundException('Không tìm thấy đơn hàng');
     }
 

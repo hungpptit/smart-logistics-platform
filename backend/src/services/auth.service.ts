@@ -18,7 +18,7 @@ export class AuthService {
           { email: dto.email },
           { phone: dto.phone },
         ],
-        isHidden: false,
+        user: { status: 'ACTIVE' },
       },
     });
 
@@ -118,7 +118,7 @@ export class AuthService {
 
     // Find and activate user
     const customer = await prisma.customer.findFirst({
-      where: { email, isHidden: false },
+      where: { email },
       include: {
         user: {
           include: {
@@ -208,7 +208,7 @@ export class AuthService {
           { staff: { OR: [{ email: loginIdentifier }, { phone: loginIdentifier }] } },
           { customer: { OR: [{ email: loginIdentifier }, { phone: loginIdentifier }] } },
         ],
-        isHidden: false,
+        status: 'ACTIVE',
       },
       include: {
         managedFacilities: true,
@@ -242,11 +242,6 @@ export class AuthService {
     if (!isPasswordValid) {
       throw new UnauthorizedException('Tài khoản hoặc mật khẩu không chính xác');
     }
-
-    await prisma.user.update({
-      where: { id: user.id },
-      data: { lastLoginAt: new Date() },
-    });
 
     const jwtSecret = process.env.JWT_SECRET || 'super_secret_key_slp_2026';
     const jwtRefreshSecret = process.env.JWT_REFRESH_SECRET || 'super_refresh_secret_key_slp_2026';
@@ -320,7 +315,7 @@ export class AuthService {
     }
 
     const user = await prisma.user.findFirst({
-      where: { id: userId, isHidden: false },
+      where: { id: userId },
       include: {
         role: true,
         staff: true,
@@ -362,7 +357,7 @@ export class AuthService {
    */
   public async getProfile(userId: string) {
     const user = await prisma.user.findFirst({
-      where: { id: userId, isHidden: false },
+      where: { id: userId },
       include: {
         managedFacilities: true,
         staff: {
@@ -414,7 +409,7 @@ export class AuthService {
    */
   public async changePassword(userId: string, dto: ChangePasswordDto) {
     const user = await prisma.user.findFirst({
-      where: { id: userId, isHidden: false },
+      where: { id: userId },
     });
 
     if (!user) {
@@ -448,7 +443,6 @@ export class AuthService {
           { staff: { email: dto.email } },
           { customer: { email: dto.email } },
         ],
-        isHidden: false,
       },
       include: {
         staff: true,
@@ -502,7 +496,6 @@ export class AuthService {
           { staff: { email: dto.email } },
           { customer: { email: dto.email } },
         ],
-        isHidden: false,
       },
     });
 

@@ -29,7 +29,7 @@ export class StaffService {
     const skip = (page - 1) * limit;
 
     const where: any = {
-      isHidden: false,
+      status: { not: 'DISABLED' },
       role: {
         roleCode: 'STAFF',
       },
@@ -124,7 +124,6 @@ export class StaffService {
     const user = await prisma.user.findFirst({
       where: {
         id,
-        isHidden: false,
         role: {
           roleCode: 'STAFF',
         },
@@ -178,7 +177,7 @@ export class StaffService {
     const existing = await prisma.staff.findFirst({
       where: {
         email: dto.email,
-        isHidden: false,
+        user: { status: 'ACTIVE' },
       },
     });
 
@@ -191,7 +190,7 @@ export class StaffService {
       const existingCitizen = await prisma.staff.findFirst({
         where: {
           citizenId: dto.citizenId,
-          isHidden: false,
+          user: { status: 'ACTIVE' },
         },
       });
       if (existingCitizen) {
@@ -314,7 +313,6 @@ export class StaffService {
     const user = await prisma.user.findFirst({
       where: {
         id,
-        isHidden: false,
         role: {
           roleCode: 'STAFF',
         },
@@ -333,7 +331,7 @@ export class StaffService {
       const existingEmail = await prisma.staff.findFirst({
         where: {
           email: dto.email,
-          isHidden: false,
+          user: { status: 'ACTIVE' },
           NOT: { userId: id },
         },
       });
@@ -347,7 +345,7 @@ export class StaffService {
       const existingCitizen = await prisma.staff.findFirst({
         where: {
           citizenId: dto.citizenId,
-          isHidden: false,
+          user: { status: 'ACTIVE' },
           NOT: { userId: id },
         },
       });
@@ -427,7 +425,6 @@ export class StaffService {
     const user = await prisma.user.findFirst({
       where: {
         id,
-        isHidden: false,
         role: {
           roleCode: 'STAFF',
         },
@@ -441,12 +438,11 @@ export class StaffService {
       throw new NotFoundException('Không tìm thấy nhân viên');
     }
 
-    // Soft hide using isHidden = true
+    // Update status to DISABLED when soft deleting
     await prisma.$transaction(async (tx) => {
       await tx.user.update({
         where: { id },
         data: {
-          isHidden: true,
           status: 'DISABLED',
         },
       });
@@ -455,7 +451,7 @@ export class StaffService {
         await tx.staff.update({
           where: { userId: id },
           data: {
-            isHidden: true,
+            employmentStatus: 'DISABLED',
           },
         });
       }
