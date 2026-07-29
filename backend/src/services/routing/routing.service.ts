@@ -58,11 +58,12 @@ export class RoutingService {
     }
 
     // 3. Fetch all active drivers assigned to this facility
-    const drivers = await prisma.driver.findMany({
+    const drivers = await prisma.staff.findMany({
       where: {
-        homeFacilityId: facilityId,
+        assignedFacilityId: facilityId,
+        position: 'DRIVER',
         employmentStatus: 'ACTIVE',
-        deletedAt: null,
+        isHidden: false,
       },
       include: {
         location: true,
@@ -77,7 +78,7 @@ export class RoutingService {
 
     // Filter drivers that have active vehicle assignments
     const availableDrivers = drivers.filter(
-      (driver) => driver.assignments.some((a) => a.isActive)
+      (driver: any) => driver.assignments.some((a: any) => a.isActive)
     );
 
     if (availableDrivers.length === 0) {
@@ -279,7 +280,7 @@ export class RoutingService {
           status: nextStatus,
           changedByUserId: creatorId || null,
           changeSource: 'SYSTEM',
-          reason: `Đơn hàng được AI phân bổ vào lộ trình tối ưu ${routeCode} cho tài xế ${driver.fullName} (${isPickup ? 'Tuyến lấy hàng' : 'Tuyến giao hàng'})`,
+          reason: `Đơn hàng được AI phân bổ vào lộ trình tối ưu ${routeCode} cho tài xế ${driver.employeeCode} (${isPickup ? 'Tuyến lấy hàng' : 'Tuyến giao hàng'})`,
         });
       }
 
@@ -379,6 +380,7 @@ export class RoutingService {
                             receiverName: true,
                             receiverPhone: true,
                             estimatedCodAmount: true,
+                            estimatedTotalAmount: true,
                           },
                         },
                       },
@@ -459,6 +461,7 @@ export class RoutingService {
                             receiverName: true,
                             receiverPhone: true,
                             estimatedCodAmount: true,
+                            estimatedTotalAmount: true,
                           },
                         },
                       },

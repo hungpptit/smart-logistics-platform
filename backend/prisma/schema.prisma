@@ -1,5 +1,7 @@
-// This is your Prisma schema file,
-// learn more about it in the docs: https://pris.ly/d/prisma-schema
+// ==========================================
+// SMART LOGISTICS PLATFORM - PRISMA SCHEMA
+// CLEAN ARCHITECTURE & DOMAIN DRIVEN DESIGN
+// ==========================================
 
 generator client {
   provider = "prisma-client-js"
@@ -11,7 +13,7 @@ datasource db {
 }
 
 // ==========================================
-// ENUMS definitions
+// ENUMS DEFINITIONS
 // ==========================================
 
 enum UserStatus {
@@ -52,11 +54,12 @@ enum FacilityAddressType {
   PICKUP
 }
 
+// FIX LỖI 9: Đổi DISPATCH thành SHIPPING
 enum FacilityZoneType {
   RECEIVING
   SORTING
+  SHIPPING
   STORAGE
-  DISPATCH
   RETURN
   QUARANTINE
 }
@@ -279,20 +282,18 @@ enum DriverType {
 model User {
   id               String       @id @default(uuid()) @db.Uuid
   username         String       @unique @db.VarChar(50)
-  email            String       @unique @db.VarChar(255)
   passwordHash     String       @map("password_hash") @db.Text
-  phone            String?      @db.VarChar(20)
-  avatarUrl        String?      @map("avatar_url") @db.Text
   status           UserStatus   @default(ACTIVE)
+  isHidden         Boolean      @default(false) @map("is_hidden")
   lastLoginAt      DateTime?    @map("last_login_at") @db.Timestamptz
   createdAt        DateTime     @default(now()) @map("created_at") @db.Timestamptz
   updatedAt        DateTime     @updatedAt @map("updated_at") @db.Timestamptz
-  deletedAt        DateTime?    @map("deleted_at") @db.Timestamptz
   roleId           String       @map("role_id") @db.Uuid
 
-  // Relations
+  // Quan hệ
   role                  Role                 @relation(fields: [roleId], references: [id], onDelete: Restrict)
   customer              Customer?
+  staff                 Staff?
   managedFacilities     Facility[]           @relation("FacilityManager")
   createdOrders         Order[]              @relation("OrderCreator")
   updatedOrders         Order[]              @relation("OrderUpdater")
@@ -300,13 +301,11 @@ model User {
   createdShipments      Shipment[]           @relation("ShipmentCreator")
   updatedShipments      Shipment[]           @relation("ShipmentUpdater")
   receivedTransfers     ShipmentTransfer[]
-  driver                Driver?
   assignedDispatchTasks DispatchTask[]
   trackingEvents        TrackingEvent[]
   barcodeScans          BarcodeScan[]
   systemSettings        SystemSetting[]
   shipmentEvents        ShipmentEvent[]
-  staffProfile          StaffProfile?
 
   @@map("users")
 }
@@ -317,7 +316,6 @@ model Role {
   roleName        String           @map("role_name") @db.VarChar(100)
   createdAt       DateTime         @default(now()) @map("created_at") @db.Timestamptz
 
-  // Relations
   users           User[]
   rolePermissions RolePermission[]
 
@@ -331,7 +329,6 @@ model Permission {
   description    String?          @db.Text
   createdAt      DateTime         @default(now()) @map("created_at") @db.Timestamptz
 
-  // Relations
   rolePermissions RolePermission[]
 
   @@map("permissions")
@@ -341,7 +338,6 @@ model RolePermission {
   roleId       String     @map("role_id") @db.Uuid
   permissionId String     @map("permission_id") @db.Uuid
 
-  // Relations
   role         Role       @relation(fields: [roleId], references: [id], onDelete: Cascade)
   permission   Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
 
@@ -355,19 +351,21 @@ model RolePermission {
 
 model Customer {
   id           String         @id @default(uuid()) @db.Uuid
-  userId       String?        @unique @map("user_id") @db.Uuid
+  userId       String         @unique @map("user_id") @db.Uuid
   customerCode String         @unique @map("customer_code") @db.VarChar(30)
+  fullName     String         @map("full_name") @db.VarChar(150)
+  phone        String         @db.VarChar(20)
+  email        String?        @db.VarChar(255)
   customerType CustomerType   @map("customer_type")
   companyName  String?        @map("company_name") @db.VarChar(255)
   taxCode      String?        @map("tax_code") @db.VarChar(30)
   status       CustomerStatus @default(ACTIVE)
+  isHidden     Boolean        @default(false) @map("is_hidden")
   createdAt    DateTime       @default(now()) @map("created_at") @db.Timestamptz
-  deletedAt    DateTime?      @map("deleted_at") @db.Timestamptz
+  updatedAt    DateTime       @updatedAt @map("updated_at") @db.Timestamptz
 
-  // Relations
-  user         User?          @relation(fields: [userId], references: [id], onDelete: SetNull)
+  user         User           @relation(fields: [userId], references: [id], onDelete: Cascade)
   addresses    CustomerAddress[]
-  contacts     CustomerContact[]
   orders       Order[]
 
   @@map("customers")
@@ -376,16 +374,19 @@ model Customer {
 model Address {
   id               String            @id @default(uuid()) @db.Uuid
   addressLine1     String            @map("address_line_1") @db.VarChar(255)
+  
   ward             String            @db.VarChar(100)
+  wardCode         String?           @map("ward_code") @db.VarChar(20)
   province         String            @db.VarChar(100)
   country          String            @default("Vietnam") @db.VarChar(100)
+  
+  // FIX LỖI 13: Thêm placeId cho định vị API bản đồ (Goong Maps / Google Maps)
+  placeId          String?           @map("place_id") @db.VarChar(255)
   latitude         Float             @db.DoublePrecision
   longitude        Float             @db.DoublePrecision
   formattedAddress String            @map("formatted_address") @db.Text
   createdAt        DateTime          @default(now()) @map("created_at") @db.Timestamptz
-  wardCode         String?           @map("ward_code") @db.VarChar(20)
 
-  // Relations
   wardRelation     Ward?             @relation(fields: [wardCode], references: [code], onDelete: Restrict, onUpdate: Cascade)
   customerAddresses CustomerAddress[]
   facilityAddresses FacilityAddress[]
@@ -397,39 +398,21 @@ model Address {
 }
 
 model CustomerAddress {
-  id          String              @id @default(uuid()) @db.Uuid
-  customerId  String              @map("customer_id") @db.Uuid
-  addressId   String              @map("address_id") @db.Uuid
-  addressType CustomerAddressType @map("address_type")
-  isDefault   Boolean             @default(false) @map("is_default")
-  createdAt   DateTime            @default(now()) @map("created_at") @db.Timestamptz
+  id           String              @id @default(uuid()) @db.Uuid
+  customerId   String              @map("customer_id") @db.Uuid
+  addressId    String              @map("address_id") @db.Uuid
+  addressType  CustomerAddressType @map("address_type")
+  isDefault    Boolean             @default(false) @map("is_default")
+  contactName  String?             @map("contact_name") @db.VarChar(150)
+  contactPhone String?             @map("contact_phone") @db.VarChar(20)
+  createdAt    DateTime            @default(now()) @map("created_at") @db.Timestamptz
 
-  // Relations
-  customer    Customer            @relation(fields: [customerId], references: [id], onDelete: Cascade)
-  address     Address             @relation(fields: [addressId], references: [id], onDelete: Restrict)
+  customer     Customer            @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  address      Address             @relation(fields: [addressId], references: [id], onDelete: Restrict)
 
   @@unique([customerId, addressId])
   @@index([customerId], name: "idx_cust_addr_customer")
   @@map("customer_addresses")
-}
-
-model CustomerContact {
-  id         String   @id @default(uuid()) @db.Uuid
-  customerId String   @map("customer_id") @db.Uuid
-  fullName   String   @map("full_name") @db.VarChar(150)
-  phone      String   @db.VarChar(20)
-  email      String?  @db.VarChar(255)
-  position   String?  @db.VarChar(100)
-  isPrimary  Boolean  @default(false) @map("is_primary")
-  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz
-
-  // Relations
-  customer   Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
-  senderOrders Order[] @relation("OrderSenderContact")
-  receiverOrders Order[] @relation("OrderReceiverContact")
-
-  @@index([customerId], name: "idx_cust_contacts_customer")
-  @@map("customer_contacts")
 }
 
 // ==========================================
@@ -442,7 +425,6 @@ model FacilityType {
   typeName    String     @map("type_name") @db.VarChar(100)
   createdAt   DateTime   @default(now()) @map("created_at") @db.Timestamptz
 
-  // Relations
   facilities  Facility[]
 
   @@map("facility_types")
@@ -455,6 +437,11 @@ model Facility {
   facilityTypeId   String         @map("facility_type_id") @db.Uuid
   parentFacilityId String?        @map("parent_facility_id") @db.Uuid
   managerUserId    String?        @map("manager_user_id") @db.Uuid
+  
+  // FIX LỖI 14: Thêm trực tiếp Tọa độ Hub để thuật toán AI Routing truy vấn siêu tốc
+  latitude         Float          @db.DoublePrecision
+  longitude        Float          @db.DoublePrecision
+  
   operatingStatus  FacilityStatus @map("operating_status")
   openedAt         DateTime       @map("opened_at") @db.Date
   closedAt         DateTime?      @map("closed_at") @db.Date
@@ -462,7 +449,6 @@ model Facility {
   updatedAt        DateTime       @updatedAt @map("updated_at") @db.Timestamptz
   deletedAt        DateTime?      @map("deleted_at") @db.Timestamptz
 
-  // Relations
   facilityType      FacilityType      @relation(fields: [facilityTypeId], references: [id], onDelete: Restrict)
   parentFacility    Facility?         @relation("FacilityHierarchy", fields: [parentFacilityId], references: [id], onDelete: SetNull)
   childFacilities   Facility[]        @relation("FacilityHierarchy")
@@ -471,16 +457,18 @@ model Facility {
   facilityZones     FacilityZone[]
   transfersFrom     ShipmentTransfer[] @relation("TransferFromFacility")
   transfersTo       ShipmentTransfer[] @relation("TransferToFacility")
-  drivers           Driver[]
+  staffMembers      Staff[]
   vehicles          Vehicle[]
   startRoutes       Route[]           @relation("RouteStartFacility")
   endRoutes         Route[]           @relation("RouteEndFacility")
   routeStops        RouteStop[]
   shipmentEvents    ShipmentEvent[]
   barcodeScans      BarcodeScan[]
-  staffProfiles     StaffProfile[]
   originOrders      Order[]           @relation("OrderOriginFacility")
   destinationOrders Order[]           @relation("OrderDestinationFacility")
+  packages          Package[]         @relation("PackageCurrentFacility")
+  originShipments   Shipment[]        @relation("ShipmentOriginFacility")
+  destShipments     Shipment[]        @relation("ShipmentDestFacility")
 
   @@index([parentFacilityId], name: "idx_facilities_parent")
   @@index([operatingStatus], name: "idx_facilities_status")
@@ -495,7 +483,6 @@ model FacilityAddress {
   isPrimary   Boolean             @default(false) @map("is_primary")
   createdAt   DateTime            @default(now()) @map("created_at") @db.Timestamptz
 
-  // Relations
   facility    Facility            @relation(fields: [facilityId], references: [id], onDelete: Cascade)
   address     Address             @relation(fields: [addressId], references: [id], onDelete: Restrict)
 
@@ -514,8 +501,8 @@ model FacilityZone {
   createdAt  DateTime         @default(now()) @map("created_at") @db.Timestamptz
   updatedAt  DateTime         @updatedAt @map("updated_at") @db.Timestamptz
 
-  // Relations
   facility   Facility         @relation(fields: [facilityId], references: [id], onDelete: Cascade)
+  packages   Package[]
 
   @@unique([facilityId, zoneCode])
   @@index([facilityId], name: "idx_facility_zones_fac")
@@ -539,7 +526,6 @@ model Service {
   isActive               Boolean  @default(true) @map("is_active")
   createdAt              DateTime @default(now()) @map("created_at") @db.Timestamptz
 
-  // Relations
   orders      Order[]
 
   @@map("services")
@@ -552,25 +538,23 @@ model Order {
   status                OrderStatus
   serviceId             String        @map("service_id") @db.Uuid
   
-  // Sender Snapshot
+  // FIX LỖI 6: Thêm Lịch hẹn lấy hàng của Khách hàng (YCKT 2.2.3)
+  scheduledPickupAt     DateTime?     @map("scheduled_pickup_at") @db.Timestamptz
+  
   pickupAddressId       String?       @map("pickup_address_id") @db.Uuid
-  senderContactId       String?       @map("sender_contact_id") @db.Uuid
   senderName            String        @map("sender_name") @db.VarChar(150)
   senderPhone           String        @map("sender_phone") @db.VarChar(20)
   pickupAddressText     String        @map("pickup_address_text") @db.Text
   pickupLatitude        Float         @map("pickup_latitude") @db.DoublePrecision
   pickupLongitude       Float         @map("pickup_longitude") @db.DoublePrecision
 
-  // Receiver Snapshot
   deliveryAddressId     String?       @map("delivery_address_id") @db.Uuid
-  receiverContactId     String?       @map("receiver_contact_id") @db.Uuid
   receiverName          String        @map("receiver_name") @db.VarChar(150)
   receiverPhone         String        @map("receiver_phone") @db.VarChar(20)
   deliveryAddressText   String        @map("delivery_address_text") @db.Text
   deliveryLatitude      Float         @map("delivery_latitude") @db.DoublePrecision
   deliveryLongitude     Float         @map("delivery_longitude") @db.DoublePrecision
 
-  // Financial Snapshot
   estimatedShippingFee  Decimal       @default(0.00) @map("estimated_shipping_fee") @db.Decimal(12, 2)
   estimatedInsuranceFee Decimal       @default(0.00) @map("estimated_insurance_fee") @db.Decimal(12, 2)
   estimatedCodAmount    Decimal       @default(0.00) @map("estimated_cod_amount") @db.Decimal(12, 2)
@@ -583,20 +567,16 @@ model Order {
   originFacilityId      String?       @map("origin_facility_id") @db.Uuid
   destinationFacilityId String?       @map("destination_facility_id") @db.Uuid
 
-  // Audit Fields
   createdBy             String?       @map("created_by") @db.Uuid
   updatedBy             String?       @map("updated_by") @db.Uuid
   createdAt             DateTime      @default(now()) @map("created_at") @db.Timestamptz
   updatedAt             DateTime      @updatedAt @map("updated_at") @db.Timestamptz
   deletedAt             DateTime?     @map("deleted_at") @db.Timestamptz
 
-  // Relations
   customer              Customer      @relation(fields: [customerId], references: [id], onDelete: Restrict)
   service               Service       @relation(fields: [serviceId], references: [id], onDelete: Restrict)
   pickupAddress         Address?      @relation("OrderPickupAddress", fields: [pickupAddressId], references: [id], onDelete: SetNull)
   deliveryAddress       Address?      @relation("OrderDeliveryAddress", fields: [deliveryAddressId], references: [id], onDelete: SetNull)
-  senderContact         CustomerContact? @relation("OrderSenderContact", fields: [senderContactId], references: [id], onDelete: SetNull)
-  receiverContact       CustomerContact? @relation("OrderReceiverContact", fields: [receiverContactId], references: [id], onDelete: SetNull)
   creator               User?         @relation("OrderCreator", fields: [createdBy], references: [id], onDelete: SetNull)
   updater               User?         @relation("OrderUpdater", fields: [updatedBy], references: [id], onDelete: SetNull)
   originFacility        Facility?     @relation("OrderOriginFacility", fields: [originFacilityId], references: [id], onDelete: SetNull)
@@ -604,6 +584,7 @@ model Order {
   payment               OrderPayment?
   packages              Package[]
   statusHistory         OrderStatusHistory[]
+  routeStops            RouteStop[]
 
   @@index([customerId], name: "idx_orders_customer")
   @@index([status], name: "idx_orders_status")
@@ -614,6 +595,11 @@ model Package {
   id                     String            @id @default(uuid()) @db.Uuid
   orderId                String            @map("order_id") @db.Uuid
   packageCode            String            @unique @map("package_code") @db.VarChar(30)
+  
+  // FIX LỖI 15: Thêm Mô tả hàng hóa & Giá trị khai giá phục vụ tính Phí bảo hiểm
+  description            String?           @db.Text
+  declaredValue          Decimal?          @map("declared_value") @db.Decimal(12, 2)
+  
   weight                 Decimal           @db.Decimal(8, 2)
   length                 Decimal           @db.Decimal(6, 2)
   width                  Decimal           @db.Decimal(6, 2)
@@ -622,16 +608,23 @@ model Package {
   isFragile              Boolean           @default(false) @map("is_fragile")
   temperatureRequirement String?           @map("temperature_requirement") @db.VarChar(50)
   requiredVehicleTypeId  String?           @map("required_vehicle_type_id") @db.Uuid
+  
+  // FIX LỖI 1: Lưu vị trí bưu cục và phân khu kho hiện tại
+  currentFacilityId      String?           @map("current_facility_id") @db.Uuid
+  currentZoneId          String?           @map("current_zone_id") @db.Uuid
+  
   createdAt              DateTime          @default(now()) @map("created_at") @db.Timestamptz
   updatedAt              DateTime          @updatedAt @map("updated_at") @db.Timestamptz
 
-  // Relations
   order                  Order             @relation(fields: [orderId], references: [id], onDelete: Cascade)
   requiredVehicleType    VehicleType?      @relation(fields: [requiredVehicleTypeId], references: [id], onDelete: SetNull)
+  currentFacility        Facility?         @relation("PackageCurrentFacility", fields: [currentFacilityId], references: [id], onDelete: SetNull)
+  currentZone            FacilityZone?     @relation(fields: [currentZoneId], references: [id], onDelete: SetNull)
   shipmentPackages       ShipmentPackage[]
   barcodeScans           BarcodeScan[]
 
   @@index([orderId], name: "idx_packages_order")
+  @@index([currentFacilityId, currentZoneId], name: "idx_packages_location")
   @@map("packages")
 }
 
@@ -647,7 +640,6 @@ model OrderPayment {
   createdAt          DateTime      @default(now()) @map("created_at") @db.Timestamptz
   updatedAt          DateTime      @updatedAt @map("updated_at") @db.Timestamptz
 
-  // Relations
   order              Order         @relation(fields: [orderId], references: [id], onDelete: Cascade)
 
   @@map("order_payments")
@@ -662,7 +654,6 @@ model OrderStatusHistory {
   reason           String?           @db.Text
   createdAt        DateTime          @default(now()) @map("created_at") @db.Timestamptz
 
-  // Relations
   order            Order             @relation(fields: [orderId], references: [id], onDelete: Cascade)
   changedBy        User?             @relation(fields: [changedByUserId], references: [id], onDelete: SetNull)
 
@@ -675,27 +666,33 @@ model OrderStatusHistory {
 // ==========================================
 
 model Shipment {
-  id           String         @id @default(uuid()) @db.Uuid
-  shipmentCode String         @unique @map("shipment_code") @db.VarChar(30)
-  status       ShipmentStatus
-  routeId      String?        @map("route_id") @db.Uuid
-  createdBy    String?        @map("created_by") @db.Uuid
-  updatedBy    String?        @map("updated_by") @db.Uuid
-  createdAt    DateTime       @default(now()) @map("created_at") @db.Timestamptz
-  updatedAt    DateTime       @updatedAt @map("updated_at") @db.Timestamptz
-  deletedAt    DateTime?      @map("deleted_at") @db.Timestamptz
+  id                    String         @id @default(uuid()) @db.Uuid
+  shipmentCode          String         @unique @map("shipment_code") @db.VarChar(30)
+  status                ShipmentStatus
+  routeId               String?        @map("route_id") @db.Uuid
+  
+  // FIX LỖI 16: Bổ sung Bưu cục Nguồn và Bưu cục Đích cho Vận đơn
+  originFacilityId      String?        @map("origin_facility_id") @db.Uuid
+  destinationFacilityId String?        @map("destination_facility_id") @db.Uuid
+  
+  createdBy             String?        @map("created_by") @db.Uuid
+  updatedBy             String?        @map("updated_by") @db.Uuid
+  createdAt             DateTime       @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt             DateTime       @updatedAt @map("updated_at") @db.Timestamptz
+  deletedAt             DateTime?      @map("deleted_at") @db.Timestamptz
 
-  // Relations
-  route        Route?         @relation(fields: [routeId], references: [id], onDelete: SetNull)
-  creator      User?          @relation("ShipmentCreator", fields: [createdBy], references: [id], onDelete: SetNull)
-  updater      User?          @relation("ShipmentUpdater", fields: [updatedBy], references: [id], onDelete: SetNull)
-  shipmentPackages ShipmentPackage[]
-  shipmentEvents   ShipmentEvent[]
-  shipmentTransfers ShipmentTransfer[]
-  routeStops   RouteStop[]
-  trackingEvents TrackingEvent[]
-  barcodeScans BarcodeScan[]
-  deliveryProof DeliveryProof?
+  route                 Route?         @relation(fields: [routeId], references: [id], onDelete: SetNull)
+  originFacility        Facility?      @relation("ShipmentOriginFacility", fields: [originFacilityId], references: [id], onDelete: SetNull)
+  destinationFacility   Facility?      @relation("ShipmentDestFacility", fields: [destinationFacilityId], references: [id], onDelete: SetNull)
+  creator               User?          @relation("ShipmentCreator", fields: [createdBy], references: [id], onDelete: SetNull)
+  updater               User?          @relation("ShipmentUpdater", fields: [updatedBy], references: [id], onDelete: SetNull)
+  shipmentPackages      ShipmentPackage[]
+  shipmentEvents        ShipmentEvent[]
+  shipmentTransfers     ShipmentTransfer[]
+  routeStops            RouteStop[]
+  trackingEvents        TrackingEvent[]
+  barcodeScans          BarcodeScan[]
+  deliveryProofs        DeliveryProof[]
 
   @@index([status], name: "idx_shipments_status")
   @@map("shipments")
@@ -704,15 +701,15 @@ model Shipment {
 model ShipmentPackage {
   id         String   @id @default(uuid()) @db.Uuid
   shipmentId String   @map("shipment_id") @db.Uuid
-  packageId  String   @map("package_id") @db.Uuid
+  
+  // FIX LỖI 3: @unique package_id đảm bảo 1 Kiện hàng chỉ thuộc 1 Vận đơn
+  packageId  String   @unique @map("package_id") @db.Uuid
   createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz
 
-  // Relations
   shipment   Shipment @relation(fields: [shipmentId], references: [id], onDelete: Cascade)
   package    Package  @relation(fields: [packageId], references: [id], onDelete: Restrict)
 
   @@unique([shipmentId, packageId])
-  @@index([packageId], name: "idx_shp_pkg_package")
   @@map("shipment_packages")
 }
 
@@ -726,7 +723,6 @@ model ShipmentEvent {
   eventTime   DateTime          @map("event_time") @db.Timestamptz
   createdBy   String?           @map("created_by") @db.Uuid
 
-  // Relations
   shipment    Shipment          @relation(fields: [shipmentId], references: [id], onDelete: Cascade)
   facility    Facility?         @relation(fields: [facilityId], references: [id], onDelete: SetNull)
   creator     User?             @relation(fields: [createdBy], references: [id], onDelete: SetNull)
@@ -745,7 +741,6 @@ model ShipmentTransfer {
   arrivedAt          DateTime?        @map("arrived_at") @db.Timestamptz
   receivedBy         String?          @map("received_by") @db.Uuid
 
-  // Relations
   shipment           Shipment         @relation(fields: [shipmentId], references: [id], onDelete: Cascade)
   fromFacility       Facility         @relation("TransferFromFacility", fields: [fromFacilityId], references: [id], onDelete: Restrict)
   toFacility         Facility         @relation("TransferToFacility", fields: [toFacilityId], references: [id], onDelete: Restrict)
@@ -759,53 +754,41 @@ model ShipmentTransfer {
 // MODULE 6: FLEET & DRIVER MANAGEMENT
 // ==========================================
 
-model Driver {
-  id                   String                 @id @default(uuid()) @db.Uuid
-  userId               String?                @unique @map("user_id") @db.Uuid
-  employeeCode         String                 @unique @map("employee_code") @db.VarChar(30)
-  fullName             String                 @map("full_name") @db.VarChar(150)
-  phone                String                 @unique @db.VarChar(20)
-  citizenId            String?                @unique @map("citizen_id") @db.VarChar(20)
-  driverLicenseNumber  String                 @map("driver_license_number") @db.VarChar(50)
-  driverLicenseClass   String                 @map("driver_license_class") @db.VarChar(10)
-  hireDate             DateTime               @map("hire_date") @db.Date
-  employmentStatus     DriverEmploymentStatus @map("employment_status")
-  homeFacilityId       String?                @map("home_facility_id") @db.Uuid
-  note                 String?                @db.Text
-  createdAt            DateTime               @default(now()) @map("created_at") @db.Timestamptz
-  updatedAt            DateTime               @updatedAt @map("updated_at") @db.Timestamptz
-  deletedAt            DateTime?              @map("deleted_at") @db.Timestamptz
+model Staff {
+  id                   String                  @id @default(uuid()) @db.Uuid
+  userId               String                  @unique @map("user_id") @db.Uuid
+  employeeCode         String                  @unique @map("employee_code") @db.VarChar(30)
+  fullName             String                  @map("full_name") @db.VarChar(150)
+  phone                String                  @db.VarChar(20)
+  email                String?                 @db.VarChar(255)
+  citizenId            String?                 @unique @map("citizen_id") @db.VarChar(20)
+  position             String                  @db.VarChar(100)
+  assignedFacilityId   String?                 @map("assigned_facility_id") @db.Uuid
 
-  preferredLatitude    Float?                 @map("preferred_latitude")
-  preferredLongitude   Float?                 @map("preferred_longitude")
-  driverType           DriverType             @default(HUB_DELIVERY) @map("driver_type")
+  // Thông tin mở rộng cho Tài xế (NULL nếu là Staff văn phòng/kho)
+  driverLicenseNumber  String?                 @unique @map("driver_license_number") @db.VarChar(50)
+  driverLicenseClass   String?                 @map("driver_license_class") @db.VarChar(10)
+  driverType           DriverType?             @map("driver_type")
+  employmentStatus     DriverEmploymentStatus? @default(ACTIVE) @map("employment_status")
+  hireDate             DateTime?               @map("hire_date") @db.Date
+  preferredLatitude    Float?                  @map("preferred_latitude")
+  preferredLongitude   Float?                  @map("preferred_longitude")
+  note                 String?                 @db.Text
 
-  // Relations
-  user                 User?                  @relation(fields: [userId], references: [id], onDelete: Restrict)
-  homeFacility         Facility?              @relation(fields: [homeFacilityId], references: [id], onDelete: SetNull)
+  isHidden             Boolean                 @default(false) @map("is_hidden")
+  createdAt            DateTime                @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt            DateTime                @updatedAt @map("updated_at") @db.Timestamptz
+
+  user                 User                    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  assignedFacility     Facility?               @relation(fields: [assignedFacilityId], references: [id], onDelete: SetNull)
   assignments          DriverVehicleAssignment[]
   location             DriverLocation?
   dispatchTasks        DispatchTask[]
   checkIns             DriverCheckIn[]
 
-  @@index([employmentStatus], name: "idx_drivers_status")
-  @@index([homeFacilityId], name: "idx_drivers_home")
-  @@map("drivers")
-}
-
-model StaffProfile {
-  id                 String    @id @default(uuid()) @db.Uuid
-  userId             String    @unique @map("user_id") @db.Uuid
-  citizenId          String?   @unique @map("citizen_id") @db.VarChar(20)
-  assignedFacilityId String?   @map("assigned_facility_id") @db.Uuid
-  createdAt          DateTime  @default(now()) @map("created_at") @db.Timestamptz
-  deletedAt          DateTime? @map("deleted_at") @db.Timestamptz
-
-  // Relations
-  user               User      @relation(fields: [userId], references: [id], onDelete: Cascade)
-  assignedFacility   Facility? @relation(fields: [assignedFacilityId], references: [id], onDelete: SetNull)
-
-  @@map("staff_profiles")
+  @@index([employmentStatus], name: "idx_staff_status")
+  @@index([assignedFacilityId], name: "idx_staff_facility")
+  @@map("staff")
 }
 
 model Vehicle {
@@ -823,7 +806,6 @@ model Vehicle {
   createdAt              DateTime               @default(now()) @map("created_at") @db.Timestamptz
   updatedAt              DateTime               @updatedAt @map("updated_at") @db.Timestamptz
 
-  // Relations
   vehicleType            VehicleType            @relation(fields: [vehicleTypeId], references: [id], onDelete: Restrict)
   homeFacility           Facility?              @relation(fields: [homeFacilityId], references: [id], onDelete: SetNull)
   assignments            DriverVehicleAssignment[]
@@ -840,7 +822,6 @@ model VehicleType {
   description       String?   @db.Text
   createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz
 
-  // Relations
   vehicles          Vehicle[]
   packages          Package[]
 
@@ -855,8 +836,7 @@ model DriverVehicleAssignment {
   assignedTo   DateTime? @map("assigned_to") @db.Timestamptz
   isActive     Boolean   @default(true) @map("is_active")
 
-  // Relations
-  driver       Driver    @relation(fields: [driverId], references: [id], onDelete: Cascade)
+  driver       Staff     @relation(fields: [driverId], references: [id], onDelete: Cascade)
   vehicle      Vehicle   @relation(fields: [vehicleId], references: [id], onDelete: Cascade)
   routes       Route[]
 
@@ -874,8 +854,7 @@ model DriverLocation {
   accuracy   Float?   @db.Real
   recordedAt DateTime @map("recorded_at") @db.Timestamptz
 
-  // Relations
-  driver     Driver   @relation(fields: [driverId], references: [id], onDelete: Cascade)
+  driver     Staff    @relation(fields: [driverId], references: [id], onDelete: Cascade)
 
   @@index([latitude, longitude], name: "idx_drv_loc_coords")
   @@map("driver_locations")
@@ -888,7 +867,12 @@ model DriverLocation {
 model Route {
   id                         String         @id @default(uuid()) @db.Uuid
   routeCode                  String         @unique @map("route_code") @db.VarChar(30)
-  driverVehicleAssignmentId  String         @map("driver_vehicle_assignment_id") @db.Uuid
+  
+  // FIX LỖI 2: driverVehicleAssignmentId Nullable cho phép AI sinh Route trước
+  driverVehicleAssignmentId  String?        @map("driver_vehicle_assignment_id") @db.Uuid
+  driverId                   String?        @map("driver_id") @db.Uuid
+  vehicleId                  String?        @map("vehicle_id") @db.Uuid
+  
   startFacilityId            String         @map("start_facility_id") @db.Uuid
   endFacilityId              String?        @map("end_facility_id") @db.Uuid
   optimizationId             String?        @map("optimization_id") @db.Uuid
@@ -904,8 +888,7 @@ model Route {
   createdAt                  DateTime       @default(now()) @map("created_at") @db.Timestamptz
   updatedAt                  DateTime       @updatedAt @map("updated_at") @db.Timestamptz
 
-  // Relations
-  driverVehicleAssignment    DriverVehicleAssignment @relation(fields: [driverVehicleAssignmentId], references: [id], onDelete: Restrict)
+  driverVehicleAssignment    DriverVehicleAssignment? @relation(fields: [driverVehicleAssignmentId], references: [id], onDelete: SetNull)
   startFacility              Facility       @relation("RouteStartFacility", fields: [startFacilityId], references: [id], onDelete: Restrict)
   endFacility                Facility?      @relation("RouteEndFacility", fields: [endFacilityId], references: [id], onDelete: Restrict)
   optimization               RouteOptimization? @relation(fields: [optimizationId], references: [id], onDelete: SetNull)
@@ -913,6 +896,7 @@ model Route {
   locationLogs               RouteLocationLog[]
   dispatchTasks              DispatchTask[]
   shipments                  Shipment[]
+  adjustmentLogs             RouteAdjustmentLog[]
 
   @@index([driverVehicleAssignmentId], name: "idx_routes_dva")
   @@index([status], name: "idx_routes_status")
@@ -923,6 +907,9 @@ model RouteStop {
   id                 String           @id @default(uuid()) @db.Uuid
   routeId            String           @map("route_id") @db.Uuid
   shipmentId         String?          @map("shipment_id") @db.Uuid
+  
+  // FIX LỖI 4: Thêm orderId cho các điểm dừng Pickup Lấy hàng tại nhà
+  orderId            String?          @map("order_id") @db.Uuid
   facilityId         String?          @map("facility_id") @db.Uuid
   stopType           RouteStopType    @map("stop_type")
   sequence           Int
@@ -935,9 +922,9 @@ model RouteStop {
   actualDepartureAt  DateTime?        @map("actual_departure_at") @db.Timestamptz
   status             RouteStopStatus  @default(PENDING)
 
-  // Relations
   route              Route            @relation(fields: [routeId], references: [id], onDelete: Cascade)
   shipment           Shipment?        @relation(fields: [shipmentId], references: [id], onDelete: SetNull)
+  order              Order?           @relation(fields: [orderId], references: [id], onDelete: SetNull)
   facility           Facility?        @relation(fields: [facilityId], references: [id], onDelete: SetNull)
   trackingEvents     TrackingEvent[]
   barcodeScans       BarcodeScan[]
@@ -957,14 +944,16 @@ model DispatchTask {
   taskType     DispatchTaskType   @map("task_type")
   priority     Int                @default(1) @db.SmallInt
   status       DispatchTaskStatus @default(PENDING)
+  
+  // FIX LỖI 17: Thêm lý do từ chối chuyến của Shipper
+  rejectionReason String?         @map("rejection_reason") @db.Text
   note         String?            @db.Text
   createdAt    DateTime           @default(now()) @map("created_at") @db.Timestamptz
   completedAt  DateTime?          @map("completed_at") @db.Timestamptz
 
-  // Relations
   route        Route              @relation(fields: [routeId], references: [id], onDelete: Restrict)
   assigner     User               @relation(fields: [assignedBy], references: [id], onDelete: Restrict)
-  driver       Driver             @relation(fields: [assignedTo], references: [id], onDelete: Restrict)
+  driver       Staff              @relation(fields: [assignedTo], references: [id], onDelete: Restrict)
 
   @@index([assignedTo], name: "idx_disp_tasks_driver")
   @@index([status], name: "idx_disp_tasks_status")
@@ -981,7 +970,6 @@ model RouteLocationLog {
   accuracyMeters Decimal? @map("accuracy_meters") @db.Decimal(5, 2)
   recordedAt     DateTime @default(now()) @map("recorded_at") @db.Timestamptz
 
-  // Relations
   route          Route    @relation(fields: [routeId], references: [id], onDelete: Cascade)
 
   @@index([routeId, recordedAt(sort: Desc)], name: "idx_route_loc_route")
@@ -992,6 +980,10 @@ model RouteOptimization {
   id                    String             @id @default(uuid()) @db.Uuid
   algorithmName         String             @map("algorithm_name") @db.VarChar(50)
   algorithmVersion      String?            @map("algorithm_version") @db.VarChar(20)
+  
+  // FIX LỖI 7: Snapshot toàn bộ tham số AI đã sử dụng
+  parametersJson        Json?              @map("parameters_json")
+  
   inputShipmentCount    Int                @map("input_shipment_count")
   outputRouteCount      Int                @map("output_route_count")
   totalDistanceKm       Decimal            @map("total_distance_km") @db.Decimal(10, 2)
@@ -1001,10 +993,26 @@ model RouteOptimization {
   optimizationStatus    OptimizationStatus @map("optimization_status")
   createdAt             DateTime           @default(now()) @map("created_at") @db.Timestamptz
 
-  // Relations
   routes                Route[]
 
   @@map("route_optimizations")
+}
+
+// FIX LỖI 10: Bảng Audit Log Xử lý Sự cố Điều chỉnh Lộ trình
+model RouteAdjustmentLog {
+  id               String   @id @default(uuid()) @db.Uuid
+  routeId          String   @map("route_id") @db.Uuid
+  adjustedByUserId String   @map("adjusted_by_user_id") @db.Uuid
+  oldDriverId      String?  @map("old_driver_id") @db.Uuid
+  newDriverId      String?  @map("new_driver_id") @db.Uuid
+  adjustmentType   String   @map("adjustment_type") @db.VarChar(50)
+  reason           String   @db.Text
+  adjustedAt       DateTime @default(now()) @map("adjusted_at") @db.Timestamptz
+
+  route            Route    @relation(fields: [routeId], references: [id], onDelete: Cascade)
+
+  @@index([routeId], name: "idx_route_adj_route")
+  @@map("route_adjustment_logs")
 }
 
 // ==========================================
@@ -1024,7 +1032,6 @@ model TrackingEvent {
   occurredAt  DateTime          @map("occurred_at") @db.Timestamptz
   createdAt   DateTime          @default(now()) @map("created_at") @db.Timestamptz
 
-  // Relations
   shipment    Shipment          @relation(fields: [shipmentId], references: [id], onDelete: Cascade)
   routeStop   RouteStop?        @relation(fields: [routeStopId], references: [id], onDelete: SetNull)
   creator     User?             @relation(fields: [createdBy], references: [id], onDelete: SetNull)
@@ -1046,7 +1053,6 @@ model BarcodeScan {
   longitude     Float?       @db.DoublePrecision
   scannedAt     DateTime     @default(now()) @map("scanned_at") @db.Timestamptz
 
-  // Relations
   shipment      Shipment     @relation(fields: [shipmentId], references: [id], onDelete: Cascade)
   package       Package?     @relation(fields: [packageId], references: [id], onDelete: SetNull)
   routeStop     RouteStop?   @relation(fields: [routeStopId], references: [id], onDelete: SetNull)
@@ -1060,10 +1066,16 @@ model BarcodeScan {
 
 model DeliveryProof {
   id                String                @id @default(uuid()) @db.Uuid
-  shipmentId        String                @unique @map("shipment_id") @db.Uuid
+  
+  // FIX LỖI 5: Xóa @unique trên shipmentId để lưu chứng từ nhiều lượt giao thất bại
+  shipmentId        String                @map("shipment_id") @db.Uuid
   routeStopId       String                @unique @map("route_stop_id") @db.Uuid
   proofType         ProofType             @map("proof_type")
   deliveryResult    DeliveryResult        @map("delivery_result")
+  
+  // FIX LỖI 5: Thêm tiền COD thực tế Shipper đã thu
+  actualCodCollected Decimal?             @map("actual_cod_collected") @db.Decimal(12, 2)
+  
   receiverName      String?               @map("receiver_name") @db.VarChar(150)
   receiverPhone     String?               @map("receiver_phone") @db.VarChar(20)
   failureReason     DeliveryFailureReason? @map("failure_reason")
@@ -1071,7 +1083,6 @@ model DeliveryProof {
   verifiedLongitude Float?                @map("verified_longitude") @db.DoublePrecision
   createdAt         DateTime              @default(now()) @map("created_at") @db.Timestamptz
 
-  // Relations
   shipment          Shipment              @relation(fields: [shipmentId], references: [id], onDelete: Cascade)
   routeStop         RouteStop             @relation(fields: [routeStopId], references: [id], onDelete: Restrict)
   attachments       TrackingAttachment[]
@@ -1089,9 +1100,8 @@ model DriverCheckIn {
   longitude  Float     @db.DoublePrecision
   note       String?   @db.Text
 
-  // Relations
   routeStop  RouteStop @relation(fields: [routeStopId], references: [id], onDelete: Cascade)
-  driver     Driver    @relation(fields: [driverId], references: [id], onDelete: Restrict)
+  driver     Staff     @relation(fields: [driverId], references: [id], onDelete: Restrict)
 
   @@map("driver_check_ins")
 }
@@ -1106,7 +1116,6 @@ model TrackingAttachment {
   fileSizeBytes   BigInt?            @map("file_size_bytes")
   uploadedAt      DateTime           @default(now()) @map("uploaded_at") @db.Timestamptz
 
-  // Relations
   deliveryProof   DeliveryProof      @relation(fields: [deliveryProofId], references: [id], onDelete: Cascade)
 
   @@index([deliveryProofId], name: "idx_track_attach_proof")
@@ -1130,7 +1139,6 @@ model SystemSetting {
   updatedAt    DateTime       @default(now()) @map("updated_at") @db.Timestamptz
   createdAt    DateTime       @default(now()) @map("created_at") @db.Timestamptz
 
-  // Relations
   updater      User?          @relation(fields: [updatedBy], references: [id], onDelete: SetNull)
 
   @@map("system_settings")
