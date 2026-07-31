@@ -1,7 +1,11 @@
 import React, { useState, useEffect } from 'react';
+import { io } from 'socket.io-client';
 import { useAuth } from '../../../context/AuthContext';
 import { CONFIG } from '../../../config';
 import { CreateOrderModal } from './CreateOrderModal';
+import { BulkOrderUploadModal } from './BulkOrderUploadModal';
+import { RouteOptimizationModal } from './RouteOptimizationModal';
+import { formatCurrency } from '../../../lib/utils';
 import {
   Search,
   Filter,
@@ -16,7 +20,7 @@ import {
   Bot,
   RotateCcw,
   Printer,
-  QrCode
+  FileSpreadsheet
 } from 'lucide-react';
 
 interface PackageItem {
@@ -44,7 +48,6 @@ interface OrderPayment {
 interface OrderStatusHistory {
   id: string;
   status: string;
-  changeSource: string;
   reason?: string;
   createdAt: string;
   changedBy?: {
@@ -114,7 +117,7 @@ const STATUS_MAP: Record<string, { label: string; color: string; bg: string }> =
   PICK_FAILED: { label: 'Lấy hàng thất bại', color: '#dc2626', bg: '#fef2f2' },
   PICKED_UP: { label: 'Đã lấy hàng', color: '#16a34a', bg: '#f0fdf4' },
   ARRIVED_ORIGIN_FACILITY: { label: 'Đến kho gửi', color: '#059669', bg: '#ecfdf5' },
-  READY_FOR_DISPATCH: { label: 'Sẵn sàng điều phối', color: '#7c3aed', bg: '#f5f3ff' },
+  READY_FOR_DISPATCH: { label: 'Sẵn sàng giao hàng', color: '#7c3aed', bg: '#f5f3ff' },
   IN_TRANSIT: { label: 'Đang vận chuyển', color: '#3b82f6', bg: '#dbeafe' },
   AT_HUB: { label: 'Đã đến kho nhận', color: '#f59e0b', bg: '#fef3c7' },
   OUT_FOR_DELIVERY: { label: 'Đang giao hàng', color: '#06b6d4', bg: '#e0f7fa' },
@@ -139,8 +142,8 @@ export const OrderTab: React.FC = () => {
   const [error, setError] = useState<string | null>(null);
 
   const isCustomerDisabled = !!error && (
-    error.includes('Hồ sơ khách hàng') || 
-    error.includes('ngưng hoạt động') || 
+    error.includes('Hồ sơ khách hàng') ||
+    error.includes('ngưng hoạt động') ||
     error.includes('bị khóa')
   );
 
@@ -155,10 +158,12 @@ export const OrderTab: React.FC = () => {
   const [showStatusModal, setShowStatusModal] = useState<boolean>(false);
   const [showPrintLabel, setShowPrintLabel] = useState<boolean>(false);
   const [showCreateModal, setShowCreateModal] = useState<boolean>(false);
+  const [showBulkUploadModal, setShowBulkUploadModal] = useState<boolean>(false);
+  const [isOptimizationModalOpen, setIsOptimizationModalOpen] = useState<boolean>(false);
   const [newStatus, setNewStatus] = useState<string>('');
   const [statusReason, setStatusReason] = useState<string>('');
   const [actionLoading, setActionLoading] = useState<boolean>(false);
-  const [optimizing, setOptimizing] = useState<boolean>(false);
+  const [optimizing] = useState<boolean>(false);
   const isAdminOrStaff = user?.roles.includes('ADMIN') || user?.roles.includes('STAFF');
   const isAdmin = user?.roles.includes('ADMIN');
   const isStaff = user?.roles.includes('STAFF') && !user?.roles.includes('ADMIN');
@@ -171,64 +176,28 @@ export const OrderTab: React.FC = () => {
   const userAssignedFacilityId = user?.staffProfile?.assignedFacilityId;
   const canOperateOnCurrentFacility = isAdmin || (isStaffOnly && facilityFilter === userAssignedFacilityId);
 
-  const handleRunAiOptimization = async () => {
-    const targetFacilityId = facilityFilter || userAssignedFacilityId;
-    if (!targetFacilityId) {
-      alert('Vui lòng chọn Kho/Bưu cục cần chạy AI gom cụm đơn hàng!');
-      return;
-    }
-
-    if (!canOperateOnCurrentFacility) {
-      alert('❌ Quyền hạn không đủ! Bạn chỉ được phép thực hiện gom cụm đơn hàng tại Bưu cục mình quản lý.');
-      return;
-    }
-
-    const targetFacName = facilities.find(f => f.id === targetFacilityId)?.facilityName || 'Kho đang chọn';
-    if (!window.confirm(`🤖 Bạn có chắc chắn muốn kích hoạt AI Gom Cụm K-Means & VRP cho ${targetFacName}?`)) {
-      return;
-    }
-
-    setOptimizing(true);
-    try {
-      const response = await fetch(`${CONFIG.API_BASE_URL}/routes/optimize`, {
-        method: 'POST',
-        headers: {
-          'Authorization': `Bearer ${token}`,
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify({ facilityId: targetFacilityId })
-      });
-
-      const data = await response.json();
-      if (response.ok && data.success) {
-        alert(`🎉 ${data.message || 'Tối ưu định tuyến AI thành công!'}`);
-        fetchOrders(currentPage);
-      } else {
-        alert(`❌ Lỗi AI: ${data.message || 'Không thể chạy AI phân cụm.'}`);
-      }
-    } catch (err) {
-      console.error('Lỗi khi gọi API AI optimize:', err);
-      alert('❌ Đã xảy ra lỗi kết nối khi kích hoạt AI.');
-    } finally {
-      setOptimizing(false);
-    }
+  const handleRunAiOptimization = () => {
+    setIsOptimizationModalOpen(true);
   };
 
   const [resetting, setResetting] = useState<boolean>(false);
 
   const handleDevResetAi = async () => {
     const targetFacilityId = facilityFilter || userAssignedFacilityId;
-    if (!targetFacilityId) {
+
+    if (!targetFacilityId && !isAdmin) {
       alert('Vui lòng chọn Kho/Bưu cục cần hoàn tác dữ liệu AI!');
       return;
     }
 
-    if (!canOperateOnCurrentFacility) {
+    if (!canOperateOnCurrentFacility && !isAdmin) {
       alert('❌ Quyền hạn không đủ! Bạn chỉ được phép hoàn tác dữ liệu AI tại Bưu cục mình quản lý.');
       return;
     }
 
-    const targetFacName = facilities.find(f => f.id === targetFacilityId)?.facilityName || 'kho đang chọn';
+    const targetFacName = targetFacilityId
+      ? (facilities.find(f => f.id === targetFacilityId)?.facilityName || 'kho đang chọn')
+      : 'TOÀN BỘ CÁC BƯU CỤC HỆ THỐNG';
 
     if (!window.confirm(`⚠️ [DEV RESET] Bạn có chắc muốn HOÀN TÁC tất cả các tuyến AI đã gom và trả lại các đơn hàng của ${targetFacName} về trạng thái chờ ban đầu?`)) {
       return;
@@ -323,6 +292,35 @@ export const OrderTab: React.FC = () => {
   useEffect(() => {
     fetchOrders(currentPage);
   }, [currentPage, statusFilter, facilityFilter, token]);
+
+  // Real-time socket & periodic background refresh for Order status changes
+  useEffect(() => {
+    if (!token) return;
+
+    const socketUrl = CONFIG.API_BASE_URL.replace('/api/v1', '');
+    const socket = io(socketUrl, {
+      transports: ['websocket'],
+      auth: { token }
+    });
+
+    socket.on('connect', () => {
+      socket.emit('join:admin');
+    });
+
+    const handleRefetch = () => {
+      fetchOrders(currentPage);
+    };
+
+    socket.on('routes_updated', handleRefetch);
+    socket.on('driver:duty_status_changed', handleRefetch);
+    socket.on('route:assigned', handleRefetch);
+    socket.on('route:reset', handleRefetch);
+
+    return () => {
+      socket.emit('leave:admin');
+      socket.disconnect();
+    };
+  }, [token, currentPage, statusFilter, facilityFilter, searchTerm]);
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -446,7 +444,7 @@ export const OrderTab: React.FC = () => {
       const originOrders: Order[] = [];
       const destOrders: Order[] = [];
       const selectedFacName = facilities.find(f => f.id === facilityFilter)?.facilityName || 'Kho đang chọn';
-      
+
       orders.forEach((order) => {
         if (order.originFacilityId === facilityFilter) {
           originOrders.push(order);
@@ -454,7 +452,7 @@ export const OrderTab: React.FC = () => {
           destOrders.push(order);
         }
       });
-      
+
       const result = [];
       if (originOrders.length > 0) {
         result.push({
@@ -495,8 +493,8 @@ export const OrderTab: React.FC = () => {
             <div className="text-xs">
               <p className="font-bold uppercase tracking-wider mb-0.5 text-amber-900">Cảnh báo: Chưa được phân công kho làm việc</p>
               <p className="text-amber-700 leading-relaxed font-medium">
-                Tài khoản nhân viên của bạn hiện chưa được liên kết với bất kỳ kho bãi/hub nào. 
-                Do đó, bạn chỉ có thể xem và quản lý các đơn hàng do chính bạn tạo. 
+                Tài khoản nhân viên của bạn hiện chưa được liên kết với bất kỳ kho bãi/hub nào.
+                Do đó, bạn chỉ có thể xem và quản lý các đơn hàng do chính bạn tạo.
                 Vui lòng liên hệ Quản trị viên (Admin) để được phân công kho làm việc.
               </p>
             </div>
@@ -557,10 +555,12 @@ export const OrderTab: React.FC = () => {
 
             <button
               onClick={() => fetchOrders(currentPage)}
-              className="p-2 border border-[#e2e8f0] rounded hover:bg-gray-50 text-gray-500 transition-colors"
-              title="Làm mới danh sách"
+              disabled={loading}
+              className="px-3 py-2 border border-[#e2e8f0] rounded hover:bg-gray-100 text-gray-700 font-semibold text-xs transition-colors flex items-center gap-1.5 cursor-pointer shadow-sm bg-white"
+              title="Làm mới lại danh sách đơn hàng"
             >
-              <RefreshCw size={14} className={loading ? 'animate-spin' : ''} />
+              <RefreshCw size={14} className={loading ? 'animate-spin text-[#bc0100]' : 'text-gray-600'} />
+              <span>Làm mới</span>
             </button>
 
             {isStaffOnly && facilityFilter !== userAssignedFacilityId && (
@@ -578,7 +578,7 @@ export const OrderTab: React.FC = () => {
                   title="Kích hoạt thuật toán AI K-Means & VRP gom cụm phân đơn cho tài xế"
                 >
                   <Bot size={16} className={optimizing ? 'animate-bounce' : ''} />
-                  <span>{optimizing ? 'Đang gom...' : '🤖 AI Gom Cụm'}</span>
+                  <span>{optimizing ? 'Đang gom...' : 'AI Gom Cụm'}</span>
                 </button>
 
                 <button
@@ -588,7 +588,7 @@ export const OrderTab: React.FC = () => {
                   title="[DEV TOOL] Hoàn tác toàn bộ lộ trình AI và khôi phục 80 đơn hàng về trạng thái ban đầu để test AI tiếp"
                 >
                   <RotateCcw size={14} className={resetting ? 'animate-spin' : ''} />
-                  <span>{resetting ? 'Đang reset...' : '↺ Hoàn tác AI (DEV)'}</span>
+                  <span>{resetting ? 'Đang reset...' : 'Hoàn tác AI (DEV)'}</span>
                 </button>
               </>
             )}
@@ -602,14 +602,32 @@ export const OrderTab: React.FC = () => {
                 setShowCreateModal(true);
               }}
               disabled={isCustomerDisabled}
-              className={`text-white px-4 py-2 rounded text-xs font-bold uppercase tracking-wider transition-colors flex items-center gap-1 ${
-                isCustomerDisabled 
-                  ? 'bg-gray-400 opacity-50 cursor-not-allowed' 
-                  : 'bg-[#bc0100] hover:bg-[#bc0100]/90 cursor-pointer'
-              }`}
-              title={isCustomerDisabled ? (error || 'Hồ sơ đang bị khóa hoặc ngưng hoạt động') : 'Tạo đơn hàng mới'}
+              className={`text-white px-4 py-2 rounded text-xs font-bold uppercase tracking-wider transition-colors flex items-center gap-1 ${isCustomerDisabled
+                ? 'bg-gray-400 opacity-50 cursor-not-allowed'
+                : 'bg-[#bc0100] hover:bg-[#bc0100]/90 cursor-pointer'
+                }`}
+              title={isCustomerDisabled ? (error || 'Hồ sơ đang bị khóa hoặc ngưng hoạt động') : 'Tạo đơn hàng đơn lẻ'}
             >
-              Tạo đơn hàng
+              Tạo đơn lẻ
+            </button>
+
+            <button
+              onClick={() => {
+                if (isCustomerDisabled) {
+                  alert(error || 'Tài khoản của bạn đang bị khóa hoặc ngưng hoạt động. Không thể tạo đơn.');
+                  return;
+                }
+                setShowBulkUploadModal(true);
+              }}
+              disabled={isCustomerDisabled}
+              className={`text-white px-3.5 py-2 rounded text-xs font-bold uppercase tracking-wider transition-colors flex items-center gap-1.5 shadow-sm ${isCustomerDisabled
+                ? 'bg-gray-400 opacity-50 cursor-not-allowed'
+                : 'bg-emerald-700 hover:bg-emerald-800 cursor-pointer'
+                }`}
+              title="Upload đơn hàng loạt từ file Excel mẫu"
+            >
+              <FileSpreadsheet size={16} />
+              <span>Tạo Đơn Loạt (Excel)</span>
             </button>
           </div>
         </div>
@@ -677,7 +695,7 @@ export const OrderTab: React.FC = () => {
                               {order.deliveryAddressText}
                             </td>
                             <td className="px-6 py-4 font-bold text-[#bc0100]">
-                              {formatPrice(order.totalAmount ?? (order as any).estimatedTotalAmount)}
+                              {formatCurrency(order.totalAmount ?? (order as any).estimatedTotalAmount)}
                             </td>
                             <td className="px-6 py-4">
                               <span
@@ -759,7 +777,7 @@ export const OrderTab: React.FC = () => {
                     } else {
                       pages.push(1);
                       if (current > 3) pages.push('...');
-                      
+
                       const start = Math.max(2, current - 1);
                       const end = Math.min(total - 1, current + 1);
                       for (let i = start; i <= end; i++) pages.push(i);
@@ -780,11 +798,10 @@ export const OrderTab: React.FC = () => {
                         <button
                           key={p}
                           onClick={() => setCurrentPage(p)}
-                          className={`min-w-[32px] h-[32px] px-2 text-xs font-bold rounded border transition-colors ${
-                            p === currentPage
-                              ? 'bg-[#bc0100] text-white border-[#bc0100] shadow-sm'
-                              : 'bg-white text-gray-600 border-gray-300 hover:bg-gray-50'
-                          }`}
+                          className={`min-w-[32px] h-[32px] px-2 text-xs font-bold rounded border transition-colors ${p === currentPage
+                            ? 'bg-[#bc0100] text-white border-[#bc0100] shadow-sm'
+                            : 'bg-white text-gray-600 border-gray-300 hover:bg-gray-50'
+                            }`}
                         >
                           {p}
                         </button>
@@ -981,7 +998,7 @@ export const OrderTab: React.FC = () => {
                             <p className="text-gray-400 mt-1 italic leading-relaxed">"{hist.reason}"</p>
                           )}
                           <p className="text-[9px] text-gray-400 mt-0.5 font-medium uppercase">
-                            Nguồn: {hist.changeSource} {hist.changedBy?.username ? `(${hist.changedBy.username})` : ''}
+                            Thực hiện bởi: {hist.changedBy?.username || 'Hệ thống'}
                           </p>
                         </div>
                       );
@@ -1125,7 +1142,7 @@ export const OrderTab: React.FC = () => {
                   <p><strong className="text-slate-800">Đến:</strong> {selectedOrder.receiverName}</p>
                   <p><strong className="text-slate-800">Kho nhận:</strong> {selectedOrder.destinationFacility?.facilityCode || 'N/A'}</p>
                   <p><strong className="text-slate-800">Số kiện:</strong> {selectedOrder.packages?.length || 1} kiện</p>
-                  <p className="text-red-600 font-bold">COD: {formatPrice(selectedOrder.codAmount ?? (selectedOrder as any).estimatedCodAmount)}</p>
+                  <p className="text-red-600 font-bold">COD: {formatCurrency(selectedOrder.codAmount ?? (selectedOrder as any).estimatedCodAmount)}</p>
                 </div>
               </div>
             </div>
@@ -1154,6 +1171,30 @@ export const OrderTab: React.FC = () => {
         }}
         token={token}
         isAdminOrStaff={!!isAdminOrStaff}
+      />
+
+      {/* Bulk Order Upload Excel Modal */}
+      <BulkOrderUploadModal
+        isOpen={showBulkUploadModal}
+        onClose={() => setShowBulkUploadModal(false)}
+        onSuccess={() => {
+          setCurrentPage(1);
+          fetchOrders(1);
+        }}
+        token={token}
+      />
+
+      {/* AI Route Optimization Modal */}
+      <RouteOptimizationModal
+        isOpen={isOptimizationModalOpen}
+        onClose={() => setIsOptimizationModalOpen(false)}
+        onSuccess={() => {
+          fetchOrders(currentPage);
+        }}
+        token={token}
+        facilityId={facilityFilter || userAssignedFacilityId}
+        facilities={facilities}
+        isAdmin={isAdmin}
       />
     </div>
   );

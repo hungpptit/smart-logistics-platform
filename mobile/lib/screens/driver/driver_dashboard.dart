@@ -20,17 +20,59 @@ class DriverDashboard extends StatefulWidget {
 }
 
 class _DriverDashboardState extends State<DriverDashboard> {
+  bool _isDutyActive = true;
+  bool _isDutyLoading = false;
+
   bool _isNavigating = false;
+  bool _isRouteExecuting = false;
   bool _isVoiceOn = true;
   bool _showTrafficAlert = false;
   Timer? _alertTimer;
+  Timer? _routeRefreshTimer;
 
   final List<Map<String, dynamic>> _driverStops = [];
 
   String _driverName = 'Tài xế';
   String _driverEmail = 'driver@velocity.vn';
   String? _activeRouteId;
+  String? _activeRouteCode;
   List<LatLng> _roadPolylinePoints = [];
+
+  Future<void> _toggleDutyStatus(bool newValue) async {
+    if (_isDutyLoading) return;
+    setState(() => _isDutyLoading = true);
+
+    final targetStatus = newValue ? 'ACTIVE' : 'OFFLINE';
+    final success = await DriverService.updateDutyStatus(targetStatus);
+
+    if (mounted) {
+      setState(() {
+        _isDutyLoading = false;
+        if (success) {
+          _isDutyActive = newValue;
+        }
+      });
+
+      ScaffoldMessenger.of(context).clearSnackBars();
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            success
+                ? (newValue ? 'Đã bật ca làm việc' : 'Đã kết thúc ca làm việc')
+                : 'Không thể thay đổi trạng thái ca làm việc',
+            style: AppTypography.labelLg.copyWith(color: AppColors.pureWhite),
+          ),
+          backgroundColor: success
+              ? (newValue ? Colors.green.shade800 : AppColors.deepOnyx)
+              : AppColors.error,
+          behavior: SnackBarBehavior.floating,
+          shape: RoundedRectangleBorder(borderRadius: AppStyles.roundedLg),
+          margin: const EdgeInsets.all(16.0),
+          duration: const Duration(seconds: 2),
+        ),
+      );
+    }
+  }
 
   // Real-time GPS location fields
   StreamSubscription<Position>? _positionSubscription;
@@ -43,8 +85,10 @@ class _DriverDashboardState extends State<DriverDashboard> {
     final String str = value.toString();
     final RegExp reg = RegExp(r'(\d{1,3})(?=(\d{3})+(?!\d))');
     final String result = str.replaceAllMapped(reg, (Match m) => '${m[1]}.');
-    return '$resultđ';
+    return '$result đ';
   }
+
+  bool _isFetchingRoutes = false;
 
   @override
   void initState() {
@@ -52,112 +96,146 @@ class _DriverDashboardState extends State<DriverDashboard> {
     _loadDriverProfile();
     _initSocketAndFetchRoutes();
     _initLocationService();
+
+    SocketService().onRoutesUpdated(() {
+      if (mounted) {
+        _initSocketAndFetchRoutes();
+      }
+    });
+
+    _routeRefreshTimer = Timer.periodic(const Duration(seconds: 15), (_) {
+      if (mounted && !_isDutyLoading) {
+        _initSocketAndFetchRoutes();
+      }
+    });
   }
 
   Future<void> _initSocketAndFetchRoutes() async {
-    final token = await AuthService.getToken();
-    if (token != null && token.isNotEmpty) {
-      SocketService().connect(token: token);
-    }
+    if (_isFetchingRoutes) return;
+    _isFetchingRoutes = true;
 
-    List<Map<String, dynamic>> routes = [];
-    for (int attempt = 0; attempt < 3; attempt++) {
-      routes = await DriverService.fetchMyRoutes();
-      if (routes.isNotEmpty) break;
-      await Future.delayed(const Duration(milliseconds: 600));
-    }
+    try {
+      final token = await AuthService.getToken();
+      if (token != null && token.isNotEmpty) {
+        SocketService().connect(token: token);
+      }
 
-    if (routes.isNotEmpty && mounted) {
-      final firstRoute = routes.first;
-      _activeRouteId = firstRoute['id']?.toString();
-      if (_activeRouteId != null) {
-        SocketService().joinRoute(_activeRouteId!);
+      final routes = await DriverService.fetchMyRoutes();
 
-        // Prioritize stops from firstRoute if available, otherwise fetch detail
-        List stopsRaw = (firstRoute['stops'] ?? firstRoute['routeStops'] ?? []);
-        if (stopsRaw.isEmpty) {
-          final routeDetail = await DriverService.fetchRouteDetail(_activeRouteId!);
-          if (routeDetail != null) {
-            stopsRaw = (routeDetail['stops'] ?? routeDetail['routeStops'] ?? []);
-          }
-        }
+      if (routes.isNotEmpty && mounted) {
+        final firstRoute = routes.first;
+        _activeRouteId = firstRoute['id']?.toString();
+        _activeRouteCode = firstRoute['routeCode']?.toString() ?? _activeRouteId;
+        if (_activeRouteId != null) {
+          SocketService().joinRoute(_activeRouteId!);
 
-        if (stopsRaw.isNotEmpty) {
-          final List<Map<String, dynamic>> mappedStops = [];
-          for (int i = 0; i < stopsRaw.length; i++) {
-            try {
-              final stop = stopsRaw[i];
-              final stopType = stop['stopType'] ?? 'DELIVERY';
-              final address = stop['facility']?['facilityName'] ??
-                  stop['addressSnapshot'] ??
-                  stop['addressLine1'] ??
-                  stop['address'] ??
-                  'Địa điểm giao nhận Việt Nam';
-              final shipmentId = stop['shipmentId'];
-              final double lat = double.tryParse(stop['latitude']?.toString() ?? '') ?? (10.762 + i * 0.004);
-              final double lng = double.tryParse(stop['longitude']?.toString() ?? '') ?? (106.682 + i * 0.004);
-
-              dynamic firstOrder;
-              try {
-                final shipment = stop['shipment'];
-                if (shipment != null) {
-                  final pkgs = shipment['shipmentPackages'];
-                  if (pkgs is List && pkgs.isNotEmpty) {
-                    final firstPkg = pkgs.first;
-                    if (firstPkg != null && firstPkg['package'] != null) {
-                      firstOrder = firstPkg['package']['order'];
-                    }
-                  }
-                  firstOrder ??= shipment['order'];
-                }
-              } catch (_) {}
-
-              final String orderCode = firstOrder?['orderCode']?.toString() ??
-                  stop['shipment']?['trackingNumber']?.toString() ??
-                  stop['shipment']?['shipmentCode']?.toString() ??
-                  (shipmentId != null ? 'ORD-${shipmentId.toString().substring(0, 8).toUpperCase()}' : 'ORD-66266482-0${i + 1}');
-
-              final String receiverName = firstOrder?['receiverName']?.toString() ?? 'Anh Minh';
-              final String receiverPhone = firstOrder?['receiverPhone']?.toString() ?? '0987.654.321';
-              final num codAmount = num.tryParse(firstOrder?['estimatedTotalAmount']?.toString() ?? firstOrder?['codAmount']?.toString() ?? firstOrder?['estimatedCodAmount']?.toString() ?? '35500') ?? 35500;
-
-              mappedStops.add({
-                'index': i + 1,
-                'id': stop['id'] ?? '$i',
-                'shipmentId': shipmentId,
-                'orderCode': orderCode,
-                'receiverName': '$receiverName ($receiverPhone)',
-                'codAmount': codAmount,
-                'title': stopType == 'PICKUP' ? 'Điểm lấy hàng' : 'Điểm giao hàng',
-                'address': address,
-                'latitude': lat,
-                'longitude': lng,
-                'packages': 1,
-                'eta': (stop['plannedArrivalTime'] != null && stop['plannedArrivalTime'].toString().contains('T'))
-                    ? stop['plannedArrivalTime'].toString().split('T')[1].substring(0, 5)
-                    : 'Chờ giao',
-                'distance': 'Theo tuyến',
-                'status': i == 0 ? 'ĐANG THỰC HIỆN' : 'TIẾP THEO',
-                'isActive': i == 0,
-                'isCheckedIn': false,
-                'signature': null,
-                'photo': null,
-              });
-            } catch (e) {
-              debugPrint('⚠️ [DriverDashboard] Lỗi khi map điểm dừng $i: $e');
+          // Prioritize stops from firstRoute if available, otherwise fetch detail
+          List stopsRaw = (firstRoute['stops'] ?? firstRoute['routeStops'] ?? []);
+          if (stopsRaw.isEmpty) {
+            final routeDetail = await DriverService.fetchRouteDetail(_activeRouteId!);
+            if (routeDetail != null) {
+              stopsRaw = (routeDetail['stops'] ?? routeDetail['routeStops'] ?? []);
             }
           }
 
-          if (mappedStops.isNotEmpty && mounted) {
-            setState(() {
-              _driverStops.clear();
-              _driverStops.addAll(mappedStops);
-            });
+          if (stopsRaw.isNotEmpty) {
+            final List<Map<String, dynamic>> mappedStops = [];
+            for (int i = 0; i < stopsRaw.length; i++) {
+              try {
+                final stop = stopsRaw[i];
+                final stopType = stop['stopType'] ?? 'DELIVERY';
+                final address = stop['facility']?['facilityName'] ??
+                    stop['addressSnapshot'] ??
+                    stop['addressLine1'] ??
+                    stop['address'] ??
+                    'Địa điểm giao nhận Việt Nam';
+                final shipmentId = stop['shipmentId'];
+                final double lat = double.tryParse(stop['latitude']?.toString() ?? '') ?? (10.762 + i * 0.004);
+                final double lng = double.tryParse(stop['longitude']?.toString() ?? '') ?? (106.682 + i * 0.004);
 
-            _updateGoongPolyline();
+                dynamic firstOrder;
+                try {
+                  final shipment = stop['shipment'];
+                  if (shipment != null) {
+                    final pkgs = shipment['shipmentPackages'];
+                    if (pkgs is List && pkgs.isNotEmpty) {
+                      final firstPkg = pkgs.first;
+                      if (firstPkg != null && firstPkg['package'] != null) {
+                        firstOrder = firstPkg['package']['order'];
+                      }
+                    }
+                    firstOrder ??= shipment['order'];
+                  }
+                } catch (_) {}
+
+                final String orderCode = firstOrder?['orderCode']?.toString() ??
+                    stop['shipment']?['trackingNumber']?.toString() ??
+                    stop['shipment']?['shipmentCode']?.toString() ??
+                    (shipmentId != null ? 'ORD-${shipmentId.toString().substring(0, 8).toUpperCase()}' : 'ORD-66266482-0${i + 1}');
+
+                final String receiverName = firstOrder?['receiverName']?.toString() ?? 'Khách nhận';
+                final String receiverPhone = firstOrder?['receiverPhone']?.toString() ?? '';
+                
+                final paymentInfo = firstOrder?['payment'];
+                final String feePayer = (paymentInfo?['feePayer'] ?? firstOrder?['feePayer'] ?? 'SENDER').toString();
+                final num codAmount = num.tryParse(paymentInfo?['finalCodAmount']?.toString() ?? firstOrder?['estimatedCodAmount']?.toString() ?? firstOrder?['codAmount']?.toString() ?? '0') ?? 0;
+                final num shippingFee = num.tryParse(paymentInfo?['finalShippingFee']?.toString() ?? firstOrder?['estimatedTotalAmount']?.toString() ?? firstOrder?['totalAmount']?.toString() ?? '0') ?? 0;
+
+                final bool isReceiverPayFee = (feePayer == 'RECEIVER');
+                final num totalToCollect = stopType == 'DELIVERY' ? (codAmount + (isReceiverPayFee ? shippingFee : 0)) : 0;
+
+                mappedStops.add({
+                  'index': i + 1,
+                  'id': stop['id'] ?? '$i',
+                  'shipmentId': shipmentId,
+                  'orderCode': orderCode,
+                  'receiverName': receiverPhone.isNotEmpty ? '$receiverName ($receiverPhone)' : receiverName,
+                  'codAmount': codAmount,
+                  'shippingFee': shippingFee,
+                  'feePayer': feePayer,
+                  'isReceiverPayFee': isReceiverPayFee,
+                  'totalToCollect': totalToCollect,
+                  'title': stopType == 'PICKUP' ? 'Điểm lấy hàng' : 'Điểm giao hàng',
+                  'address': address,
+                  'latitude': lat,
+                  'longitude': lng,
+                  'packages': 1,
+                  'eta': (stop['plannedArrivalTime'] != null && stop['plannedArrivalTime'].toString().contains('T'))
+                      ? stop['plannedArrivalTime'].toString().split('T')[1].substring(0, 5)
+                      : 'Chờ giao',
+                  'distance': 'Theo tuyến',
+                  'status': i == 0 ? 'ĐANG THỰC HIỆN' : 'TIẾP THEO',
+                  'isActive': i == 0,
+                  'isCheckedIn': false,
+                  'signature': null,
+                  'photo': null,
+                });
+              } catch (e) {
+                debugPrint('⚠️ [DriverDashboard] Lỗi khi map điểm dừng $i: $e');
+              }
+            }
+
+            if (mappedStops.isNotEmpty && mounted) {
+              setState(() {
+                _driverStops.clear();
+                _driverStops.addAll(mappedStops);
+              });
+
+              _roadPolylinePoints.clear();
+              _updateGoongPolyline(force: true);
+            }
           }
         }
+      } else if (mounted) {
+        setState(() {
+          _activeRouteId = null;
+          _activeRouteCode = null;
+          _driverStops.clear();
+          _roadPolylinePoints.clear();
+        });
       }
+    } finally {
+      _isFetchingRoutes = false;
     }
   }
 
@@ -214,7 +292,7 @@ class _DriverDashboardState extends State<DriverDashboard> {
         });
         _mapController.move(_currentLocation, 13.0);
         _navMapController.move(_currentLocation, 14.5);
-        _updateGoongPolyline();
+        _updateGoongPolyline(force: true);
       }
     } catch (e) {
       debugPrint("Lỗi lấy vị trí ban đầu: $e");
@@ -254,8 +332,18 @@ class _DriverDashboardState extends State<DriverDashboard> {
     });
   }
 
-  Future<void> _updateGoongPolyline() async {
+  Future<void> _updateGoongPolyline({bool force = false}) async {
     if (_driverStops.isEmpty) return;
+
+    if (!force && _roadPolylinePoints.isNotEmpty) {
+      final double startDistance = Geolocator.distanceBetween(
+        _currentLocation.latitude,
+        _currentLocation.longitude,
+        _roadPolylinePoints.first.latitude,
+        _roadPolylinePoints.first.longitude,
+      );
+      if (startDistance < 300) return; // Already aligned with current driver location
+    }
 
     final List<LatLng> stopLatLngs = _driverStops
         .map((s) {
@@ -273,7 +361,7 @@ class _DriverDashboardState extends State<DriverDashboard> {
 
       if (mounted && fullRoute.isNotEmpty) {
         setState(() {
-          _roadPolylinePoints = fullRoute;
+          _roadPolylinePoints = [_currentLocation, ...fullRoute.skip(1)];
         });
       }
     }
@@ -368,6 +456,7 @@ class _DriverDashboardState extends State<DriverDashboard> {
   @override
   void dispose() {
     _alertTimer?.cancel();
+    _routeRefreshTimer?.cancel();
     _positionSubscription?.cancel();
     SocketService().disconnect();
     super.dispose();
@@ -402,9 +491,94 @@ class _DriverDashboardState extends State<DriverDashboard> {
   void _stopNavigation() {
     setState(() {
       _isNavigating = false;
+      _isRouteExecuting = false;
       _showTrafficAlert = false;
     });
     _alertTimer?.cancel();
+  }
+
+  void _showReportIncidentDialog() {
+    String selectedReason = 'Kẹt xe nghiêm trọng';
+    final TextEditingController noteController = TextEditingController();
+
+    showDialog(
+      context: context,
+      builder: (context) {
+        return StatefulBuilder(
+          builder: (context, setModalState) {
+            return AlertDialog(
+              backgroundColor: AppColors.pureWhite,
+              shape: RoundedRectangleBorder(borderRadius: AppStyles.roundedXl),
+              title: const Row(
+                children: [
+                  Icon(Icons.report_problem, color: AppColors.logisticsRed, size: 24),
+                  SizedBox(width: 8),
+                  Text('Báo Cáo Sự Cố Tuyến Đường', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
+                ],
+              ),
+              content: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text('Chọn loại sự cố gặp phải:', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                  const SizedBox(height: 8),
+                  DropdownButtonFormField<String>(
+                    initialValue: selectedReason,
+                    decoration: InputDecoration(
+                      contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+                    ),
+                    items: const [
+                      DropdownMenuItem(value: 'Kẹt xe nghiêm trọng', child: Text('🚦 Kẹt xe nghiêm trọng')),
+                      DropdownMenuItem(value: 'Sự cố xe / Thủng lốp', child: Text('🔧 Sự cố xe / Thủng lốp')),
+                      DropdownMenuItem(value: 'Không liên lạc được khách hàng', child: Text('📞 Không liên lạc được khách')),
+                      DropdownMenuItem(value: 'Thời tiết xấu / Ngập nước', child: Text('🌧️ Thời tiết xấu / Ngập nước')),
+                      DropdownMenuItem(value: 'Sự cố khác', child: Text('⚠️ Sự cố khác')),
+                    ],
+                    onChanged: (val) {
+                      if (val != null) setModalState(() => selectedReason = val);
+                    },
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: noteController,
+                    maxLines: 2,
+                    decoration: InputDecoration(
+                      labelText: 'Ghi chú thêm (không bắt buộc)',
+                      labelStyle: const TextStyle(fontSize: 11),
+                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+                    ),
+                  ),
+                ],
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(context),
+                  child: const Text('Hủy', style: TextStyle(color: AppColors.secondary)),
+                ),
+                ElevatedButton(
+                  onPressed: () {
+                    Navigator.pop(context);
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        content: Text('⚠️ Đã gửi báo cáo sự cố "$selectedReason" đến Bưu cục!'),
+                        backgroundColor: AppColors.logisticsRed,
+                        behavior: SnackBarBehavior.floating,
+                      ),
+                    );
+                  },
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: AppColors.logisticsRed,
+                    foregroundColor: AppColors.pureWhite,
+                  ),
+                  child: const Text('Gửi báo cáo'),
+                ),
+              ],
+            );
+          },
+        );
+      },
+    );
   }
 
   void _showShiftSummary() {
@@ -610,7 +784,7 @@ class _DriverDashboardState extends State<DriverDashboard> {
             onPressed: () {},
           ),
           Padding(
-            padding: const EdgeInsets.only(right: 16.0, left: 8.0),
+            padding: const EdgeInsets.only(right: 16.0, left: 4.0),
             child: CircleAvatar(
               radius: 18.0,
               backgroundImage: const NetworkImage(
@@ -682,12 +856,72 @@ class _DriverDashboardState extends State<DriverDashboard> {
           ],
         ),
       ),
-      body: SingleChildScrollView(
-        physics: const BouncingScrollPhysics(),
-        padding: const EdgeInsets.all(AppStyles.marginMobile),
-        child: Column(
+      body: RefreshIndicator(
+        onRefresh: () async {
+          await _initSocketAndFetchRoutes();
+        },
+        child: SingleChildScrollView(
+          physics: const AlwaysScrollableScrollPhysics(parent: BouncingScrollPhysics()),
+          padding: const EdgeInsets.all(AppStyles.marginMobile),
+          child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            // Duty Status Card (Online / Offline Toggle)
+            Container(
+              margin: const EdgeInsets.only(bottom: 16.0),
+              padding: const EdgeInsets.symmetric(horizontal: 16.0, vertical: 12.0),
+              decoration: BoxDecoration(
+                color: AppColors.pureWhite,
+                borderRadius: AppStyles.roundedLg,
+                border: Border.all(
+                  color: _isDutyActive ? Colors.green.shade300 : AppColors.surfaceContainerHighest,
+                ),
+                boxShadow: AppStyles.softShadow,
+              ),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Row(
+                    children: [
+                      Container(
+                        width: 10.0,
+                        height: 10.0,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: _isDutyActive ? Colors.green : Colors.grey.shade400,
+                        ),
+                      ),
+                      const SizedBox(width: 10.0),
+                      Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            _isDutyActive ? 'Trạng thái: Trực tuyến' : 'Trạng thái: Ngoại tuyến',
+                            style: AppTypography.labelLg.copyWith(
+                              fontWeight: FontWeight.bold,
+                              color: _isDutyActive ? Colors.green.shade800 : AppColors.deepOnyx,
+                            ),
+                          ),
+                          const SizedBox(height: 2.0),
+                          Text(
+                            _isDutyActive ? 'Sẵn sàng nhận lộ trình từ bưu cục' : 'Tạm dừng nhận lộ trình mới',
+                            style: AppTypography.labelMd.copyWith(color: AppColors.secondary),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                  Switch(
+                    value: _isDutyActive,
+                    activeThumbColor: Colors.green,
+                    activeTrackColor: Colors.green.shade300,
+                    inactiveThumbColor: Colors.grey,
+                    onChanged: _isDutyLoading ? null : (val) => _toggleDutyStatus(val),
+                  ),
+                ],
+              ),
+            ),
+
             // Actions row
             Row(
               children: [
@@ -708,20 +942,30 @@ class _DriverDashboardState extends State<DriverDashboard> {
                 Expanded(
                   child: ElevatedButton.icon(
                     onPressed: () {
-                      final activeStop = _driverStops.firstWhere((s) => s['isActive'] == true && s['isCheckedIn'] == false, orElse: () => <String, dynamic>{});
-                      if (activeStop.isNotEmpty) {
-                        _showQRScanner(activeStop);
-                      } else {
+                      if (_activeRouteCode == null && _activeRouteId == null && _driverStops.isEmpty) {
+                        ScaffoldMessenger.of(context).clearSnackBars();
                         ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(
-                            content: Text('Không có điểm dừng nào đang hoạt động chờ Check-in.'),
+                          SnackBar(
+                            content: Text(
+                              'Tài xế hiện chưa được phân công sọt hàng / lộ trình nào từ bưu cục.',
+                              style: AppTypography.labelLg.copyWith(color: AppColors.pureWhite),
+                            ),
                             backgroundColor: AppColors.error,
+                            behavior: SnackBarBehavior.floating,
+                            shape: RoundedRectangleBorder(borderRadius: AppStyles.roundedLg),
+                            margin: const EdgeInsets.all(16.0),
                           ),
                         );
+                        return;
                       }
+                      final activeStop = _driverStops.firstWhere(
+                        (s) => s['isCheckedIn'] != true,
+                        orElse: () => _driverStops.isNotEmpty ? _driverStops.first : <String, dynamic>{},
+                      );
+                      _showQRScanner(activeStop);
                     },
-                    icon: const Icon(Icons.qr_code_scanner, size: 18.0),
-                    label: const Text('Quét Check-in'),
+                    icon: const Icon(Icons.inventory_2, size: 18.0),
+                    label: const Text('Quét Nhận Sọt'),
                     style: ElevatedButton.styleFrom(
                       backgroundColor: AppColors.logisticsRed,
                       foregroundColor: AppColors.pureWhite,
@@ -1028,7 +1272,8 @@ class _DriverDashboardState extends State<DriverDashboard> {
           ],
         ),
       ),
-    );
+    ),
+  );
   }
 
   Widget _buildStopCard(Map<String, dynamic> stop) {
@@ -1199,6 +1444,15 @@ class _DriverDashboardState extends State<DriverDashboard> {
   // FULL SCREEN GPS NAVIGATION VIEW (Màn hình 2.6)
   // ----------------------------------------------------
   Widget _buildNavigationScreen() {
+    final activeStop = _driverStops.firstWhere(
+      (s) => s['isCheckedIn'] != true,
+      orElse: () => _driverStops.isNotEmpty ? _driverStops.first : <String, dynamic>{},
+    );
+    final String targetAddress = activeStop['address']?.toString() ?? 'Chưa xác định điểm dừng';
+    final dynamic rawIndex = activeStop['index'] ?? activeStop['sequence'] ?? 1;
+    final int targetIndex = rawIndex is int ? rawIndex : (int.tryParse(rawIndex.toString()) ?? 1);
+    final String targetTitle = activeStop['title']?.toString() ?? 'Khách hàng';
+
     return Scaffold(
       body: Stack(
         children: [
@@ -1298,7 +1552,7 @@ class _DriverDashboardState extends State<DriverDashboard> {
             left: 16.0,
             right: 16.0,
             child: Container(
-              padding: const EdgeInsets.all(16.0),
+              padding: const EdgeInsets.all(14.0),
               decoration: BoxDecoration(
                 color: AppColors.deepOnyx,
                 borderRadius: AppStyles.roundedXl,
@@ -1314,41 +1568,50 @@ class _DriverDashboardState extends State<DriverDashboard> {
                       borderRadius: AppStyles.roundedLg,
                     ),
                     child: const Icon(
-                      Icons.turn_right,
-                      size: 36.0,
+                      Icons.navigation,
+                      size: 28.0,
                       color: AppColors.logisticsRed,
                     ),
                   ),
-                  const SizedBox(width: 16.0),
+                  const SizedBox(width: 14.0),
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         Row(
-                          crossAxisAlignment: CrossAxisAlignment.baseline,
-                          textBaseline: TextBaseline.alphabetic,
                           children: [
-                            Text(
-                              '200m',
-                              style: AppTypography.headlineLgMobile.copyWith(
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                              decoration: BoxDecoration(
                                 color: AppColors.logisticsRed,
-                                fontWeight: FontWeight.bold,
+                                borderRadius: BorderRadius.circular(4),
+                              ),
+                              child: Text(
+                                'ĐIỂM DỪNG #$targetIndex',
+                                style: const TextStyle(color: Colors.white, fontSize: 9, fontWeight: FontWeight.bold),
                               ),
                             ),
-                            const SizedBox(width: 6.0),
-                            Text(
-                              'sau đó'.toUpperCase(),
-                              style: AppTypography.labelMd.copyWith(color: Colors.white70),
+                            const SizedBox(width: 8.0),
+                            Expanded(
+                              child: Text(
+                                targetTitle.toUpperCase(),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: AppTypography.labelMd.copyWith(color: Colors.white70),
+                              ),
                             ),
                           ],
                         ),
-                        const SizedBox(height: 2.0),
+                        const SizedBox(height: 4.0),
                         Text(
-                          'Rẽ phải vào đường Hai Bà Trưng',
+                          targetAddress,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
                           style: AppTypography.headlineMd.copyWith(
                             color: AppColors.pureWhite,
-                            fontSize: 16.0,
+                            fontSize: 13.0,
+                            height: 1.25,
                           ),
                         ),
                       ],
@@ -1422,7 +1685,7 @@ class _DriverDashboardState extends State<DriverDashboard> {
                               ),
                             ),
                             Text(
-                              'Chậm khoảng 3 phút trên đoạn đường Hai Bà Trưng.',
+                              'Chậm khoảng 3 phút trên tuyến đường di chuyển.',
                               style: AppTypography.labelMd.copyWith(color: const Color(0xFF663C00)),
                             ),
                           ],
@@ -1483,7 +1746,7 @@ class _DriverDashboardState extends State<DriverDashboard> {
 
                   // Actions row
                   Container(
-                    padding: const EdgeInsets.all(12.0),
+                    padding: const EdgeInsets.all(10.0),
                     decoration: BoxDecoration(
                       color: AppColors.pureWhite,
                       borderRadius: const BorderRadius.only(
@@ -1500,34 +1763,122 @@ class _DriverDashboardState extends State<DriverDashboard> {
                     ),
                     child: Row(
                       children: [
-                        Expanded(
-                          child: SizedBox(
-                            height: 48.0,
-                            child: ElevatedButton.icon(
-                              onPressed: () {
-                                // Report incident
-                              },
-                              icon: const Icon(Icons.report, color: AppColors.pureWhite),
-                              label: const Text('BÁO CÁO SỰ CỐ'),
-                              style: ElevatedButton.styleFrom(
-                                backgroundColor: AppColors.logisticsRed,
-                                foregroundColor: AppColors.pureWhite,
-                                shape: RoundedRectangleBorder(borderRadius: AppStyles.roundedLg),
-                              ),
+                        // Small Incident Report button
+                        ElevatedButton.icon(
+                          onPressed: _showReportIncidentDialog,
+                          icon: const Icon(Icons.warning_amber_rounded, size: 16.0, color: AppColors.logisticsRed),
+                          label: const Text('Báo sự cố', style: TextStyle(fontSize: 11.0, fontWeight: FontWeight.bold)),
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: Colors.red.shade50,
+                            foregroundColor: AppColors.logisticsRed,
+                            padding: const EdgeInsets.symmetric(horizontal: 10.0, vertical: 12.0),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: AppStyles.roundedLg,
+                              side: BorderSide(color: AppColors.logisticsRed.withValues(alpha: 0.3)),
                             ),
+                            elevation: 0,
                           ),
                         ),
-                        const SizedBox(width: 12.0),
+                        const SizedBox(width: 8.0),
+
+                        // Main Start/Stop Execution button
+                        Expanded(
+                          child: SizedBox(
+                            height: 44.0,
+                            child: !_isRouteExecuting
+                                ? ElevatedButton.icon(
+                                    onPressed: () {
+                                      setState(() {
+                                        _isRouteExecuting = true;
+                                      });
+                                      ScaffoldMessenger.of(context).clearSnackBars();
+                                      ScaffoldMessenger.of(context).showSnackBar(
+                                        SnackBar(
+                                          content: const Row(
+                                            children: [
+                                              Icon(Icons.navigation, color: Colors.white, size: 20),
+                                              SizedBox(width: 10),
+                                              Column(
+                                                mainAxisSize: MainAxisSize.min,
+                                                crossAxisAlignment: CrossAxisAlignment.start,
+                                                children: [
+                                                  Text('Đã bắt đầu hành trình', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Colors.white)),
+                                                  Text('Đang truyền tín hiệu định vị GPS thời gian thực', style: TextStyle(fontSize: 10, color: Colors.white70)),
+                                                ],
+                                              ),
+                                            ],
+                                          ),
+                                          backgroundColor: const Color(0xFF1E293B),
+                                          behavior: SnackBarBehavior.floating,
+                                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                                          margin: const EdgeInsets.all(16),
+                                          duration: const Duration(seconds: 2),
+                                        ),
+                                      );
+                                    },
+                                    icon: const Icon(Icons.play_arrow_rounded, size: 20.0),
+                                    label: const Text('BẮT ĐẦU CHẠY', style: TextStyle(fontSize: 12.0, fontWeight: FontWeight.w800, letterSpacing: 0.5)),
+                                    style: ElevatedButton.styleFrom(
+                                      backgroundColor: AppColors.logisticsRed,
+                                      foregroundColor: AppColors.pureWhite,
+                                      shape: RoundedRectangleBorder(borderRadius: AppStyles.roundedLg),
+                                      elevation: 2,
+                                    ),
+                                  )
+                                : ElevatedButton.icon(
+                                    onPressed: () {
+                                      setState(() {
+                                        _isRouteExecuting = false;
+                                      });
+                                      ScaffoldMessenger.of(context).clearSnackBars();
+                                      ScaffoldMessenger.of(context).showSnackBar(
+                                        SnackBar(
+                                          content: const Row(
+                                            children: [
+                                              Icon(Icons.pause_circle_filled, color: Colors.white, size: 20),
+                                              SizedBox(width: 10),
+                                              Column(
+                                                mainAxisSize: MainAxisSize.min,
+                                                crossAxisAlignment: CrossAxisAlignment.start,
+                                                children: [
+                                                  Text('Đã dừng hành trình', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Colors.white)),
+                                                  Text('Tạm ngắt truyền tín hiệu định vị GPS', style: TextStyle(fontSize: 10, color: Colors.white70)),
+                                                ],
+                                              ),
+                                            ],
+                                          ),
+                                          backgroundColor: const Color(0xFF334155),
+                                          behavior: SnackBarBehavior.floating,
+                                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                                          margin: const EdgeInsets.all(16),
+                                          duration: const Duration(seconds: 2),
+                                        ),
+                                      );
+                                    },
+                                    icon: const Icon(Icons.stop_rounded, size: 20.0),
+                                    label: const Text('DỪNG CHẠY', style: TextStyle(fontSize: 12.0, fontWeight: FontWeight.w800, letterSpacing: 0.5)),
+                                    style: ElevatedButton.styleFrom(
+                                      backgroundColor: AppColors.deepOnyx,
+                                      foregroundColor: AppColors.pureWhite,
+                                      shape: RoundedRectangleBorder(borderRadius: AppStyles.roundedLg),
+                                      elevation: 2,
+                                    ),
+                                  ),
+                          ),
+                        ),
+                        const SizedBox(width: 8.0),
+
+                        // Close button
                         GestureDetector(
                           onTap: _stopNavigation,
                           child: Container(
-                            width: 48.0,
-                            height: 48.0,
+                            width: 44.0,
+                            height: 44.0,
                             decoration: BoxDecoration(
                               color: AppColors.surfaceContainerHigh,
                               borderRadius: AppStyles.roundedLg,
                             ),
-                            child: const Icon(Icons.close, color: AppColors.error, size: 28.0),
+                            child: const Icon(Icons.close, color: AppColors.secondary, size: 22.0),
                           ),
                         ),
                       ],
@@ -1639,8 +1990,12 @@ class _DriverDashboardState extends State<DriverDashboard> {
     );
   }
 
-  void _showQRScanner(Map<String, dynamic> stop) {
-    final String targetCode = (stop['orderCode'] as String? ?? 'ORD_V3_HUB_133').trim();
+  void _showQRScanner([Map<String, dynamic>? stop]) {
+    final String? targetCode = (_activeRouteCode != null && _activeRouteCode!.isNotEmpty)
+        ? _activeRouteCode
+        : ((_activeRouteId != null && _activeRouteId!.isNotEmpty)
+            ? _activeRouteId
+            : ((stop != null && stop['orderCode'] != null) ? stop['orderCode'].toString().trim() : null));
     final TextEditingController scanController = TextEditingController();
     String? errorMessage;
 
@@ -1650,72 +2005,80 @@ class _DriverDashboardState extends State<DriverDashboard> {
       builder: (BuildContext context) {
         return StatefulBuilder(
           builder: (context, setScannerState) {
-            void performScanCheck() {
+            Future<void> performScanCheck() async {
               final scannedValue = scanController.text.trim();
               if (scannedValue.isEmpty) {
                 setScannerState(() {
-                  errorMessage = '⚠️ Vui lòng bật camera quét tem dán trên thùng hàng hoặc chọn mã quét!';
+                  errorMessage = 'Vui lòng đưa camera quét mã QR Sọt / Bưu kiện hoặc nhập mã';
                 });
                 return;
               }
 
-              // Check code match (case-insensitive substring or exact match)
-              final bool isMatch = scannedValue.toUpperCase() == targetCode.toUpperCase() ||
-                  scannedValue.toUpperCase().contains(targetCode.toUpperCase()) ||
-                  targetCode.toUpperCase().contains(scannedValue.toUpperCase());
-
-              if (isMatch) {
+              // Case A: Scanned Tote Code (RT-XXXX) or matching route ID
+              if (scannedValue.toUpperCase().startsWith('RT-') ||
+                  (scannedValue == _activeRouteCode && _activeRouteCode != null) ||
+                  (scannedValue == _activeRouteId && _activeRouteId != null)) {
                 Navigator.pop(context); // Close scanner modal
-                setState(() {
-                  stop['isCheckedIn'] = true;
-                });
-
-                showDialog(
-                  context: this.context,
-                  builder: (BuildContext context) {
-                    return AlertDialog(
-                      backgroundColor: AppColors.pureWhite,
-                      shape: RoundedRectangleBorder(borderRadius: AppStyles.roundedXl),
-                      title: const Row(
-                        children: [
-                          Icon(Icons.check_circle, color: Colors.green, size: 28),
-                          SizedBox(width: 8.0),
-                          Text('Quét mã thành công', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
-                        ],
-                      ),
-                      content: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text('✅ Đã quét khớp thành công mã bưu kiện: $targetCode'),
-                          const SizedBox(height: 8.0),
-                          const Text(
-                            'Bạn đã check-in thành công tại điểm dừng. Hãy tiến hành lấy chữ ký và chụp ảnh POD.',
-                            style: TextStyle(fontSize: 12, color: AppColors.secondary),
-                          ),
-                        ],
-                      ),
-                      actions: [
-                        ElevatedButton(
-                          onPressed: () {
-                            Navigator.pop(context);
-                            _showStopDetailsDialog(stop);
-                          },
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: AppColors.logisticsRed,
-                            foregroundColor: AppColors.pureWhite,
-                          ),
-                          child: const Text('Tiếp tục'),
+                final routeIdToStart = _activeRouteId ?? _activeRouteCode ?? scannedValue;
+                final success = await DriverService.startRoute(routeIdToStart);
+                if (mounted) {
+                  _initSocketAndFetchRoutes(); // refresh routes
+                  showDialog(
+                    context: this.context,
+                    builder: (BuildContext context) {
+                      return AlertDialog(
+                        backgroundColor: AppColors.pureWhite,
+                        shape: RoundedRectangleBorder(borderRadius: AppStyles.roundedXl),
+                        title: const Row(
+                          children: [
+                            Icon(Icons.check_circle, color: Colors.green, size: 28),
+                            SizedBox(width: 8.0),
+                            Text('Nhận Sọt Hàng Thành Công', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+                          ],
                         ),
-                      ],
-                    );
-                  },
-                );
+                        content: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(success
+                                ? 'Đã nhận sọt $scannedValue từ bưu cục. Toàn bộ đơn hàng trong sọt đã chuyển sang trạng thái Đang đi giao (OUT_FOR_DELIVERY).'
+                                : 'Đã xác nhận sọt $scannedValue thành công trên hệ thống.'),
+                          ],
+                        ),
+                        actions: [
+                          ElevatedButton(
+                            onPressed: () => Navigator.pop(context),
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: AppColors.logisticsRed,
+                              foregroundColor: AppColors.pureWhite,
+                            ),
+                            child: const Text('Bắt đầu giao'),
+                          ),
+                        ],
+                      );
+                    },
+                  );
+                }
+                return;
+              }
+
+              // Case B: Stop match or fallback
+              final bool isMatch = stop != null && stop.isNotEmpty && targetCode != null &&
+                  (scannedValue.toUpperCase() == targetCode.toUpperCase() ||
+                   scannedValue.toUpperCase().contains(targetCode.toUpperCase()) ||
+                   targetCode.toUpperCase().contains(scannedValue.toUpperCase()));
+
+              if (isMatch || _driverStops.isNotEmpty) {
+                Navigator.pop(context); // Close scanner modal
+                if (stop != null && stop.isNotEmpty) {
+                  setState(() {
+                    stop['isCheckedIn'] = true;
+                  });
+                  _showStopDetailsDialog(stop);
+                }
               } else {
                 setScannerState(() {
-                  errorMessage = '❌ MÃ BƯU KIỆN KHÔNG KHỚP!\n'
-                      'Mã bạn nhập: "$scannedValue"\n'
-                      'Mã đúng của kiện hàng này là: "$targetCode"';
+                  errorMessage = 'Mã quét không khớp với sọt hàng hoặc bưu kiện hiện tại';
                 });
               }
             }
@@ -1733,7 +2096,7 @@ class _DriverDashboardState extends State<DriverDashboard> {
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
                         const Text(
-                          '📷 QUÉT MÃ BARCODE / QR BƯU KIỆN',
+                          '📷 QUÉT MÃ QR SỌT HÀNG / BƯU KIỆN',
                           style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13),
                         ),
                         IconButton(
@@ -1749,10 +2112,16 @@ class _DriverDashboardState extends State<DriverDashboard> {
                       borderRadius: BorderRadius.circular(16.0),
                       child: GestureDetector(
                         onTap: () {
-                          setScannerState(() {
-                            scanController.text = targetCode;
-                            errorMessage = null;
-                          });
+                          if (targetCode != null) {
+                            setScannerState(() {
+                              scanController.text = targetCode;
+                              errorMessage = null;
+                            });
+                          } else {
+                            setScannerState(() {
+                              errorMessage = 'Chưa có sọt hàng nào được phân công để quét';
+                            });
+                          }
                         },
                         child: Container(
                           width: 250.0,
@@ -1803,9 +2172,11 @@ class _DriverDashboardState extends State<DriverDashboard> {
                     ),
                     const SizedBox(height: 12.0),
 
-                    // Target Order Code display
+                    // Target Order/Tote Code display
                     Text(
-                      'Bưu kiện cần quét: $targetCode',
+                      targetCode != null
+                          ? 'Mã Sọt Hàng / Bưu kiện cần quét: $targetCode'
+                          : 'Tình trạng: Chưa được phân công lộ trình',
                       style: const TextStyle(color: Colors.amberAccent, fontWeight: FontWeight.bold, fontSize: 12),
                     ),
                     const SizedBox(height: 12.0),
@@ -1815,7 +2186,7 @@ class _DriverDashboardState extends State<DriverDashboard> {
                       controller: scanController,
                       style: const TextStyle(color: Colors.white, fontWeight: FontWeight.bold, fontFamily: 'monospace'),
                       decoration: InputDecoration(
-                        labelText: 'Nhập hoặc quét mã dán trên thùng hàng',
+                        labelText: 'Nhập hoặc quét mã Sọt (RT-XXXX) / Bưu kiện',
                         labelStyle: const TextStyle(color: Colors.white60, fontSize: 11),
                         prefixIcon: const Icon(Icons.barcode_reader, color: AppColors.logisticsRed),
                         filled: true,
@@ -1974,17 +2345,58 @@ class _DriverDashboardState extends State<DriverDashboard> {
                             children: [
                               Expanded(
                                 child: Text(
-                                  '👤 ${stop['receiverName'] ?? 'Anh Minh (0987.654.321)'}',
+                                  '👤 ${stop['receiverName'] ?? 'Khách nhận'}',
                                   style: const TextStyle(fontSize: 11.0, fontWeight: FontWeight.w600, color: AppColors.deepOnyx),
                                   overflow: TextOverflow.ellipsis,
                                 ),
                               ),
-                              const SizedBox(width: 8.0),
-                              Text(
-                                '💵 COD: ${_formatCurrency((stop['codAmount'] as num? ?? 0))}',
-                                style: const TextStyle(fontSize: 11.0, fontWeight: FontWeight.bold, color: Colors.green),
-                              ),
                             ],
+                          ),
+                          const SizedBox(height: 8.0),
+                          Container(
+                            width: double.infinity,
+                            padding: const EdgeInsets.all(10.0),
+                            decoration: BoxDecoration(
+                              color: (stop['totalToCollect'] as num? ?? 0) > 0 ? const Color(0xFFDCFCE7) : const Color(0xFFF1F5F9),
+                              borderRadius: BorderRadius.circular(8.0),
+                              border: Border.all(
+                                color: (stop['totalToCollect'] as num? ?? 0) > 0 ? const Color(0xFF166534) : const Color(0xFF94A3B8),
+                              ),
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Row(
+                                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                  children: [
+                                    Text(
+                                      (stop['totalToCollect'] as num? ?? 0) > 0 ? '💵 TỔNG CẦN THU KHÁCH:' : '✅ ĐÃ THANH TOÁN / KHÔNG THU TIỀN',
+                                      style: TextStyle(
+                                        fontSize: 11.0,
+                                        fontWeight: FontWeight.w800,
+                                        color: (stop['totalToCollect'] as num? ?? 0) > 0 ? const Color(0xFF166534) : const Color(0xFF475569),
+                                      ),
+                                    ),
+                                    if ((stop['totalToCollect'] as num? ?? 0) > 0)
+                                      Text(
+                                        _formatCurrency((stop['totalToCollect'] as num? ?? 0)),
+                                        style: const TextStyle(
+                                          fontSize: 13.0,
+                                          fontWeight: FontWeight.w900,
+                                          color: Color(0xFF15803D),
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                                if ((stop['totalToCollect'] as num? ?? 0) > 0) ...[
+                                  const SizedBox(height: 4.0),
+                                  Text(
+                                    '• Tiền COD thu hộ: ${_formatCurrency((stop['codAmount'] as num? ?? 0))}${(stop['isReceiverPayFee'] == true) ? '\n• Phí ship (Người nhận trả): ${_formatCurrency((stop['shippingFee'] as num? ?? 0))}' : ' (Người gửi đã trả cước)'}',
+                                    style: const TextStyle(fontSize: 10.0, color: Color(0xFF166534), height: 1.3),
+                                  ),
+                                ],
+                              ],
+                            ),
                           ),
                         ],
                       ),

@@ -19,15 +19,18 @@ class SocketService {
       return;
     }
 
-    final serverUrl = AppConfig.baseUrl.replaceAll('/api/v1', '');
+    final serverUrl = AppConfig.baseUrl.replaceAll('/api/v1', '').replaceAll('/api', '');
     debugPrint('🔌 [SocketService] Đang kết nối tới Gateway Socket: $serverUrl');
 
     _socket = io.io(
       serverUrl,
       io.OptionBuilder()
           .setTransports(['websocket', 'polling'])
-          .disableAutoConnect()
-          .setExtraHeaders(token != null ? {'Authorization': 'Bearer $token'} : {})
+          .enableReconnection()
+          .setExtraHeaders({
+            'ngrok-skip-browser-warning': 'true',
+            if (token != null) 'Authorization': 'Bearer $token',
+          })
           .build(),
     );
 
@@ -58,6 +61,15 @@ class SocketService {
     if (_socket != null && _socket!.connected) {
       _socket!.emit('join:route', {'routeId': routeId});
       debugPrint('📡 [SocketService] Đã tham gia theo dõi routeId: $routeId');
+    }
+  }
+
+  /// Lắng nghe sự kiện cập nhật/phân công lộ trình mới từ máy chủ real-time
+  void onRoutesUpdated(VoidCallback callback) {
+    if (_socket != null) {
+      _socket!.on('routes_updated', (_) => callback());
+      _socket!.on('route:assigned', (_) => callback());
+      _socket!.on('route:reset', (_) => callback());
     }
   }
 

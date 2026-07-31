@@ -6,7 +6,7 @@ interface AuthContextType {
   user: User | null;
   token: string | null;
   isLoading: boolean;
-  login: (email: string, password: string) => Promise<{ success: boolean; message: string }>;
+  login: (username: string, password: string) => Promise<{ success: boolean; message: string }>;
   register: (data: {
     username: string;
     email: string;
@@ -28,6 +28,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [user, setUser] = useState<User | null>(null);
   const [token, setToken] = useState<string | null>(localStorage.getItem('token'));
   const [isLoading, setIsLoading] = useState<boolean>(true);
+
+  const normalizeUser = (userData: any): User | null => {
+    if (!userData) return null;
+    return {
+      ...userData,
+      staffProfile: userData.staffProfile || userData.staff || null,
+    };
+  };
 
   const handleSilentRefresh = async (): Promise<boolean> => {
     try {
@@ -53,7 +61,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         });
         const profileData = await profileResponse.json();
         if (profileResponse.ok && profileData.success) {
-          setUser(profileData.data);
+          setUser(normalizeUser(profileData.data));
           return true;
         }
       }
@@ -81,7 +89,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
         const resData = await response.json();
         if (response.ok && resData.success) {
-          setUser(resData.data);
+          setUser(normalizeUser(resData.data));
         } else if (response.status === 401) {
           // Access token expired, attempt silent refresh
           const success = await handleSilentRefresh();
@@ -114,7 +122,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return () => clearInterval(intervalId);
   }, [token]);
 
-  const handleLogin = async (email: string, password: string) => {
+  const handleLogin = async (username: string, password: string) => {
     try {
       const response = await fetch(`${CONFIG.API_BASE_URL}/auth/login`, {
         method: 'POST',
@@ -122,7 +130,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           'Content-Type': 'application/json',
         },
         credentials: 'include',
-        body: JSON.stringify({ email, password }),
+        body: JSON.stringify({ username, password }),
       });
 
       const resData = await response.json();
@@ -131,7 +139,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         const newToken = resData.data.accessToken;
         localStorage.setItem('token', newToken);
         setToken(newToken);
-        setUser(resData.data.user);
+        setUser(normalizeUser(resData.data.user));
         return { success: true, message: 'Đăng nhập thành công!' };
       } else {
         return { success: false, message: resData.message || 'Đăng nhập thất bại.' };
@@ -192,7 +200,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         const newToken = resData.data.accessToken;
         localStorage.setItem('token', newToken);
         setToken(newToken);
-        setUser(resData.data.user);
+        setUser(normalizeUser(resData.data.user));
         return { success: true, message: 'Xác thực OTP và đăng nhập thành công!' };
       } else {
         return { success: false, message: resData.message || 'Mã OTP không hợp lệ hoặc đã hết hạn.' };
