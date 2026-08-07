@@ -4,6 +4,7 @@ import { AssignmentService } from './assignment.service';
 import { VRPService } from './vrp.service';
 import { BadRequestException, NotFoundException } from '../../middlewares/error.middleware';
 import { getTrackingGateway } from '../../gateways/tracking.gateway';
+import { OrderStatus } from '@prisma/client';
 
 export class RoutingService {
   private kmeansService = new KMeansService();
@@ -30,8 +31,8 @@ export class RoutingService {
     }
 
     const facilityLocation = {
-      lat: facility.latitude,
-      lng: facility.longitude,
+      lat: facility.address?.latitude || 10.7728,
+      lng: facility.address?.longitude || 106.6582,
     };
 
     // 2. Fetch all orders ready for AI routing at this facility (Pickup or Delivery)
@@ -60,6 +61,7 @@ export class RoutingService {
       },
       include: {
         location: true,
+        driverTypes: true,
         assignments: {
           where: { isActive: true },
           include: {
@@ -132,6 +134,18 @@ export class RoutingService {
     }
 
     const createdRoutes: any[] = [];
+    let totalOptimizationDistanceKm = 0;
+    let totalOptimizationDurationMin = 0;
+
+    // 5b. Create a single RouteOptimization record for the entire AI Optimization session
+    const optimization = await prisma.routeOptimization.create({
+      data: {
+        algorithmName: 'KMeans + Hungarian + GeneticAlgorithm',
+        inputShipmentCount: orders.length,
+        outputRouteCount: 0,
+        optimizationStatus: 'SUCCESS',
+      },
+    });
 
     // 6. Run the routing logic for each assigned driver and cluster
     for (const assignment of assignments) {
@@ -140,7 +154,36 @@ export class RoutingService {
 
       if (!driver || !cluster || !cluster.orders || cluster.orders.length === 0) continue;
 
-      const activeAssignment = driver.assignments?.find((a) => a.isActive);
+      let activeAssignment = driver.assignments?.find((a) => a.isActive);
+
+      if (!activeAssignment) {
+        let vehicle = await prisma.vehicle.findFirst({
+          where: { assignedFacilityId: facilityId, operatingStatus: 'ACTIVE' },
+        });
+        if (!vehicle) {
+          vehicle = await prisma.vehicle.findFirst({
+            where: { operatingStatus: 'ACTIVE' },
+          });
+        }
+        if (!vehicle) {
+          vehicle = await prisma.vehicle.findFirst();
+        }
+
+        if (vehicle) {
+          activeAssignment = (await prisma.driverVehicleAssignment.create({
+            data: {
+              driverId: driver.id,
+              vehicleId: vehicle.id,
+              assignedFrom: new Date(),
+              isActive: true,
+            },
+            include: {
+              driver: true,
+              vehicle: true,
+            },
+          })) as any;
+        }
+      }
 
       const sortedOrders = cluster.orders;
 
@@ -175,18 +218,8 @@ export class RoutingService {
       let plannedDurationMin = Math.round((plannedDistanceKm / 30) * 60 + sortedOrders.length * 10);
       if (isNaN(plannedDurationMin)) plannedDurationMin = 30;
 
-      // 1. Create RouteOptimization log
-      const optimization = await prisma.routeOptimization.create({
-        data: {
-          algorithmName: 'KMeans + Hungarian + GeneticAlgorithm',
-          inputShipmentCount: sortedOrders.length,
-          outputRouteCount: 1,
-          totalDistanceKm: plannedDistanceKm,
-          estimatedDurationMin: plannedDurationMin,
-          executionTimeMs: 0,
-          optimizationStatus: 'SUCCESS',
-        },
-      });
+      totalOptimizationDistanceKm += plannedDistanceKm;
+      totalOptimizationDurationMin += plannedDurationMin;
 
       // 2. Create Route record
       const routeCode = `RT-${Date.now().toString().slice(-4)}${Math.floor(1000 + Math.random() * 9000)}`;
@@ -194,8 +227,6 @@ export class RoutingService {
         data: {
           routeCode,
           driverVehicleAssignmentId: activeAssignment?.id || null,
-          driverId: driver.id,
-          vehicleId: activeAssignment?.vehicleId || null,
           startFacilityId: facilityId,
           endFacilityId: facilityId,
           optimizationId: optimization.id,
@@ -203,11 +234,22 @@ export class RoutingService {
           plannedDurationMin,
           totalStops: sortedOrders.length,
           status: 'PLANNED',
-          plannedStartAt: new Date(),
         },
       });
 
-      // 3. Pre-fetch all packages and existing shipment packages for these orders in one query
+      // 2b. Automatically create a DispatchTask for the assigned driver
+      const taskCode = `TSK-${Date.now().toString().slice(-4)}${Math.floor(1000 + Math.random() * 9000)}`;
+      await prisma.dispatchTask.create({
+        data: {
+          taskCode,
+          routeId: route.id,
+          assignedBy: creatorId || driver.userId,
+          assignedTo: driver.id,
+          taskType: 'ASSIGN_ROUTE',
+          priority: 1,
+          status: 'PENDING',
+        },
+      });
       const orderIds = sortedOrders.map((o: any) => o.id);
       const allPackages = await prisma.package.findMany({
         where: { orderId: { in: orderIds } },
@@ -237,11 +279,53 @@ export class RoutingService {
       for (const order of sortedOrders) {
         // Create Shipment record
         const shipmentCode = `SH-${Date.now().toString().slice(-4)}${Math.floor(1000 + Math.random() * 9000)}`;
+        const originFacId = order.originFacilityId || facilityId;
+        const destFacId = order.destinationFacilityId || facilityId;
+
         const shipment = await prisma.shipment.create({
           data: {
             shipmentCode,
             status: 'ASSIGNED',
             routeId: route.id,
+            originFacilityId: originFacId,
+            destinationFacilityId: destFacId,
+            createdBy: creatorId || null,
+          },
+        });
+
+        const isPickup = order.status === OrderStatus.READY_FOR_PICKUP;
+        const nextStatus = isPickup ? OrderStatus.PICKUP_ASSIGNED : OrderStatus.READY_FOR_DISPATCH;
+
+        if (isPickup) {
+          pickupOrderIds.push(order.id);
+        } else {
+          deliveryOrderIds.push(order.id);
+        }
+
+        // Create RouteStop record first
+        const routeStop = await prisma.routeStop.create({
+          data: {
+            routeId: route.id,
+            shipmentId: shipment.id,
+            orderId: order.id,
+            stopType: isPickup ? 'PICKUP' : 'DELIVERY',
+            sequence: sequenceIndex++,
+            addressSnapshot: (isPickup ? order.pickupAddressText : order.deliveryAddressText) || 'Unknown Address',
+            latitude: (isPickup ? order.pickupLatitude : order.deliveryLatitude) || facilityLocation.lat,
+            longitude: (isPickup ? order.pickupLongitude : order.deliveryLongitude) || facilityLocation.lng,
+            status: 'PENDING',
+          },
+        });
+
+        // Insert initial TrackingEvent log with routeStopId linked
+        await prisma.trackingEvent.create({
+          data: {
+            shipmentId: shipment.id,
+            routeStopId: routeStop.id,
+            eventType: 'DRIVER_ASSIGNED',
+            description: `Vận đơn ${shipmentCode} đã được hệ thống AI phân tuyến cho tài xế`,
+            latitude: facilityLocation.lat,
+            longitude: facilityLocation.lng,
             createdBy: creatorId || null,
           },
         });
@@ -257,30 +341,6 @@ export class RoutingService {
             assignedPkgIds.add(pkg.id);
           }
         }
-
-        const isPickup = order.status === 'READY_FOR_PICKUP';
-        const nextStatus = isPickup ? 'PICKUP_ASSIGNED' : 'READY_FOR_DISPATCH';
-
-        if (isPickup) {
-          pickupOrderIds.push(order.id);
-        } else {
-          deliveryOrderIds.push(order.id);
-        }
-
-        // Create RouteStop record
-        await prisma.routeStop.create({
-          data: {
-            routeId: route.id,
-            shipmentId: shipment.id,
-            orderId: order.id,
-            stopType: isPickup ? 'PICKUP' : 'DELIVERY',
-            sequence: sequenceIndex++,
-            addressSnapshot: (isPickup ? order.pickupAddressText : order.deliveryAddressText) || 'Unknown Address',
-            latitude: (isPickup ? order.pickupLatitude : order.deliveryLatitude) || facilityLocation.lat,
-            longitude: (isPickup ? order.pickupLongitude : order.deliveryLongitude) || facilityLocation.lng,
-            status: 'PENDING',
-          },
-        });
 
         // Collect order status history
         historyData.push({
@@ -303,13 +363,13 @@ export class RoutingService {
       if (pickupOrderIds.length > 0) {
         await prisma.order.updateMany({
           where: { id: { in: pickupOrderIds } },
-          data: { status: 'PICKUP_ASSIGNED' },
+          data: { status: OrderStatus.PICKUP_ASSIGNED },
         });
       }
       if (deliveryOrderIds.length > 0) {
         await prisma.order.updateMany({
           where: { id: { in: deliveryOrderIds } },
-          data: { status: 'READY_FOR_DISPATCH' },
+          data: { status: OrderStatus.READY_FOR_DISPATCH },
         });
       }
 
@@ -320,6 +380,14 @@ export class RoutingService {
 
       createdRoutes.push(route);
     }
+
+    // 7. Update the RouteOptimization log with final output route count
+    await prisma.routeOptimization.update({
+      where: { id: optimization.id },
+      data: {
+        outputRouteCount: createdRoutes.length,
+      },
+    });
 
     getTrackingGateway()?.broadcastRoutesUpdated();
     return createdRoutes;
@@ -337,10 +405,7 @@ export class RoutingService {
       where.startFacilityId = filters.facilityId;
     }
     if (filters.driverId) {
-      where.OR = [
-        { driverId: filters.driverId },
-        { driverVehicleAssignment: { driverId: filters.driverId } },
-      ];
+      where.driverVehicleAssignment = { driverId: filters.driverId };
     }
 
     const routes = await prisma.route.findMany({
@@ -352,26 +417,6 @@ export class RoutingService {
             facilityCode: true,
             facilityName: true,
             address: true,
-          },
-        },
-        driver: {
-          select: {
-            id: true,
-            employeeCode: true,
-            fullName: true,
-            phone: true,
-            user: {
-              select: {
-                username: true,
-              },
-            },
-          },
-        },
-        vehicle: {
-          select: {
-            id: true,
-            vehicleCode: true,
-            licensePlate: true,
           },
         },
         driverVehicleAssignment: {
@@ -388,7 +433,7 @@ export class RoutingService {
               select: {
                 id: true,
                 vehicleCode: true,
-                licensePlate: true,
+                plateNumber: true,
               },
             },
           },
@@ -486,7 +531,7 @@ export class RoutingService {
               select: {
                 id: true,
                 vehicleCode: true,
-                licensePlate: true,
+                plateNumber: true,
               },
             },
           },
@@ -561,9 +606,9 @@ export class RoutingService {
       await prisma.order.updateMany({
         where: {
           destinationFacilityId: validFacilityId,
-          status: { in: ['READY_FOR_DISPATCH', 'PICKUP_ASSIGNED', 'PICKING', 'PICKED_UP', 'IN_TRANSIT', 'OUT_FOR_DELIVERY'] },
+          status: { in: [OrderStatus.READY_FOR_DISPATCH, OrderStatus.PICKUP_ASSIGNED, OrderStatus.PICKING, OrderStatus.PICKED_UP, OrderStatus.IN_TRANSIT, OrderStatus.OUT_FOR_DELIVERY] },
         },
-        data: { status: 'AT_HUB' },
+        data: { status: OrderStatus.AT_HUB },
       });
 
       // Pickup orders waiting for pickup at origin facility -> Reset to READY_FOR_PICKUP
@@ -571,17 +616,17 @@ export class RoutingService {
         where: {
           originFacilityId: validFacilityId,
           destinationFacilityId: { not: validFacilityId },
-          status: { in: ['READY_FOR_DISPATCH', 'PICKUP_ASSIGNED', 'PICKING', 'PICKED_UP', 'IN_TRANSIT', 'OUT_FOR_DELIVERY'] },
+          status: { in: [OrderStatus.READY_FOR_DISPATCH, OrderStatus.PICKUP_ASSIGNED, OrderStatus.PICKING, OrderStatus.PICKED_UP, OrderStatus.IN_TRANSIT, OrderStatus.OUT_FOR_DELIVERY] },
         },
-        data: { status: 'READY_FOR_PICKUP' },
+        data: { status: OrderStatus.READY_FOR_PICKUP },
       });
     } else {
       // Global reset fallback: reset all delivery orders in-transit back to AT_HUB
       await prisma.order.updateMany({
         where: {
-          status: { in: ['READY_FOR_DISPATCH', 'PICKUP_ASSIGNED', 'PICKING', 'PICKED_UP', 'IN_TRANSIT', 'OUT_FOR_DELIVERY'] },
+          status: { in: [OrderStatus.READY_FOR_DISPATCH, OrderStatus.PICKUP_ASSIGNED, OrderStatus.PICKING, OrderStatus.PICKED_UP, OrderStatus.IN_TRANSIT, OrderStatus.OUT_FOR_DELIVERY] },
         },
-        data: { status: 'AT_HUB' },
+        data: { status: OrderStatus.AT_HUB },
       });
     }
 
@@ -602,8 +647,6 @@ export class RoutingService {
 
     if (routeIds.length > 0) {
       // Clean up child tables
-      await prisma.driverCheckIn.deleteMany({ where: { routeStop: { routeId: { in: routeIds } } } });
-      await prisma.routeLocationLog.deleteMany({ where: { routeId: { in: routeIds } } });
       await prisma.dispatchTask.deleteMany({ where: { routeId: { in: routeIds } } });
       await prisma.routeAdjustmentLog.deleteMany({ where: { routeId: { in: routeIds } } });
       await prisma.routeStop.deleteMany({ where: { routeId: { in: routeIds } } });
@@ -614,7 +657,7 @@ export class RoutingService {
       if (shipmentIds.length > 0) {
         await prisma.shipmentPackage.deleteMany({ where: { shipmentId: { in: shipmentIds } } });
         await prisma.shipmentTransfer.deleteMany({ where: { shipmentId: { in: shipmentIds } } });
-        await prisma.shipmentEvent.deleteMany({ where: { shipmentId: { in: shipmentIds } } });
+        await prisma.trackingEvent.deleteMany({ where: { shipmentId: { in: shipmentIds } } });
         await prisma.shipment.deleteMany({ where: { id: { in: shipmentIds } } });
       }
 
@@ -623,6 +666,28 @@ export class RoutingService {
 
     // Clean up RouteOptimization records
     await prisma.routeOptimization.deleteMany({});
+
+    // Clean up order status history entries generated by AI routing or transit/delivery statuses
+    await prisma.orderStatusHistory.deleteMany({
+      where: {
+        OR: [
+          {
+            status: {
+              in: [
+                OrderStatus.READY_FOR_DISPATCH,
+                OrderStatus.PICKUP_ASSIGNED,
+                OrderStatus.PICKING,
+                OrderStatus.PICKED_UP,
+                OrderStatus.IN_TRANSIT,
+                OrderStatus.OUT_FOR_DELIVERY,
+              ],
+            },
+          },
+          { reason: { contains: 'Đơn hàng được AI phân bổ' } },
+          { reason: { contains: 'Tài xế' } },
+        ],
+      },
+    });
 
     getTrackingGateway()?.broadcastRoutesUpdated();
 
@@ -688,9 +753,9 @@ export class RoutingService {
         where: {
           OR: [
             { originFacilityId: route.startFacilityId },
-            { packages: { some: { currentFacilityId: route.startFacilityId } } },
+            { package: { currentFacilityId: route.startFacilityId } },
           ],
-          status: { in: ['READY_FOR_DISPATCH', 'PICKUP_ASSIGNED'] },
+          status: { in: [OrderStatus.READY_FOR_DISPATCH, OrderStatus.PICKUP_ASSIGNED] },
         },
         select: { id: true },
         take: route.totalStops || 50,

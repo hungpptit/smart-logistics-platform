@@ -1,6 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
 import { prisma } from '../config/prisma';
 import { redis } from '../config/redis';
+import { PUBLIC_ORDER_STATUS_MAP, getOrderStatusSubtitle } from '../constants/status.constant';
 
 export class TrackingController {
   /**
@@ -18,15 +19,23 @@ export class TrackingController {
       const orderCodeClean = code.trim().toUpperCase();
 
       // 1. Query order from Prisma DB with exact relation names
-      const order = await prisma.order.findUnique({
+      let order = await prisma.order.findUnique({
         where: { orderCode: orderCodeClean },
         include: {
           customer: true,
           pickupAddress: true,
           deliveryAddress: true,
-          originFacility: true,
-          destinationFacility: true,
-          packages: true,
+          originFacility: { include: { address: true } },
+          destinationFacility: { include: { address: true } },
+          package: {
+            include: {
+              shipmentPackages: {
+                include: {
+                  shipment: true,
+                },
+              },
+            },
+          },
           payment: true,
           service: true,
           statusHistory: {
@@ -36,12 +45,16 @@ export class TrackingController {
             include: {
               route: {
                 include: {
-                  driver: {
+                  driverVehicleAssignment: {
                     include: {
-                      user: true,
+                      driver: {
+                        include: {
+                          user: true,
+                        },
+                      },
+                      vehicle: true,
                     },
                   },
-                  vehicle: true,
                 },
               },
             },
@@ -49,10 +62,66 @@ export class TrackingController {
         },
       });
 
+      // Fallback: If not found by orderCode, search by shipmentCode in shipments table
+      if (!order) {
+        const shipment = await prisma.shipment.findUnique({
+          where: { shipmentCode: orderCodeClean },
+          include: {
+            shipmentPackages: {
+              include: {
+                package: {
+                  include: {
+                    order: {
+                      include: {
+                        customer: true,
+                        pickupAddress: true,
+                        deliveryAddress: true,
+                        originFacility: { include: { address: true } },
+                        destinationFacility: { include: { address: true } },
+                        package: {
+                          include: {
+                            shipmentPackages: {
+                              include: {
+                                shipment: true,
+                              },
+                            },
+                          },
+                        },
+                        payment: true,
+                        service: true,
+                        statusHistory: { orderBy: { createdAt: 'asc' } },
+                        routeStops: {
+                          include: {
+                            route: {
+                              include: {
+                                driverVehicleAssignment: {
+                                  include: {
+                                    driver: { include: { user: true } },
+                                    vehicle: true,
+                                  },
+                                },
+                              },
+                            },
+                          },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        });
+
+        if (shipment && shipment.shipmentPackages?.[0]?.package?.order) {
+          order = shipment.shipmentPackages[0].package.order;
+        }
+      }
+
       if (!order) {
         res.status(404).json({
           success: false,
-          message: `Không tìm thấy mã vận đơn ${orderCodeClean} trên hệ thống.`,
+          message: `Không tìm thấy mã đơn/mã vận đơn ${orderCodeClean} trên hệ thống.`,
         });
         return;
       }
@@ -69,14 +138,15 @@ export class TrackingController {
         for (const rs of order.routeStops) {
           if (rs.route) {
             activeRouteId = rs.route.id;
-            const driverStaff = rs.route.driver;
+            const dva = rs.route.driverVehicleAssignment;
+            const driverStaff = dva?.driver;
             if (driverStaff && driverStaff.fullName) {
               driverName = driverStaff.fullName;
             } else if (driverStaff && driverStaff.user) {
               driverName = driverStaff.user.username;
             }
-            if (rs.route.vehicle) {
-              vehiclePlate = rs.route.vehicle.licensePlate || vehiclePlate;
+            if (dva?.vehicle) {
+              vehiclePlate = dva.vehicle.plateNumber || vehiclePlate;
             }
             break;
           }
@@ -104,34 +174,19 @@ export class TrackingController {
       }
 
       // 4. Comprehensive DB Status Mapping
-      const statusMap: Record<string, { label: string; chipClass: string }> = {
-        CREATED: { label: 'ĐÃ TẠO ĐƠN HÀNG', chipClass: 'created' },
-        CONFIRMED: { label: 'ĐÃ XÁC NHẬN ĐƠN HÀNG', chipClass: 'confirmed' },
-        ASSIGNED: { label: 'ĐÃ PHÂN CÔNG SHIPPER', chipClass: 'assigned' },
-        PICKING_UP: { label: 'SHIPPER ĐANG ĐẾN LẤY HÀNG', chipClass: 'picking_up' },
-        PICKED_UP: { label: 'ĐÃ LẤY HÀNG THÀNH CÔNG', chipClass: 'picked_up' },
-        IN_FACILITY: { label: 'ĐÃ LƯU KHO BƯU CỤC', chipClass: 'in_facility' },
-        READY_FOR_DISPATCH: { label: 'ĐÃ NHẬP KHO - SẴN SÀNG GIAO HÀNG', chipClass: 'ready' },
-        DISPATCHED: { label: 'ĐÃ XUẤT KHO THỦ ĐỨC', chipClass: 'dispatched' },
-        IN_TRANSIT: { label: 'ĐANG TRUNG CHUYỂN GIỮA KHO', chipClass: 'in_transit' },
-        OUT_FOR_DELIVERY: { label: 'SHIPPER ĐANG GIAO HÀNG (XE MÁY 🏍️)', chipClass: 'out_for_delivery' },
-        DELIVERED: { label: 'GIAO HÀNG THÀNH CÔNG', chipClass: 'delivered' },
-        COMPLETED: { label: 'HOÀN TẤT ĐƠN HÀNG', chipClass: 'delivered' },
-        CANCELLED: { label: 'ĐÃ HỦY ĐƠN HÀNG', chipClass: 'cancelled' },
-      };
-
-      const currentStatusInfo = statusMap[order.status] || { label: String(order.status), chipClass: 'default' };
+      const currentStatusInfo = PUBLIC_ORDER_STATUS_MAP[order.status] || { label: String(order.status), chipClass: 'default' };
 
       // 5. Construct Status History Timeline Events from DB Status History
       const timelineEvents = (order.statusHistory || []).map((h: any) => {
-        let title = statusMap[h.status]?.label || h.status;
-        let subtitle = h.note || 'Trạng thái được cập nhật trên hệ thống SLP';
-
-        if (h.status === 'CREATED') subtitle = `Đơn hàng đã được tạo thành công bởi ${senderName}`;
-        if (h.status === 'IN_FACILITY' || h.status === 'READY_FOR_DISPATCH') subtitle = `Hàng hóa đã phân loại và lưu kho tại ${order.destinationFacility?.facilityName || order.originFacility?.facilityName || 'Bưu cục phân phối'}`;
-        if (h.status === 'IN_TRANSIT') subtitle = `Đơn hàng đang trên xe tải trung chuyển đến kho trung tâm`;
-        if (h.status === 'OUT_FOR_DELIVERY') subtitle = `Shipper ${driverName} (${vehiclePlate}) đang chở sọt hàng đi giao`;
-        if (h.status === 'DELIVERED' || h.status === 'COMPLETED') subtitle = `Đã giao thành công cho người nhận ${order.receiverName}`;
+        const title = PUBLIC_ORDER_STATUS_MAP[h.status]?.label || h.status;
+        const subtitle = getOrderStatusSubtitle(h.status, {
+          senderName,
+          facilityName: order.destinationFacility?.facilityName || order.originFacility?.facilityName || 'Bưu cục phân phối',
+          driverName,
+          vehiclePlate,
+          receiverName: order.receiverName || '',
+          defaultReason: h.note
+        });
 
         return {
           status: h.status,
@@ -148,16 +203,61 @@ export class TrackingController {
         };
       });
 
+      // 5b. Fetch events directly from tracking_events table for this order's package shipment
+      const dbTrackingEvents = await prisma.trackingEvent.findMany({
+        where: {
+          OR: [
+            { routeStop: { orderId: order.id } },
+            {
+              shipment: {
+                shipmentPackages: {
+                  some: {
+                    package: {
+                      orderId: order.id,
+                    },
+                  },
+                },
+              },
+            },
+            {
+              shipment: {
+                routeStops: {
+                  some: {
+                    orderId: order.id,
+                  },
+                },
+              },
+            },
+          ],
+        },
+        orderBy: { createdAt: 'asc' },
+      });
+
+      const formattedTrackingEvents = dbTrackingEvents.map((te) => ({
+        id: te.id,
+        eventType: te.eventType,
+        description: te.description,
+        latitude: te.latitude,
+        longitude: te.longitude,
+        timestamp: new Date(te.createdAt).toLocaleString('vi-VN', {
+          hour: '2-digit',
+          minute: '2-digit',
+          day: '2-digit',
+          month: '2-digit',
+          year: 'numeric',
+        }),
+      }));
+
       // Coordinates setup
       const senderLat = Number(order.pickupLatitude) || Number(order.pickupAddress?.latitude) || 10.857;
       const senderLng = Number(order.pickupLongitude) || Number(order.pickupAddress?.longitude) || 106.774;
       const receiverLat = Number(order.deliveryLatitude) || Number(order.deliveryAddress?.latitude) || 10.824;
       const receiverLng = Number(order.deliveryLongitude) || Number(order.deliveryAddress?.longitude) || 106.759;
 
-      const originFacilityLat = Number(order.originFacility?.latitude) || senderLat;
-      const originFacilityLng = Number(order.originFacility?.longitude) || senderLng;
-      const destFacilityLat = Number(order.destinationFacility?.latitude) || receiverLat;
-      const destFacilityLng = Number(order.destinationFacility?.longitude) || receiverLng;
+      const originFacilityLat = Number(order.originFacility?.address?.latitude) || senderLat;
+      const originFacilityLng = Number(order.originFacility?.address?.longitude) || senderLng;
+      const destFacilityLat = Number(order.destinationFacility?.address?.latitude) || receiverLat;
+      const destFacilityLng = Number(order.destinationFacility?.address?.longitude) || receiverLng;
 
       // Current Facility location (where package is currently stored if not out for delivery)
       const currentFacilityLat = destFacilityLat || originFacilityLat;
@@ -168,17 +268,20 @@ export class TrackingController {
       const currentDriverLat = liveGps?.latitude || (order.status === 'OUT_FOR_DELIVERY' ? destFacilityLat : currentFacilityLat);
       const currentDriverLng = liveGps?.longitude || (order.status === 'OUT_FOR_DELIVERY' ? destFacilityLng : currentFacilityLng);
 
+      const shipmentCode = order.package?.shipmentPackages?.[0]?.shipment?.shipmentCode || null;
+
       const trackingPayload = {
         code: order.orderCode,
+        shipmentCode: shipmentCode,
         status: order.status,
         statusLabel: currentStatusInfo.label,
         eta: order.scheduledPickupAt ? new Date(order.scheduledPickupAt).toLocaleDateString('vi-VN') : 'Dự kiến hôm nay',
         senderName: senderName,
         senderPhone: senderPhone,
-        senderAddress: order.pickupAddressText || [order.pickupAddress?.addressLine1, order.pickupAddress?.ward, order.pickupAddress?.province].filter(Boolean).join(', '),
+        senderAddress: order.pickupAddressText || order.pickupAddress?.addressLine1 || '',
         receiverName: order.receiverName,
         receiverPhone: order.receiverPhone,
-        receiverAddress: order.deliveryAddressText || [order.deliveryAddress?.addressLine1, order.deliveryAddress?.ward, order.deliveryAddress?.province].filter(Boolean).join(', '),
+        receiverAddress: order.deliveryAddressText || order.deliveryAddress?.addressLine1 || '',
         originFacilityName: order.originFacility?.facilityName || 'Bưu cục Linh Trung',
         destinationFacilityName: currentFacilityName,
         driverName,
@@ -194,6 +297,7 @@ export class TrackingController {
           currentDriver: { lat: currentDriverLat, lng: currentDriverLng },
         },
         timeline: timelineEvents,
+        trackingEvents: formattedTrackingEvents,
       };
 
       res.status(200).json({

@@ -124,7 +124,7 @@ export class CustomerService {
     const limit = parseInt(query.limit || '10', 10);
     const skip = (page - 1) * limit;
 
-    const where: any = { status: { not: 'DISABLED' } };
+    const where: any = {};
 
     if (query.search) {
       where.OR = [
@@ -142,7 +142,9 @@ export class CustomerService {
     }
 
     if (query.status) {
-      where.status = query.status;
+      where.user = { status: query.status };
+    } else {
+      where.user = { status: { not: 'DISABLED' } };
     }
 
     const [total, customers] = await prisma.$transaction([
@@ -284,16 +286,17 @@ export class CustomerService {
     const resolved = await resolveAddressDetails(dto);
     const formattedAddress = `${dto.addressLine1}, ${resolved.ward}, ${resolved.province}, ${dto.country || 'Vietnam'}`;
 
+    const finalAddressLine1 = dto.addressLine2
+      ? `${dto.addressLine2.trim()}, ${dto.addressLine1.trim()}`
+      : dto.addressLine1;
+
     return await prisma.$transaction(async (tx) => {
       const address = await tx.address.create({
         data: {
-          addressLine1: dto.addressLine1,
-          ward: resolved.ward,
-          province: resolved.province,
+          addressLine1: finalAddressLine1,
           country: dto.country || 'Vietnam',
           latitude: dto.latitude,
           longitude: dto.longitude,
-          formattedAddress,
           wardCode: resolved.wardCode,
         },
       });
@@ -330,7 +333,15 @@ export class CustomerService {
       include: {
         addresses: {
           include: {
-            address: true,
+            address: {
+              include: {
+                wardRelation: {
+                  include: {
+                    province: true,
+                  },
+                },
+              },
+            },
           },
         },
       },
@@ -368,17 +379,18 @@ export class CustomerService {
     });
     const formattedAddress = `${dto.addressLine1 || ''}, ${resolved.ward}, ${resolved.province}, ${dto.country || 'Vietnam'}`;
 
+    const finalAddressLine1 = dto.addressLine1 !== undefined
+      ? (dto.addressLine2 ? `${dto.addressLine2.trim()}, ${dto.addressLine1.trim()}` : dto.addressLine1)
+      : undefined;
+
     return await prisma.$transaction(async (tx) => {
       const address = await tx.address.update({
         where: { id: addressId },
         data: {
-          addressLine1: dto.addressLine1 !== undefined ? dto.addressLine1 : undefined,
-          ward: resolved.ward,
-          province: resolved.province,
+          addressLine1: finalAddressLine1,
           country: dto.country !== undefined ? dto.country : undefined,
           latitude: dto.latitude !== undefined ? dto.latitude : undefined,
           longitude: dto.longitude !== undefined ? dto.longitude : undefined,
-          formattedAddress,
           wardCode: resolved.wardCode,
         },
       });

@@ -3,7 +3,7 @@ import { GeocodingService } from './geocoding.service';
 import { PricingService } from './pricing/pricing.service';
 import { CreateOrderDto, UpdateOrderStatusDto } from '../dtos/order.dto';
 import { BadRequestException, NotFoundException, ForbiddenException } from '../middlewares/error.middleware';
-import { OrderStatus } from '@prisma/client';
+import { OrderStatus, PaymentStatus } from '@prisma/client';
 import { resolveAddressDetails } from '../utils/address-resolver';
 
 export class OrderService {
@@ -67,7 +67,7 @@ export class OrderService {
       if (!addr) throw new BadRequestException('Địa chỉ lấy hàng không tồn tại');
       pickupLat = addr.latitude;
       pickupLon = addr.longitude;
-      pickupAddrSnapshot = addr.formattedAddress;
+      pickupAddrSnapshot = addr.addressLine1;
       resolvedPickupAddressId = addr.id;
     } else if (dto.pickupAddress) {
       // Resolve address details using administrative unit database
@@ -78,18 +78,15 @@ export class OrderService {
       const geocoded = await this.geocodingService.geocode(rawAddr);
       pickupLat = dto.pickupAddress.latitude ?? geocoded.latitude;
       pickupLon = dto.pickupAddress.longitude ?? geocoded.longitude;
-      pickupAddrSnapshot = geocoded.formattedAddress;
+      pickupAddrSnapshot = geocoded.formattedAddress || dto.pickupAddress.addressLine1;
 
       // Save new address
       const newAddr = await prisma.address.create({
         data: {
           addressLine1: dto.pickupAddress.addressLine1,
-          ward: resolved.ward,
-          province: resolved.province,
           country: dto.pickupAddress.country || 'Vietnam',
           latitude: pickupLat,
           longitude: pickupLon,
-          formattedAddress: geocoded.formattedAddress,
           wardCode: resolved.wardCode,
         },
       });
@@ -111,7 +108,7 @@ export class OrderService {
       if (!addr) throw new BadRequestException('Địa chỉ giao hàng không tồn tại');
       deliveryLat = addr.latitude;
       deliveryLon = addr.longitude;
-      deliveryAddrSnapshot = addr.formattedAddress;
+      deliveryAddrSnapshot = addr.addressLine1;
       resolvedDeliveryAddressId = addr.id;
     } else if (dto.deliveryAddress) {
       // Resolve address details using administrative unit database
@@ -122,18 +119,15 @@ export class OrderService {
       const geocoded = await this.geocodingService.geocode(rawAddr);
       deliveryLat = dto.deliveryAddress.latitude ?? geocoded.latitude;
       deliveryLon = dto.deliveryAddress.longitude ?? geocoded.longitude;
-      deliveryAddrSnapshot = geocoded.formattedAddress;
+      deliveryAddrSnapshot = geocoded.formattedAddress || dto.deliveryAddress.addressLine1;
 
       // Save new address
       const newAddr = await prisma.address.create({
         data: {
           addressLine1: dto.deliveryAddress.addressLine1,
-          ward: resolved.ward,
-          province: resolved.province,
           country: dto.deliveryAddress.country || 'Vietnam',
           latitude: deliveryLat,
           longitude: deliveryLon,
-          formattedAddress: geocoded.formattedAddress,
           wardCode: resolved.wardCode,
         },
       });
@@ -227,7 +221,7 @@ export class OrderService {
           pickupAddressId: resolvedPickupAddressId,
           deliveryAddressId: resolvedDeliveryAddressId,
           orderCode,
-          status: 'CREATED',
+          status: OrderStatus.CREATED,
           pickupType: dto.pickupType || 'PICKUP',
           scheduledPickupAt: dto.scheduledPickupAt ? new Date(dto.scheduledPickupAt) : null,
           originFacilityId,
@@ -293,7 +287,7 @@ export class OrderService {
       await tx.orderStatusHistory.create({
         data: {
           orderId: order.id,
-          status: 'CREATED',
+          status: OrderStatus.CREATED,
           changedByUserId: creatorId,
           reason: 'Đơn hàng được khởi tạo thành công trên hệ thống',
         },
@@ -303,7 +297,7 @@ export class OrderService {
       return await tx.order.findUnique({
         where: { id: order.id },
         include: {
-          packages: true,
+          package: true,
           payment: true,
           statusHistory: true,
         },
@@ -358,26 +352,22 @@ export class OrderService {
         { originFacilityId: targetFacilityId },
         { destinationFacilityId: targetFacilityId },
         {
-          packages: {
-            some: {
-              barcodeScans: {
-                some: {
-                  facilityId: targetFacilityId,
-                },
+          package: {
+            barcodeScans: {
+              some: {
+                facilityId: targetFacilityId,
               },
             },
           },
         },
         {
-          packages: {
-            some: {
-              shipmentPackages: {
-                some: {
-                  shipment: {
-                    routeStops: {
-                      some: {
-                        facilityId: targetFacilityId,
-                      },
+          package: {
+            shipmentPackages: {
+              some: {
+                shipment: {
+                  routeStops: {
+                    some: {
+                      facilityId: targetFacilityId,
                     },
                   },
                 },
@@ -425,7 +415,7 @@ export class OrderService {
         include: {
           customer: true,
           service: true,
-          packages: true,
+          package: true,
           payment: true,
           originFacility: true,
           destinationFacility: true,
@@ -453,7 +443,7 @@ export class OrderService {
       include: {
         customer: true,
         service: true,
-        packages: true,
+        package: true,
         payment: true,
         originFacility: true,
         destinationFacility: true,
@@ -678,7 +668,7 @@ export class OrderService {
     }
 
     // Business rule: Only cancel when status is CREATED or READY_FOR_PICKUP
-    const allowedCancelStates: OrderStatus[] = ['CREATED', 'READY_FOR_PICKUP'];
+    const allowedCancelStates: OrderStatus[] = [OrderStatus.CREATED, OrderStatus.READY_FOR_PICKUP];
     if (!allowedCancelStates.includes(order.status)) {
       throw new BadRequestException(`Không thể hủy đơn hàng đang ở trạng thái: ${order.status}`);
     }
@@ -687,13 +677,13 @@ export class OrderService {
       // Mark as cancelled
       const cancelledOrder = await tx.order.update({
         where: { id },
-        data: { status: 'CANCELLED' },
+        data: { status: OrderStatus.CANCELLED },
       });
 
       // Update payment to REFUNDED or leave as is
       await tx.orderPayment.update({
         where: { orderId: id },
-        data: { paymentStatus: 'REFUNDED' },
+        data: { paymentStatus: PaymentStatus.REFUNDED },
       });
 
       // Log status history
@@ -715,6 +705,9 @@ export class OrderService {
       where: {
         operatingStatus: 'ACTIVE',
       },
+      include: {
+        address: true,
+      },
     });
 
     if (facilities.length === 0) return null;
@@ -723,12 +716,12 @@ export class OrderService {
     let minDistance = Infinity;
 
     for (const fac of facilities) {
-      if (fac.latitude !== null && fac.longitude !== null) {
+      if (fac.address && fac.address.latitude !== null && fac.address.longitude !== null) {
         const dist = this.geocodingService.calculateDistance(
           lat,
           lon,
-          fac.latitude,
-          fac.longitude
+          fac.address.latitude,
+          fac.address.longitude
         );
         if (dist < minDistance) {
           minDistance = dist;

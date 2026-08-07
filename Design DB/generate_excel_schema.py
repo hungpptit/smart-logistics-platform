@@ -280,7 +280,7 @@ def build_excel():
         # 22. drivers
         {
             "name": "drivers (Hồ sơ Tài xế / Shipper - Clean Arch 1-1)",
-            "headers": ["id", "user_id", "employee_code", "citizen_id", "driver_license_number", "driver_license_class", "hire_date", "employment_status", "home_facility_id", "driver_type", "preferred_latitude", "preferred_longitude", "note", "created_at", "updated_at", "deleted_at"],
+            "headers": ["id", "user_id", "employee_code", "citizen_id", "driver_license_number", "driver_license_class", "hire_date", "employment_status", "home_facility_id", "driver_type", "created_at"],
             "rows": [
                 ["drv-01", "usr-03", "SHIPPER-Q10-09", "079098001234", "59012938102", "A1", "2025-01-15", "ACTIVE", "fac-01", "HUB_DELIVERY", None, None, None, "2026-07-10 14:00:00", "2026-07-10 14:00:00", None],
                 ["drv-02", "usr-05", "SHIPPER-Q10-10", "079098005678", "59012938999", "B2", "2025-02-01", "ACTIVE", "fac-01", "HUB_DELIVERY", None, None, None, "2026-07-12 10:00:00", "2026-07-12 10:00:00", None],
@@ -352,19 +352,19 @@ def build_excel():
         # 28. routes
         {
             "name": "routes (Tuyến đường Lộ trình tối ưu bởi AI)",
-            "headers": ["id", "route_code", "driver_vehicle_assignment_id", "driver_id", "vehicle_id", "start_facility_id", "end_facility_id", "optimization_id", "planned_distance_km", "actual_distance_km", "planned_duration_min", "actual_duration_min", "total_stops", "status", "planned_start_at", "actual_start_at", "completed_at", "created_at", "updated_at"],
+            "headers": ["id", "route_code", "driver_vehicle_assignment_id", "start_facility_id", "end_facility_id", "optimization_id", "planned_distance_km", "actual_distance_km", "planned_duration_min", "actual_duration_min", "total_stops", "status", "planned_start_at", "actual_start_at", "completed_at", "created_at", "updated_at"],
             "rows": [
-                ["rt-01", "RT-20260724-001", "dva-01", "drv-01", "veh-01", "fac-01", "fac-01", "ro-01", 14.85, None, 125, None, 5, "IN_PROGRESS", "2026-07-24 08:00:00", "2026-07-24 08:05:00", None, "2026-07-24 07:50:00", "2026-07-24 08:05:00"],
-                ["rt-02", "RT-20260724-002", "dva-02", "drv-02", "veh-02", "fac-01", "fac-01", "ro-01", 8.20, None, 75, None, 3, "ASSIGNED", "2026-07-24 08:30:00", None, None, "2026-07-24 07:50:00", "2026-07-24 07:50:00"],
-                ["rt-03", "RT-20260724-003", "dva-03", "drv-03", "veh-03", "fac-02", "fac-02", "ro-02", 22.40, 23.10, 180, 175, 8, "COMPLETED", "2026-07-24 07:00:00", "2026-07-24 07:02:00", "2026-07-24 09:57:00", "2026-07-24 06:45:00", "2026-07-24 09:57:00"],
-                ["rt-04", "RT-20260724-004", "dva-04", "drv-04", "veh-04", "fac-03", "fac-03", "ro-03", 35.00, None, 210, None, 10, "PLANNED", "2026-07-24 10:00:00", None, None, "2026-07-24 09:00:00", "2026-07-24 09:00:00"],
-                ["rt-05", "RT-20260724-005", "dva-05", "drv-05", "veh-05", "fac-04", "fac-04", "ro-04", 12.00, None, 90, None, 4, "IN_PROGRESS", "2026-07-24 09:00:00", "2026-07-24 09:05:00", None, "2026-07-24 08:45:00", "2026-07-24 09:05:00"]
+                ["rt-01", "RT-20260724-001", "dva-01", "fac-01", "fac-01", "ro-01", 14.85, None, 125, None, 5, "IN_PROGRESS", "2026-07-24 08:00:00", "2026-07-24 08:05:00", None, "2026-07-24 07:50:00", "2026-07-24 08:05:00"],
+                ["rt-02", "RT-20260724-002", "dva-02", "fac-01", "fac-01", "ro-01", 8.20, None, 75, None, 3, "ASSIGNED", "2026-07-24 08:30:00", None, None, "2026-07-24 07:50:00", "2026-07-24 07:50:00"],
+                ["rt-03", "RT-20260724-003", "dva-03", "fac-02", "fac-02", "ro-02", 22.40, 23.10, 180, 175, 8, "COMPLETED", "2026-07-24 07:00:00", "2026-07-24 07:02:00", "2026-07-24 09:57:00", "2026-07-24 06:45:00", "2026-07-24 09:57:00"],
+                ["rt-04", "RT-20260724-004", "dva-04", "fac-03", "fac-03", "ro-03", 35.00, None, 210, None, 10, "PLANNED", "2026-07-24 10:00:00", None, None, "2026-07-24 09:00:00", "2026-07-24 09:00:00"],
+                ["rt-05", "RT-20260724-005", "dva-05", "fac-04", "fac-04", "ro-04", 12.00, None, 90, None, 4, "IN_PROGRESS", "2026-07-24 09:00:00", "2026-07-24 09:05:00", None, "2026-07-24 08:45:00", "2026-07-24 09:05:00"]
             ]
         },
         # 29. route_stops
         {
             "name": "route_stops (Chi tiết Điểm dừng Lộ trình)",
-            "headers": ["id", "route_id", "shipment_id", "order_id", "facility_id", "stop_type", "sequence", "address_snapshot", "latitude", "longitude", "planned_arrival_at", "actual_arrival_at", "planned_departure_at", "actual_departure_at", "status"],
+            "headers": ["id", "route_id", "shipment_id", "order_id", "facility_id", "stop_type", "sequence", "address_snapshot", "latitude", "longitude", "status"],
             "rows": [
                 ["rs-01", "rt-01", None, "ord-01", None, "PICKUP", 1, "268 Lý Thường Kiệt, Phường 14, Q10", 10.7721, 106.6578, "2026-07-24 08:30:00", "2026-07-24 08:28:00", "2026-07-24 08:35:00", "2026-07-24 08:34:00", "DEPARTED"],
                 ["rs-02", "rt-01", "spm-01", "ord-01", None, "DELIVERY", 2, "123 Nguyễn Huệ, Bến Nghé, Q1", 10.7740, 106.7030, "2026-07-24 09:10:00", "2026-07-24 09:12:00", "2026-07-24 09:20:00", "2026-07-24 09:18:00", "ARRIVED"],
@@ -400,13 +400,13 @@ def build_excel():
         # 32. route_optimizations
         {
             "name": "route_optimizations (Nhật ký Thuật toán AI Routing)",
-            "headers": ["id", "algorithm_name", "algorithm_version", "parameters_json", "input_shipment_count", "output_route_count", "total_distance_km", "estimated_duration_min", "execution_time_ms", "fitness_score", "optimization_status", "created_at"],
+            "headers": ["id", "algorithm_name", "algorithm_version", "parameters_json", "input_shipment_count", "output_route_count", "execution_time_ms", "fitness_score", "optimization_status", "created_at"],
             "rows": [
-                ["ro-01", "KMeans + GA", "v1.2.0", '{"kmeans_radius_km": 5.0, "ga_pop_size": 100, "max_gen": 500, "mutation_rate": 0.05}', 45, 3, 42.50, 310, 850, 0.9850, "SUCCESS", "2026-07-24 07:49:00"],
-                ["ro-02", "KMeans + GA", "v1.2.0", '{"kmeans_radius_km": 5.0, "ga_pop_size": 100, "max_gen": 500, "mutation_rate": 0.05}', 30, 2, 28.10, 210, 620, 0.9910, "SUCCESS", "2026-07-24 06:40:00"],
-                ["ro-03", "KMeans + GA", "v1.2.0", '{"kmeans_radius_km": 10.0, "ga_pop_size": 150, "max_gen": 600, "mutation_rate": 0.08}', 60, 4, 78.40, 450, 1200, 0.9780, "SUCCESS", "2026-07-24 08:55:00"],
-                ["ro-04", "KMeans + GA", "v1.2.0", '{"kmeans_radius_km": 5.0, "ga_pop_size": 100, "max_gen": 500, "mutation_rate": 0.05}', 18, 1, 12.00, 90, 410, 0.9950, "SUCCESS", "2026-07-24 08:40:00"],
-                ["ro-05", "KMeans + GA", "v1.2.0", '{"kmeans_radius_km": 5.0, "ga_pop_size": 100, "max_gen": 500, "mutation_rate": 0.05}', 25, 2, 22.00, 160, 540, 0.9880, "SUCCESS", "2026-07-24 09:50:00"]
+                ["ro-01", "KMeans + GA", "v1.2.0", '{"kmeans_radius_km": 5.0, "ga_pop_size": 100, "max_gen": 500, "mutation_rate": 0.05}', 45, 3, 850, 0.9850, "SUCCESS", "2026-07-24 07:49:00"],
+                ["ro-02", "KMeans + GA", "v1.2.0", '{"kmeans_radius_km": 5.0, "ga_pop_size": 100, "max_gen": 500, "mutation_rate": 0.05}', 30, 2, 620, 0.9910, "SUCCESS", "2026-07-24 06:40:00"],
+                ["ro-03", "KMeans + GA", "v1.2.0", '{"kmeans_radius_km": 10.0, "ga_pop_size": 150, "max_gen": 600, "mutation_rate": 0.08}', 60, 4, 1200, 0.9780, "SUCCESS", "2026-07-24 08:55:00"],
+                ["ro-04", "KMeans + GA", "v1.2.0", '{"kmeans_radius_km": 5.0, "ga_pop_size": 100, "max_gen": 500, "mutation_rate": 0.05}', 18, 1, 410, 0.9950, "SUCCESS", "2026-07-24 08:40:00"],
+                ["ro-05", "KMeans + GA", "v1.2.0", '{"kmeans_radius_km": 5.0, "ga_pop_size": 100, "max_gen": 500, "mutation_rate": 0.05}', 25, 2, 540, 0.9880, "SUCCESS", "2026-07-24 09:50:00"]
             ]
         },
         # 33. route_adjustment_logs
@@ -424,61 +424,37 @@ def build_excel():
         # 34. delivery_proofs
         {
             "name": "delivery_proofs (Bằng chứng Giao hàng POD & COD Thực thu)",
-            "headers": ["id", "shipment_id", "route_stop_id", "proof_type", "delivery_result", "actual_cod_collected", "receiver_name", "receiver_phone", "failure_reason", "verified_latitude", "verified_longitude", "created_at"],
+            "headers": ["id", "shipment_id", "route_stop_id", "delivery_result", "actual_cod_collected", "file_url", "receiver_name", "receiver_phone", "failure_reason", "verified_latitude", "verified_longitude", "created_at"],
             "rows": [
-                ["dp-01", "spm-01", "rs-01", "PHOTO", "SUCCESS", 500000.00, "Trần Thị B", "0918888999", None, 10.7740, 106.7030, "2026-07-24 09:45:00"],
-                ["dp-02", "spm-02", "rs-03", "SIGNATURE", "SUCCESS", 1200000.00, "Lê Văn C", "0933445566", None, 21.0331, 105.8524, "2026-07-24 09:10:00"],
-                ["dp-03", "spm-03", "rs-04", "OTP", "SUCCESS", 300000.00, "Nguyễn Văn D", "0944556677", None, 16.0680, 108.2210, "2026-07-24 08:08:00"],
-                ["dp-04", "spm-04", "rs-05", "PHOTO", "FAILED", 0.00, "Phạm Văn E", "0955667788", "RECIPIENT_UNAVAILABLE", 10.0342, 105.7885, "2026-07-24 09:38:00"],
-                ["dp-05", "spm-05", "rs-02", "PHOTO", "SUCCESS", 150000.00, "Hoàng Văn F", "0966778899", None, 10.7721, 106.6578, "2026-07-24 10:10:00"]
+                ["dp-01", "spm-01", "rs-01", "SUCCESS", 500000.00, "https://storage.goong.io/pod/proof_dp01.jpg", "Trần Thị B", "0918888999", None, 10.7740, 106.7030, "2026-07-24 09:45:00"],
+                ["dp-02", "spm-02", "rs-03", "SUCCESS", 1200000.00, "https://storage.goong.io/pod/proof_dp02.jpg", "Lê Văn C", "0933445566", None, 21.0331, 105.8524, "2026-07-24 09:10:00"],
+                ["dp-03", "spm-03", "rs-04", "SUCCESS", 300000.00, "https://storage.goong.io/pod/proof_dp03.jpg", "Nguyễn Văn D", "0944556677", None, 16.0680, 108.2210, "2026-07-24 08:08:00"],
+                ["dp-04", "spm-04", "rs-05", "FAILED", 0.00, "https://storage.goong.io/pod/fail_dp04.jpg", "Phạm Văn E", "0955667788", "RECIPIENT_UNAVAILABLE", 10.0342, 105.7885, "2026-07-24 09:38:00"],
+                ["dp-05", "spm-05", "rs-02", "SUCCESS", 150000.00, "https://storage.goong.io/pod/proof_dp05.jpg", "Hoàng Văn F", "0966778899", None, 10.7721, 106.6578, "2026-07-24 10:10:00"]
             ]
         },
         # 35. barcode_scans
         {
             "name": "barcode_scans (Nhật ký Quét mã vạch kiểm hàng)",
-            "headers": ["id", "shipment_id", "package_id", "route_stop_id", "facility_id", "scanned_by", "scan_type", "barcode_value", "latitude", "longitude", "scanned_at"],
+            "headers": ["id", "shipment_id", "package_id", "route_stop_id", "facility_id", "scanned_by", "scan_type", "barcode_value", "scanned_at"],
             "rows": [
-                ["bs-01", "spm-01", "pkg-01", "rs-01", "fac-01", "usr-03", "DELIVERY", "PKG-8891-01", 10.7740, 106.7030, "2026-07-24 09:44:00"],
-                ["bs-02", "spm-02", "pkg-02", "rs-03", "fac-01", "usr-02", "OUTBOUND", "PKG-8892-01", 10.7725, 106.6580, "2026-07-24 09:05:00"],
-                ["bs-03", "spm-03", "pkg-03", "rs-04", "fac-04", "usr-03", "INBOUND", "PKG-8893-01", 16.0680, 108.2210, "2026-07-24 08:00:00"],
-                ["bs-04", "spm-04", "pkg-04", "rs-05", "fac-04", "usr-05", "SORTING", "PKG-8894-01", 16.0685, 108.2215, "2026-07-24 09:20:00"],
-                ["bs-05", "spm-05", "pkg-05", "rs-02", "fac-05", "usr-01", "INBOUND", "PKG-8895-01", 10.8231, 106.6297, "2026-07-24 10:02:00"]
-            ]
-        },
-        # 36. driver_check_ins
-        {
-            "name": "driver_check_ins (Nhật ký Check-in Điểm dừng)",
-            "headers": ["id", "route_stop_id", "driver_id", "check_in_at", "check_out_at", "latitude", "longitude", "note"],
-            "rows": [
-                ["dci-01", "rs-01", "drv-01", "2026-07-24 09:40:00", "2026-07-24 09:45:00", 10.7740, 106.7030, "Đã giao hàng thành công và thu tiền COD"],
-                ["dci-02", "rs-02", "drv-02", "2026-07-24 09:05:00", "2026-07-24 09:10:00", 21.0331, 105.8524, "Khách hàng nhận hàng vui vẻ"],
-                ["dci-03", "rs-03", "drv-03", "2026-07-24 08:02:00", "2026-07-24 08:08:00", 16.0680, 108.2210, "Đã xác thực mã OTP giao hàng thành công"],
-                ["dci-04", "rs-04", "drv-04", "2026-07-24 09:35:00", "2026-07-24 09:38:00", 10.0342, 105.7885, "Khách không nghe máy, hẹn giao lại ca sau"],
-                ["dci-05", "rs-05", "drv-05", "2026-07-24 10:08:00", "2026-07-24 10:10:00", 10.7721, 106.6578, "Đã thu tiền mặt 150k cước phí"]
-            ]
-        },
-        # 37. tracking_attachments
-        {
-            "name": "tracking_attachments (Tệp đính kèm Chứng từ POD)",
-            "headers": ["id", "delivery_proof_id", "file_type", "storage_provider", "object_key", "mime_type", "file_size_bytes", "uploaded_at"],
-            "rows": [
-                ["ta-01", "dp-01", "PHOTO", "S3", "pod/2026/07/proof_dp01.jpg", "image/jpeg", 245100, "2026-07-24 09:45:05"],
-                ["ta-02", "dp-02", "SIGNATURE", "S3", "pod/2026/07/sign_dp02.png", "image/png", 85200, "2026-07-24 09:10:05"],
-                ["ta-03", "dp-03", "PHOTO", "S3", "pod/2026/07/proof_dp03.jpg", "image/jpeg", 312000, "2026-07-24 08:08:05"],
-                ["ta-04", "dp-04", "PHOTO", "S3", "pod/2026/07/fail_dp04.jpg", "image/jpeg", 198000, "2026-07-24 09:38:05"],
-                ["ta-05", "dp-05", "PHOTO", "S3", "pod/2026/07/proof_dp05.jpg", "image/jpeg", 267000, "2026-07-24 10:10:05"]
+                ["bs-01", "spm-01", "pkg-01", "rs-01", "fac-01", "usr-03", "DELIVERY", "PKG-8891-01", "2026-07-24 09:44:00"],
+                ["bs-02", "spm-02", "pkg-02", "rs-03", "fac-01", "usr-02", "OUTBOUND", "PKG-8892-01", "2026-07-24 09:05:00"],
+                ["bs-03", "spm-03", "pkg-03", "rs-04", "fac-04", "usr-03", "INBOUND", "PKG-8893-01", "2026-07-24 08:00:00"],
+                ["bs-04", "spm-04", "pkg-04", "rs-05", "fac-04", "usr-05", "SORTING", "PKG-8894-01", "2026-07-24 09:20:00"],
+                ["bs-05", "spm-05", "pkg-05", "rs-02", "fac-05", "usr-01", "INBOUND", "PKG-8895-01", "2026-07-24 10:02:00"]
             ]
         },
         # 38. tracking_events
         {
             "name": "tracking_events (Nhật ký Theo dõi Hành trình)",
-            "headers": ["id", "shipment_id", "route_stop_id", "event_type", "event_source", "description", "latitude", "longitude", "created_by", "occurred_at", "created_at"],
+            "headers": ["id", "shipment_id", "route_stop_id", "event_type", "description", "latitude", "longitude", "created_by", "created_at"],
             "rows": [
-                ["te-01", "spm-01", "rs-01", "DELIVERED", "DRIVER_APP", "Đơn hàng đã được giao thành công cho người nhận", 10.7740, 106.7030, "usr-03", "2026-07-24 09:45:00", "2026-07-24 09:45:00"],
-                ["te-02", "spm-02", "rs-03", "DELIVERED", "DRIVER_APP", "Đã ký nhận đơn hàng thành công", 21.0331, 105.8524, "usr-05", "2026-07-24 09:10:00", "2026-07-24 09:10:00"],
-                ["te-03", "spm-03", "rs-04", "DELIVERED", "DRIVER_APP", "Giao hàng qua mã OTP xác thực", 16.0680, 108.2210, "usr-03", "2026-07-24 08:08:00", "2026-07-24 08:08:00"],
-                ["te-04", "spm-04", "rs-05", "FAILED", "DRIVER_APP", "Khách hàng không bắt máy khi shipper gọi giao", 10.0342, 105.7885, "usr-05", "2026-07-24 09:38:00", "2026-07-24 09:38:00"],
-                ["te-05", "spm-05", "rs-02", "DELIVERED", "DRIVER_APP", "Giao hàng thành công chặng cuối", 10.7721, 106.6578, "usr-01", "2026-07-24 10:10:00", "2026-07-24 10:10:00"]
+                ["te-01", "spm-01", "rs-01", "DELIVERED", "Đơn hàng đã được giao thành công cho người nhận", 10.7740, 106.7030, "usr-03", "2026-07-24 09:45:00"],
+                ["te-02", "spm-02", "rs-03", "DELIVERED", "Đã nhận đơn hàng thành công", 21.0331, 105.8524, "usr-05", "2026-07-24 09:10:00"],
+                ["te-03", "spm-03", "rs-04", "DELIVERED", "Giao hàng thành công chặng cuối", 16.0680, 108.2210, "usr-03", "2026-07-24 08:08:00"],
+                ["te-04", "spm-04", "rs-05", "FAILED", "Khách hàng không bắt máy khi shipper gọi giao", 10.0342, 105.7885, "usr-05", "2026-07-24 09:38:00"],
+                ["te-05", "spm-05", "rs-02", "DELIVERED", "Giao hàng thành công chặng cuối", 10.7721, 106.6578, "usr-01", "2026-07-24 10:10:00"]
             ]
         },
         # 39. system_settings

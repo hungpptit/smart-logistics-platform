@@ -13,17 +13,14 @@ async function cleanData() {
     console.log('  ❌ Cleaning Tracking, POD & Scan attachments...');
     await prisma.trackingAttachment.deleteMany({});
     await prisma.deliveryProof.deleteMany({});
-    await prisma.driverCheckIn.deleteMany({});
     await prisma.barcodeScan.deleteMany({});
     await prisma.trackingEvent.deleteMany({});
-    await prisma.routeLocationLog.deleteMany({});
 
     // 2. Clean Route, Dispatch & Shipment Transfers
     console.log('  ❌ Cleaning Dispatch tasks, Route stops & Shipment transfers...');
     await prisma.dispatchTask.deleteMany({});
     await prisma.routeStop.deleteMany({});
     await prisma.shipmentTransfer.deleteMany({});
-    await prisma.shipmentEvent.deleteMany({});
     await prisma.shipmentPackage.deleteMany({});
     await prisma.shipment.deleteMany({});
     await prisma.route.deleteMany({});
@@ -41,16 +38,13 @@ async function cleanData() {
     await prisma.driverVehicleAssignment.deleteMany({});
     await prisma.vehicle.deleteMany({});
     await prisma.driverLocation.deleteMany({});
-    await prisma.driver.deleteMany({});
-    await prisma.staffProfile.deleteMany({});
+    await prisma.staff.deleteMany({});
     await prisma.facilityZone.deleteMany({});
-    await prisma.facilityAddress.deleteMany({});
     await prisma.facility.deleteMany({});
 
     // 5. Clean Customer profiles & Addresses
     console.log('  ❌ Cleaning Customer addresses, contacts, customers & address book...');
     await prisma.customerAddress.deleteMany({});
-    await prisma.customerContact.deleteMany({});
     await prisma.customer.deleteMany({});
     await prisma.address.deleteMany({});
 

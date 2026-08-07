@@ -22,6 +22,7 @@ interface Facility {
   openedAt: string;
   closedAt?: string;
   note?: string;
+  facilityType?: FacilityType;
 }
 
 interface FacilityModalProps {
@@ -53,7 +54,7 @@ interface FacilityModalProps {
   onSubmit: (e: React.FormEvent) => void;
   actionLoading: boolean;
   facilityTypes: FacilityType[];
-  facilities: Facility[];
+  facilities?: Facility[];
 }
 
 export const FacilityModal: React.FC<FacilityModalProps> = ({
@@ -65,7 +66,6 @@ export const FacilityModal: React.FC<FacilityModalProps> = ({
   onSubmit,
   actionLoading,
   facilityTypes,
-  facilities
 }) => {
   const { token } = useAuth();
   const [selectedProvinceCode, setSelectedProvinceCode] = useState<string>('');
@@ -111,11 +111,15 @@ export const FacilityModal: React.FC<FacilityModalProps> = ({
             <div className="flex flex-col gap-1 col-span-2 sm:col-span-1">
               <label className="text-gray-400 font-bold uppercase tracking-wider text-[9px]">Loại kho bãi</label>
               <select
+                disabled={!isEditing}
                 value={formData.facilityTypeId}
                 onChange={(e) => setFormData((prev: any) => ({ ...prev, facilityTypeId: e.target.value }))}
-                className="w-full px-3 py-2 border border-[#e2e8f0] rounded-md outline-none focus:border-[#bc0100]"
+                className="w-full px-3 py-2 border border-[#e2e8f0] rounded-md outline-none focus:border-[#bc0100] disabled:bg-gray-100 font-semibold text-[#161D25]"
               >
-                {facilityTypes.map(t => (
+                {(!isEditing
+                  ? facilityTypes.filter(t => ['WARD_STATION', 'LAST_MILE_STATION', 'MICRO_HUB'].includes(t.typeCode.toUpperCase()))
+                  : facilityTypes
+                ).map(t => (
                   <option key={t.id} value={t.id}>{t.typeName}</option>
                 ))}
               </select>
@@ -123,20 +127,6 @@ export const FacilityModal: React.FC<FacilityModalProps> = ({
           </div>
 
           <div className="grid grid-cols-2 gap-3">
-            <div className="flex flex-col gap-1 col-span-2 sm:col-span-1">
-              <label className="text-gray-400 font-bold uppercase tracking-wider text-[9px]">Kho bãi cấp cha (Tùy chọn)</label>
-              <select
-                value={formData.parentFacilityId}
-                onChange={(e) => setFormData((prev: any) => ({ ...prev, parentFacilityId: e.target.value }))}
-                className="w-full px-3 py-2 border border-[#e2e8f0] rounded-md outline-none focus:border-[#bc0100]"
-              >
-                <option value="">Không có (Là kho gốc)</option>
-                {facilities.map(f => (
-                  <option key={f.id} value={f.id}>{f.facilityName} ({f.facilityCode})</option>
-                ))}
-              </select>
-            </div>
-
             <div className="flex flex-col gap-1 col-span-2 sm:col-span-1">
               <label className="text-gray-400 font-bold uppercase tracking-wider text-[9px]">ID Người quản lý (UUID - Tùy chọn)</label>
               <input
