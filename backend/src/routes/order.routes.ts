@@ -182,6 +182,26 @@ router.get(
  *         description: Chi tiết đơn hàng
  */
 router.get(
+  '/sorting-history',
+  orderController.getSortingHistory
+);
+
+router.get(
+  '/zone-totes',
+  orderController.getZoneTotes
+);
+
+router.get(
+  '/tote/:toteCode/packages',
+  orderController.getTotePackages
+);
+
+router.post(
+  '/seal-tote',
+  orderController.sealTote
+);
+
+router.get(
   '/by-code/:code',
   orderController.getByCode
 );
@@ -258,7 +278,7 @@ router.post(
  */
 router.put(
   '/:id/status',
-  requireRoles(['ADMIN', 'STAFF']),
+  requireRoles(['ADMIN', 'STAFF', 'CUSTOMER', 'SHIPPER', 'DRIVER']),
   validationMiddleware(UpdateOrderStatusDto),
   orderController.updateStatus
 );
@@ -347,6 +367,16 @@ router.post(
 router.post(
   '/calculate-pricing',
   orderController.calculatePricing
+);
+
+router.post(
+  '/assign-zone',
+  orderController.assignZone
+);
+
+router.post(
+  '/:code/sort-zone',
+  orderController.assignZone
 );
 
 export default router;

@@ -9,9 +9,10 @@
 | Mã Bưu cục | Tên Bưu cục | Địa chỉ Thực tế | Vai trò trong Đơn Test | Số Staff | Số Shipper |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | `FAC-TD-DANGBI` | **Bưu cục Đặng Văn Bi** | 180 Đặng Văn Bi, Phường Bình Thọ, TP. Thủ Đức | **Bưu cục Nhận Chặng cuối** (Tập kết 50 đơn sẵn sàng AI Routing) | 2 Staff | **3 Shipper** |
-| `FAC-TD-LINHTRUNG` | **Bưu cục Linh Trung** | 250 Đường Linh Trung, Phường Linh Trung, TP. Thủ Đức | Kho xuất phát gửi (Cust 1 & 2) | 1 Staff | **2 Shipper** |
-| `FAC-TD-PHUOCLONG` | **Bưu cục Phước Long** | 85 Đỗ Xuân Hợp, Phường Phước Long B, TP. Thủ Đức | Kho xuất phát gửi (Cust 3 & 4) | 1 Staff | **2 Shipper** |
-| `FAC-TD-ANPHU` | **Bưu cục An Phú (Kho xa)** | 25 Song Hành, Phường An Phú, TP. Thủ Đức | Kho xuất phát gửi xa xa (Cust 5) | - | - |
+| `FAC-TD-LINHTRUNG` | **Bưu cục Linh Trung** | 250 Đường Linh Trung, Phường Linh Trung, TP. Thủ Đức | Kho xuất phát gửi (Cust 1 & 2) | 1 Staff (`stf_linhtrung_1`) | **2 Shipper** |
+| `FAC-TD-PHUOCLONG` | **Bưu cục Phước Long** | 85 Đỗ Xuân Hợp, Phường Phước Long B, TP. Thủ Đức | Kho xuất phát gửi (Cust 3 & 4) | 1 Staff (`stf_phuoclong_1`) | **2 Shipper** |
+| `FAC-TD-ANPHU` | **Bưu cục An Phú (Kho xa)** | 25 Song Hành, Phường An Phú, TP. Thủ Đức | Kho xuất phát gửi xa (Cust 5) | - | - |
+| `FAC-000050` | **Bưu Cục Xuân Sơn** | UBND xã Xuân Sơn, Xã Xuân Sơn, Châu Đức, Bà Rịa - Vũng Tàu | Kho nhận chặng cuối (Giao khu vực Châu Đức / BR-VT) | - | - |
 
 ---
 
@@ -61,9 +62,32 @@
 
 ---
 
-## 🧹 6. Lệnh Dọn Dẹp Dữ Liệu Test (Clear Data) Khi Cần
+## 🚛 6. Danh Sách Tài Khoản & Phương Tiện Trung Chuyển Liên Kho (Linehaul Heavy Trucks & Hub Staff)
+
+> **Mật khẩu dùng chung cho tất cả tài khoản test**: `SlpTest@2026`
+
+### 🏢 6.1. Nhân Viên Kho Trung Chuyển Tỉnh & Mega Sorter (`WAREHOUSE_STAFF`)
+
+| Username | Mật khẩu | Họ và Tên | Mã NV | Kho / Bưu Cục Công Tác |
+| :--- | :--- | :--- | :--- | :--- |
+| `stf_sorter_south_1` | `SlpTest@2026` | Trần Văn Thắng | `STF-HUB-01` | **Tổng Kho Miền Nam (Sorting Center Q.12)** |
+| `stf_hub_hcm_1` | `SlpTest@2026` | Đặng Hoàng Lâm | `STF-HUB-02` | **Kho Tổng TP. Hồ Chí Minh (Provincial Hub Tân Bình)** |
+| `stf_hub_brvt_1` | `SlpTest@2026` | Vũ Đức Anh | `STF-HUB-03` | **Bưu Cục Xuân Sơn (Kho Tỉnh Bà Rịa - Vũng Tàu)** |
+
+### 🚛 6.2. Tài Xế Xe Tải Trung Chuyển Đường Dài (`LINEHAUL_TRANSFER` Driver & Heavy Trucks)
+
+| Username | Mật khẩu | Họ và Tên Tài Xế | Mã Tài Xế | Biển Số Xe Tải | Tải Trọng Max | Kho Quản Lý | Bằng Lái |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| `drv_linehaul_hcm` | `SlpTest@2026` | Phạm Quốc Hùng | `DRV-LH-01` | **`50H-888.01`** | **15 Tấn** | Kho Tổng TP. Hồ Chí Minh (Tân Bình) | Bằng C |
+| `drv_linehaul_dongnai` | `SlpTest@2026` | Nguyễn Tấn Đạt | `DRV-LH-02` | **`60C-999.02`** | **10 Tấn** | Tổng Kho Miền Nam (Q.12) | Bằng C |
+| `drv_linehaul_brvt` | `SlpTest@2026` | Trần Hoàng Nam | `DRV-LH-03` | **`72C-777.03`** | **8 Tấn** | Bưu Cục Xuân Sơn (BR-VT) | Bằng C |
+
+---
+
+## 🧹 7. Lệnh Dọn Dẹp Dữ Liệu Test (Clear Data) Khi Cần
 
 ```bash
 cd backend
 npx tsx prisma/clear_test_data.ts
 ```
+

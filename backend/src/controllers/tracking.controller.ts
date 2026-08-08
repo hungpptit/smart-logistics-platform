@@ -1,7 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
 import { prisma } from '../config/prisma';
 import { redis } from '../config/redis';
-import { PUBLIC_ORDER_STATUS_MAP, getOrderStatusSubtitle } from '../constants/status.constant';
+import { PUBLIC_ORDER_STATUS_MAP, getOrderStatusSubtitle, IGNORED_PUBLIC_TRACKING_EVENTS } from '../constants/status.constant';
 
 export class TrackingController {
   /**
@@ -19,8 +19,13 @@ export class TrackingController {
       const orderCodeClean = code.trim().toUpperCase();
 
       // 1. Query order from Prisma DB with exact relation names
-      let order = await prisma.order.findUnique({
-        where: { orderCode: orderCodeClean },
+      let order = await prisma.order.findFirst({
+        where: {
+          OR: [
+            { orderCode: orderCodeClean },
+            { package: { packageCode: orderCodeClean } },
+          ],
+        },
         include: {
           customer: true,
           pickupAddress: true,
@@ -179,13 +184,17 @@ export class TrackingController {
       // 5. Construct Status History Timeline Events from DB Status History
       const timelineEvents = (order.statusHistory || []).map((h: any) => {
         const title = PUBLIC_ORDER_STATUS_MAP[h.status]?.label || h.status;
+        const currentFacName = ['ARRIVED_ORIGIN_FACILITY', 'SORTED_AT_ORIGIN_FACILITY'].includes(h.status)
+          ? (order.originFacility?.facilityName || order.destinationFacility?.facilityName)
+          : (order.destinationFacility?.facilityName || order.originFacility?.facilityName);
+
         const subtitle = getOrderStatusSubtitle(h.status, {
           senderName,
-          facilityName: order.destinationFacility?.facilityName || order.originFacility?.facilityName || 'Bưu cục phân phối',
+          facilityName: currentFacName || 'Bưu cục phân phối',
           driverName,
           vehiclePlate,
           receiverName: order.receiverName || '',
-          defaultReason: h.note
+          defaultReason: h.reason,
         });
 
         return {
@@ -199,6 +208,7 @@ export class TrackingController {
             month: '2-digit',
             year: 'numeric',
           }),
+          createdAtRaw: h.createdAt.toISOString(),
           isCompleted: true,
         };
       });
@@ -233,20 +243,23 @@ export class TrackingController {
         orderBy: { createdAt: 'asc' },
       });
 
-      const formattedTrackingEvents = dbTrackingEvents.map((te) => ({
-        id: te.id,
-        eventType: te.eventType,
-        description: te.description,
-        latitude: te.latitude,
-        longitude: te.longitude,
-        timestamp: new Date(te.createdAt).toLocaleString('vi-VN', {
-          hour: '2-digit',
-          minute: '2-digit',
-          day: '2-digit',
-          month: '2-digit',
-          year: 'numeric',
-        }),
-      }));
+      const formattedTrackingEvents = dbTrackingEvents
+        .filter((te) => !IGNORED_PUBLIC_TRACKING_EVENTS.includes(te.eventType))
+        .map((te) => ({
+          id: te.id,
+          eventType: te.eventType,
+          description: te.description,
+          latitude: te.latitude,
+          longitude: te.longitude,
+          timestamp: new Date(te.createdAt).toLocaleString('vi-VN', {
+            hour: '2-digit',
+            minute: '2-digit',
+            day: '2-digit',
+            month: '2-digit',
+            year: 'numeric',
+          }),
+          createdAtRaw: te.createdAt.toISOString(),
+        }));
 
       // Coordinates setup
       const senderLat = Number(order.pickupLatitude) || Number(order.pickupAddress?.latitude) || 10.857;
@@ -259,14 +272,21 @@ export class TrackingController {
       const destFacilityLat = Number(order.destinationFacility?.address?.latitude) || receiverLat;
       const destFacilityLng = Number(order.destinationFacility?.address?.longitude) || receiverLng;
 
-      // Current Facility location (where package is currently stored if not out for delivery)
-      const currentFacilityLat = destFacilityLat || originFacilityLat;
-      const currentFacilityLng = destFacilityLng || originFacilityLng;
-      const currentFacilityName = order.destinationFacility?.facilityName || order.originFacility?.facilityName || 'Bưu cục Phước Long';
+      // Determine whether order is in pickup/origin phase or destination/delivery phase
+      const isAtDestinationPhase = ['ARRIVED_DEST_FACILITY', 'AT_DEST_HUB', 'OUT_FOR_DELIVERY', 'DELIVERED', 'COMPLETED'].includes(order.status);
+
+      const currentFacilityObj = isAtDestinationPhase
+        ? (order.destinationFacility || order.originFacility)
+        : (order.originFacility || order.destinationFacility);
+
+      const currentFacilityName = currentFacilityObj?.facilityName || (isAtDestinationPhase ? 'Bưu cục phân phối' : 'Bưu cục tiếp nhận');
+      const currentFacilityLat = Number(currentFacilityObj?.address?.latitude) || (isAtDestinationPhase ? destFacilityLat : originFacilityLat);
+      const currentFacilityLng = Number(currentFacilityObj?.address?.longitude) || (isAtDestinationPhase ? destFacilityLng : originFacilityLng);
 
       // Determine current driver / motorbike location
-      const currentDriverLat = liveGps?.latitude || (order.status === 'OUT_FOR_DELIVERY' ? destFacilityLat : currentFacilityLat);
-      const currentDriverLng = liveGps?.longitude || (order.status === 'OUT_FOR_DELIVERY' ? destFacilityLng : currentFacilityLng);
+      const isPickupPhase = ['PICKING', 'PICKUP_ASSIGNED', 'READY_FOR_PICKUP'].includes(order.status);
+      const currentDriverLat = liveGps?.latitude || (order.status === 'OUT_FOR_DELIVERY' ? destFacilityLat : isPickupPhase ? senderLat : currentFacilityLat);
+      const currentDriverLng = liveGps?.longitude || (order.status === 'OUT_FOR_DELIVERY' ? destFacilityLng : isPickupPhase ? senderLng : currentFacilityLng);
 
       const shipmentCode = order.package?.shipmentPackages?.[0]?.shipment?.shipmentCode || null;
 
@@ -282,8 +302,9 @@ export class TrackingController {
         receiverName: order.receiverName,
         receiverPhone: order.receiverPhone,
         receiverAddress: order.deliveryAddressText || order.deliveryAddress?.addressLine1 || '',
-        originFacilityName: order.originFacility?.facilityName || 'Bưu cục Linh Trung',
-        destinationFacilityName: currentFacilityName,
+        originFacilityName: order.originFacility?.facilityName || 'Bưu cục tiếp nhận',
+        destinationFacilityName: order.destinationFacility?.facilityName || 'Bưu cục phân phối',
+        currentFacilityName: currentFacilityName,
         driverName,
         vehiclePlate,
         routeId: activeRouteId,
