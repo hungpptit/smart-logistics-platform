@@ -141,7 +141,17 @@ export class OrderController {
 
   public calculatePricing = async (req: RequestWithUser, res: Response, next: NextFunction): Promise<void> => {
     try {
-      const { serviceCode, distanceKm, totalWeightKg, isFragile, codAmount } = req.body;
+      const {
+        serviceCode,
+        distanceKm,
+        totalWeightKg,
+        isFragile,
+        codAmount,
+        pickupWardCode,
+        deliveryWardCode,
+        pickupCoordinates,
+        deliveryCoordinates,
+      } = req.body;
       if (!serviceCode) {
         res.status(400).json({ success: false, message: 'Thiếu mã dịch vụ vận chuyển (serviceCode).' });
         return;
@@ -151,7 +161,11 @@ export class OrderController {
         Number(distanceKm || 0),
         Number(totalWeightKg || 0),
         !!isFragile,
-        Number(codAmount || 0)
+        Number(codAmount || 0),
+        pickupWardCode,
+        deliveryWardCode,
+        pickupCoordinates,
+        deliveryCoordinates
       );
       res.status(200).json({
         success: true,
@@ -210,11 +224,12 @@ export class OrderController {
     try {
       const userId = req.user?.id!;
       let facilityId = req.query.facilityId as string | undefined;
+      const includeLoaded = req.query.includeLoaded === 'true' || req.query.includeLoaded === '1';
       if (!facilityId) {
         const staff = await prisma.staff.findUnique({ where: { userId } });
         facilityId = staff?.assignedFacilityId || undefined;
       }
-      const result = await this.orderService.getZoneTotes(facilityId);
+      const result = await this.orderService.getZoneTotes(facilityId, includeLoaded);
       res.status(200).json({
         success: true,
         message: 'Lấy danh sách sọt hàng theo phân khu thành công',

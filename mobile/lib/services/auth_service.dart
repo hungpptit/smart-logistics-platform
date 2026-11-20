@@ -1,53 +1,78 @@
 import 'dart:convert';
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
-import '../core/config/app_config.dart';
+import '../core/constants/api_constants.dart';
+import '../core/constants/app_constants.dart';
+import 'socket_service.dart';
 
 class AuthService {
   static const _storage = FlutterSecureStorage();
 
   // Save authentication details
-  static Future<void> saveAuthData(String token, String role, String email, String username, String phone) async {
-    await _storage.write(key: 'token', value: token);
-    await _storage.write(key: 'role', value: role);
-    await _storage.write(key: 'email', value: email);
-    await _storage.write(key: 'username', value: username);
+  static Future<void> saveAuthData({
+    required String token,
+    required String role,
+    required String email,
+    required String username,
+    required String phone,
+    String? refreshToken,
+    bool isLinehaulDriver = false,
+    String driverLicenseClass = '',
+    List<String> driverTypes = const [],
+  }) async {
+    await _storage.write(key: AppConstants.tokenKey, value: token);
+    await _storage.write(key: AppConstants.userRoleKey, value: role);
+    await _storage.write(key: AppConstants.userEmailKey, value: email);
+    await _storage.write(key: AppConstants.usernameKey, value: username);
     await _storage.write(key: 'phone', value: phone);
+    if (refreshToken != null && refreshToken.isNotEmpty) {
+      await _storage.write(key: AppConstants.refreshTokenKey, value: refreshToken);
+    }
+    await _storage.write(key: AppConstants.isLinehaulDriverKey, value: isLinehaulDriver.toString());
+    await _storage.write(key: AppConstants.driverLicenseClassKey, value: driverLicenseClass);
+    await _storage.write(key: AppConstants.driverTypesKey, value: jsonEncode(driverTypes));
   }
 
-  // Clear authentication details (Logout)
+  // Clear authentication details (Only on explicit Logout)
   static Future<void> clearAuthData() async {
-    await _storage.delete(key: 'token');
-    await _storage.delete(key: 'role');
-    await _storage.delete(key: 'email');
-    await _storage.delete(key: 'username');
-    await _storage.delete(key: 'phone');
+    try {
+      SocketService().disconnect();
+    } catch (_) {}
+    await _storage.deleteAll();
   }
 
   // Check if token exists
   static Future<bool> isLoggedIn() async {
-    final token = await _storage.read(key: 'token');
-    return token != null;
+    final token = await _storage.read(key: AppConstants.tokenKey);
+    return token != null && token.isNotEmpty;
   }
 
   // Get stored role
   static Future<String?> getStoredRole() async {
-    return await _storage.read(key: 'role');
+    return await _storage.read(key: AppConstants.userRoleKey);
   }
 
   // Get stored token
   static Future<String?> getToken() async {
-    return await _storage.read(key: 'token');
+    return await _storage.read(key: AppConstants.tokenKey);
+  }
+
+  // Get stored refresh token
+  static Future<String?> getRefreshToken() async {
+    return await _storage.read(key: AppConstants.refreshTokenKey);
   }
 
   // Get stored email
   static Future<String?> getStoredEmail() async {
-    return await _storage.read(key: 'email');
+    final email = await _storage.read(key: AppConstants.userEmailKey);
+    return email ?? await _storage.read(key: 'email');
   }
 
   // Get stored username
   static Future<String?> getStoredUsername() async {
-    return await _storage.read(key: 'username');
+    final uname = await _storage.read(key: AppConstants.usernameKey);
+    return uname ?? await _storage.read(key: 'username');
   }
 
   // Get stored phone
@@ -55,11 +80,71 @@ class AuthService {
     return await _storage.read(key: 'phone');
   }
 
+  // Check if driver is classified as Linehaul (Tài xế trung chuyển)
+  static Future<bool> isLinehaulDriver() async {
+    final val = await _storage.read(key: AppConstants.isLinehaulDriverKey);
+    return val == 'true';
+  }
+
+  // Get driver license class (e.g. A1, B2, C, FC)
+  static Future<String> getDriverLicenseClass() async {
+    return (await _storage.read(key: AppConstants.driverLicenseClassKey)) ?? 'A1';
+  }
+
+  // Get driver registered types
+  static Future<List<String>> getDriverTypes() async {
+    final raw = await _storage.read(key: AppConstants.driverTypesKey);
+    if (raw == null || raw.isEmpty) return [];
+    try {
+      final List decoded = jsonDecode(raw);
+      return decoded.map((e) => e.toString()).toList();
+    } catch (_) {
+      return [];
+    }
+  }
+
+  /// Returns true if role is CUSTOMER, false for all operational roles (SHIPPER, STAFF, ADMIN)
+  static bool isCustomerRole(String? role) {
+    if (role == null || role.trim().isEmpty) return true;
+    return role.trim().toUpperCase() == 'CUSTOMER';
+  }
+
+  /// Attempt to refresh token silently using stored refreshToken
+  static Future<String?> tryRefreshToken() async {
+    try {
+      final refreshToken = await getRefreshToken();
+      if (refreshToken == null || refreshToken.isEmpty) return null;
+
+      final response = await http.post(
+        Uri.parse(ApiConstants.refresh),
+        headers: {
+          'Content-Type': 'application/json',
+          'ngrok-skip-browser-warning': 'true',
+        },
+        body: jsonEncode({'refreshToken': refreshToken}),
+      ).timeout(const Duration(seconds: 8));
+
+      if (response.statusCode == 200) {
+        final data = jsonDecode(response.body);
+        if (data['success'] == true && data['data'] != null) {
+          final newAccessToken = data['data']['accessToken'] ?? data['data']['token'];
+          if (newAccessToken != null) {
+            await _storage.write(key: AppConstants.tokenKey, value: newAccessToken.toString());
+            return newAccessToken.toString();
+          }
+        }
+      }
+    } catch (e) {
+      debugPrint('💥 [AuthService] Refresh token error: $e');
+    }
+    return null;
+  }
+
   // Login API Call
   static Future<Map<String, dynamic>> login(String username, String password) async {
     try {
       final response = await http.post(
-        Uri.parse('${AppConfig.baseUrl}/auth/login'),
+        Uri.parse(ApiConstants.login),
         headers: {
           'Content-Type': 'application/json',
           'ngrok-skip-browser-warning': 'true',
@@ -68,30 +153,25 @@ class AuthService {
           'username': username,
           'password': password,
         }),
-      );
+      ).timeout(const Duration(seconds: 10));
 
       final responseData = jsonDecode(response.body);
       
       if (response.statusCode == 200 && responseData['success'] == true) {
         final data = responseData['data'];
         final token = data['accessToken'] ?? data['token'];
+        final refreshToken = data['refreshToken']?.toString();
         final user = data['user'];
-        // Extract primary role code safely from either user.role object or user.roles list
-        String role = 'CUSTOMER';
+
+        // Backend defines exactly 4 System Roles: ADMIN, STAFF, SHIPPER, CUSTOMER
+        String roleCode = 'CUSTOMER';
         if (user != null) {
           if (user['role'] is Map && user['role']['roleCode'] != null) {
-            role = user['role']['roleCode'].toString();
+            roleCode = user['role']['roleCode'].toString();
           } else if (user['role'] is String) {
-            role = user['role'].toString();
+            roleCode = user['role'].toString();
           } else if (user['roles'] is List && (user['roles'] as List).isNotEmpty) {
-            final List<dynamic> roles = user['roles'];
-            if (roles.contains('ADMIN')) {
-              role = 'ADMIN';
-            } else if (roles.contains('STAFF')) {
-              role = 'STAFF';
-            } else if (roles.contains('SHIPPER') || roles.contains('DRIVER')) {
-              role = 'SHIPPER';
-            }
+            roleCode = (user['roles'] as List).first.toString();
           }
         }
 
@@ -99,18 +179,47 @@ class AuthService {
           throw Exception('Token không được trả về từ máy chủ');
         }
 
+        // Driver classification extraction
+        String driverLicenseClass = 'A1';
+        List<String> driverTypesList = [];
+        bool isLinehaul = false;
+
+        final staff = user?['staff'];
+        if (staff is Map) {
+          driverLicenseClass = staff['driverLicenseClass']?.toString().toUpperCase() ?? 'A1';
+          final rawTypes = staff['driverTypes'];
+          if (rawTypes is List) {
+            for (final t in rawTypes) {
+              if (t is Map && t['driverType'] != null) {
+                driverTypesList.add(t['driverType'].toString().toUpperCase());
+              } else if (t is String) {
+                driverTypesList.add(t.toUpperCase());
+              }
+            }
+          }
+          // Driver classification rule: Must have LINEHAUL_TRANSFER and license NOT IN (A1, A2)
+          isLinehaul = driverTypesList.contains('LINEHAUL_TRANSFER') &&
+              driverLicenseClass != 'A1' &&
+              driverLicenseClass != 'A2';
+        }
+
         await saveAuthData(
-          token,
-          role,
-          user['email'] ?? '',
-          user['username'] ?? '',
-          user['phone'] ?? '',
+          token: token,
+          refreshToken: refreshToken,
+          role: roleCode,
+          email: user?['email'] ?? '',
+          username: user?['username'] ?? '',
+          phone: user?['phone'] ?? '',
+          isLinehaulDriver: isLinehaul,
+          driverLicenseClass: driverLicenseClass,
+          driverTypes: driverTypesList,
         );
         
         return {
           'success': true,
           'message': responseData['message'] ?? 'Đăng nhập thành công',
-          'role': role,
+          'role': roleCode,
+          'isLinehaulDriver': isLinehaul,
         };
       } else {
         return {
@@ -119,9 +228,10 @@ class AuthService {
         };
       }
     } catch (e) {
+      debugPrint('💥 Login error via Ngrok: $e');
       return {
         'success': false,
-        'message': 'Không thể kết nối đến máy chủ. Vui lòng kiểm tra lại kết nối mạng hoặc cấu hình IP.',
+        'message': 'Không thể kết nối đến máy chủ ngrok. Vui lòng kiểm tra lại kết nối mạng.',
       };
     }
   }
@@ -136,7 +246,7 @@ class AuthService {
   }) async {
     try {
       final response = await http.post(
-        Uri.parse('${AppConfig.baseUrl}/auth/register'),
+        Uri.parse(ApiConstants.register),
         headers: {'Content-Type': 'application/json'},
         body: jsonEncode({
           'username': username,
@@ -175,7 +285,7 @@ class AuthService {
   }) async {
     try {
       final response = await http.post(
-        Uri.parse('${AppConfig.baseUrl}/auth/verify-otp'),
+        Uri.parse(ApiConstants.verifyOtp),
         headers: {'Content-Type': 'application/json'},
         body: jsonEncode({
           'email': email,
@@ -212,11 +322,11 @@ class AuthService {
         }
 
         await saveAuthData(
-          token,
-          role,
-          user['email'] ?? '',
-          user['username'] ?? '',
-          user['phone'] ?? '',
+          token: token,
+          role: role,
+          email: user?['email'] ?? '',
+          username: user?['username'] ?? '',
+          phone: user?['phone'] ?? '',
         );
 
         return {
@@ -242,7 +352,7 @@ class AuthService {
   static Future<Map<String, dynamic>> forgotPassword(String email) async {
     try {
       final response = await http.post(
-        Uri.parse('${AppConfig.baseUrl}/auth/forgot-password'),
+        Uri.parse(ApiConstants.forgotPassword),
         headers: {'Content-Type': 'application/json'},
         body: jsonEncode({'email': email}),
       );
@@ -276,7 +386,7 @@ class AuthService {
   }) async {
     try {
       final response = await http.post(
-        Uri.parse('${AppConfig.baseUrl}/auth/reset-password'),
+        Uri.parse(ApiConstants.resetPassword),
         headers: {'Content-Type': 'application/json'},
         body: jsonEncode({'email': email, 'otp': otp, 'newPassword': newPassword}),
       );
@@ -307,8 +417,13 @@ class AuthService {
     required String addressLine1,
     required String ward,
     required String province,
+    String? wardCode,
+    String? contactName,
+    String? contactPhone,
     required String addressType,
     required bool isDefault,
+    double? latitude,
+    double? longitude,
   }) async {
     try {
       final token = await getToken();
@@ -317,7 +432,7 @@ class AuthService {
       }
 
       final response = await http.post(
-        Uri.parse('${AppConfig.baseUrl}/customers/me/addresses'),
+        Uri.parse(ApiConstants.customerAddresses),
         headers: {
           'Content-Type': 'application/json',
           'Authorization': 'Bearer $token',
@@ -326,10 +441,13 @@ class AuthService {
           'addressLine1': addressLine1,
           'ward': ward,
           'province': province,
+          if (wardCode != null && wardCode.isNotEmpty) 'wardCode': wardCode,
+          if (contactName != null && contactName.isNotEmpty) 'contactName': contactName,
+          if (contactPhone != null && contactPhone.isNotEmpty) 'contactPhone': contactPhone,
           'addressType': addressType,
           'isDefault': isDefault,
-          'latitude': 10.7725, // default HCM city center coords
-          'longitude': 106.6980,
+          'latitude': latitude ?? 10.7725,
+          'longitude': longitude ?? 106.6980,
         }),
       );
 
@@ -353,6 +471,107 @@ class AuthService {
     }
   }
 
+  // Update address in customer address book
+  static Future<Map<String, dynamic>> updateAddress({
+    required String customerId,
+    required String addressId,
+    required String addressLine1,
+    required String ward,
+    required String province,
+    String? wardCode,
+    String? contactName,
+    String? contactPhone,
+    required String addressType,
+    required bool isDefault,
+    double? latitude,
+    double? longitude,
+  }) async {
+    try {
+      final token = await getToken();
+      if (token == null || token.isEmpty) {
+        return {'success': false, 'message': 'Yêu cầu đăng nhập'};
+      }
+
+      final url = ApiConstants.customerAddressDetail(customerId, addressId);
+      final response = await http.put(
+        Uri.parse(url),
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': 'Bearer $token',
+        },
+        body: jsonEncode({
+          'addressLine1': addressLine1,
+          'ward': ward,
+          'province': province,
+          if (wardCode != null && wardCode.isNotEmpty) 'wardCode': wardCode,
+          if (contactName != null && contactName.isNotEmpty) 'contactName': contactName,
+          if (contactPhone != null && contactPhone.isNotEmpty) 'contactPhone': contactPhone,
+          'addressType': addressType,
+          'isDefault': isDefault,
+          'latitude': latitude ?? 10.7725,
+          'longitude': longitude ?? 106.6980,
+        }),
+      );
+
+      final responseData = jsonDecode(response.body);
+      if ((response.statusCode == 200 || response.statusCode == 201) && responseData['success'] == true) {
+        return {
+          'success': true,
+          'message': responseData['message'] ?? 'Cập nhật địa chỉ thành công',
+        };
+      } else {
+        return {
+          'success': false,
+          'message': _extractErrorMessage(responseData, 'Cập nhật địa chỉ thất bại'),
+        };
+      }
+    } catch (e) {
+      return {
+        'success': false,
+        'message': 'Không thể kết nối đến máy chủ. Vui lòng kiểm tra lại kết nối mạng.',
+      };
+    }
+  }
+
+  // Delete address from customer address book
+  static Future<Map<String, dynamic>> deleteAddress({
+    required String customerId,
+    required String addressId,
+  }) async {
+    try {
+      final token = await getToken();
+      if (token == null || token.isEmpty) {
+        return {'success': false, 'message': 'Yêu cầu đăng nhập'};
+      }
+
+      final url = ApiConstants.customerAddressDetail(customerId, addressId);
+      final response = await http.delete(
+        Uri.parse(url),
+        headers: {
+          'Authorization': 'Bearer $token',
+        },
+      );
+
+      final responseData = jsonDecode(response.body);
+      if (response.statusCode == 200 && responseData['success'] == true) {
+        return {
+          'success': true,
+          'message': responseData['message'] ?? 'Xóa địa chỉ thành công',
+        };
+      } else {
+        return {
+          'success': false,
+          'message': _extractErrorMessage(responseData, 'Xóa địa chỉ thất bại'),
+        };
+      }
+    } catch (e) {
+      return {
+        'success': false,
+        'message': 'Không thể kết nối đến máy chủ. Vui lòng kiểm tra lại kết nối mạng.',
+      };
+    }
+  }
+
   // Fetch addresses of current logged-in customer
   static Future<List<Map<String, dynamic>>> fetchAddresses() async {
     try {
@@ -360,7 +579,7 @@ class AuthService {
       if (token == null || token.isEmpty) return [];
 
       final response = await http.get(
-        Uri.parse('${AppConfig.baseUrl}/customers/me/addresses'),
+        Uri.parse(ApiConstants.customerAddresses),
         headers: {
           'Content-Type': 'application/json',
           'Authorization': 'Bearer $token',

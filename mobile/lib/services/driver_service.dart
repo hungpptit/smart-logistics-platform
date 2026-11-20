@@ -2,11 +2,13 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:latlong2/latlong.dart';
-import '../core/config/app_config.dart';
+import '../core/constants/api_constants.dart';
+import '../navigation/polyline_codec.dart';
+import '../navigation/route_model.dart';
 import 'auth_service.dart';
 
 class DriverService {
-  static const String goongApiKey = 'eTwacoQyptGn7akdN8psZ68iNvMGD4xFd45Vu4X9';
+  static const String goongApiKey = ApiConstants.goongApiKey;
 
   /// Fetch list of active/assigned routes for the logged in driver
   static Future<List<Map<String, dynamic>>> fetchMyRoutes() async {
@@ -16,7 +18,7 @@ class DriverService {
       return [];
     }
 
-    final url = Uri.parse('${AppConfig.baseUrl}/routes');
+    final url = Uri.parse(ApiConstants.routes);
 
     for (int attempt = 1; attempt <= 2; attempt++) {
       try {
@@ -32,6 +34,12 @@ class DriverService {
 
         debugPrint('📨 [DriverService] Status: ${response.statusCode}');
 
+        if (response.statusCode == 401) {
+          debugPrint('⚠️ [DriverService] Token 401. Đang thử làm mới token...');
+          final refreshed = await AuthService.tryRefreshToken();
+          if (refreshed != null) continue;
+          return [];
+        }
         if (response.statusCode == 200) {
           final body = jsonDecode(response.body);
           if (body['success'] == true && body['data'] != null) {
@@ -61,7 +69,7 @@ class DriverService {
       final token = await AuthService.getToken();
       if (token == null || token.isEmpty) return null;
 
-      final url = Uri.parse('${AppConfig.baseUrl}/routes/$routeId');
+      final url = Uri.parse(ApiConstants.routeDetail(routeId));
       final response = await http.get(
         url,
         headers: {
@@ -89,7 +97,7 @@ class DriverService {
       final token = await AuthService.getToken();
       if (token == null || token.isEmpty) return false;
 
-      final url = Uri.parse('${AppConfig.baseUrl}/shipments/$shipmentId/status');
+      final url = Uri.parse(ApiConstants.shipmentStatus(shipmentId));
       final Map<String, dynamic> payload = {'status': status};
       if (notes != null) payload['notes'] = notes;
 
@@ -119,7 +127,7 @@ class DriverService {
       final token = await AuthService.getToken();
       if (token == null || token.isEmpty) return false;
 
-      final url = Uri.parse('${AppConfig.baseUrl}/orders/$orderIdOrCode/status');
+      final url = Uri.parse(ApiConstants.orderStatus(orderIdOrCode));
       final Map<String, dynamic> payload = {
         'status': status,
         if (reason != null) 'reason': reason,
@@ -153,7 +161,7 @@ class DriverService {
       final token = await AuthService.getToken();
       if (token == null || token.isEmpty) return false;
 
-      final url = Uri.parse('${AppConfig.baseUrl}/drivers/duty-status');
+      final url = Uri.parse(ApiConstants.dutyStatus);
       final response = await http.patch(
         url,
         headers: {
@@ -181,7 +189,7 @@ class DriverService {
       final token = await AuthService.getToken();
       if (token == null || token.isEmpty) return false;
 
-      final url = Uri.parse('${AppConfig.baseUrl}/routes/$routeId/start');
+      final url = Uri.parse(ApiConstants.routeStart(routeId));
       final response = await http.post(
         url,
         headers: {
@@ -202,13 +210,68 @@ class DriverService {
     return false;
   }
 
+  /// Confirm Route Complete & Finish Shift (POST /routes/:id/complete)
+  static Future<bool> completeRoute(String routeId) async {
+    try {
+      final token = await AuthService.getToken();
+      if (token == null || token.isEmpty) return false;
+
+      final url = Uri.parse(ApiConstants.routeComplete(routeId));
+      final response = await http.post(
+        url,
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': 'Bearer $token',
+          'ngrok-skip-browser-warning': 'true',
+        },
+      );
+
+      debugPrint('📡 [DriverService] Confirm complete route ($routeId): ${response.statusCode}');
+      if (response.statusCode == 200) {
+        final body = jsonDecode(response.body);
+        return body['success'] == true;
+      }
+    } catch (e) {
+      debugPrint('💥 [DriverService] Lỗi completeRoute: $e');
+    }
+    return false;
+  }
+
+  /// Reject Assigned Route with reason (POST /routes/:id/reject)
+  static Future<bool> rejectRoute(String routeId, String reason) async {
+    try {
+      final token = await AuthService.getToken();
+      if (token == null || token.isEmpty) return false;
+
+      final url = Uri.parse(ApiConstants.routeReject(routeId));
+      final response = await http.post(
+        url,
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': 'Bearer $token',
+          'ngrok-skip-browser-warning': 'true',
+        },
+        body: jsonEncode({'reason': reason}),
+      );
+
+      debugPrint('📡 [DriverService] Reject route ($routeId): ${response.statusCode}');
+      if (response.statusCode == 200) {
+        final body = jsonDecode(response.body);
+        return body['success'] == true;
+      }
+    } catch (e) {
+      debugPrint('💥 [DriverService] Lỗi rejectRoute: $e');
+    }
+    return false;
+  }
+
   /// Load Tote Bag into Shipment and confirm transit (POST /shipments/load-tote)
   static Future<Map<String, dynamic>?> loadToteIntoShipment(String toteCode) async {
     try {
       final token = await AuthService.getToken();
       if (token == null || token.isEmpty) return null;
 
-      final url = Uri.parse('${AppConfig.baseUrl}/shipments/load-tote');
+      final url = Uri.parse(ApiConstants.loadTote);
       final response = await http.post(
         url,
         headers: {
@@ -239,7 +302,7 @@ class DriverService {
     if (stops.length < 2) return stops;
     try {
       final coordsString = stops.map((p) => '${p.longitude},${p.latitude}').join(';');
-      final urlStr = 'https://router.project-osrm.org/route/v1/driving/$coordsString?overview=full&geometries=geojson';
+      final urlStr = ApiConstants.osrmRoutingUrl(coordsString);
 
       debugPrint('🗺️ [OSRM API Mobile] Requesting direction: $urlStr');
       final response = await http.get(Uri.parse(urlStr)).timeout(const Duration(seconds: 6));
@@ -402,5 +465,80 @@ class DriverService {
       points.add(LatLng(lat / 1E5, lng / 1E5));
     }
     return points;
+  }
+
+  /// Fetch turn-by-turn navigation steps from Goong Maps Direction API
+  static Future<List<Map<String, String>>> fetchGoongNavigationSteps({
+    required LatLng origin,
+    required LatLng destination,
+  }) async {
+    try {
+      final String originStr = '${origin.latitude},${origin.longitude}';
+      final String destStr = '${destination.latitude},${destination.longitude}';
+      final String urlStr =
+          'https://rsapi.goong.io/Direction?origin=$originStr&destination=$destStr&vehicle=bike&api_key=$goongApiKey';
+
+      final response = await http.get(Uri.parse(urlStr)).timeout(const Duration(seconds: 4));
+      if (response.statusCode == 200) {
+        final body = jsonDecode(response.body);
+        if (body['routes'] != null && (body['routes'] as List).isNotEmpty) {
+          final legs = body['routes'][0]['legs'];
+          if (legs != null && (legs as List).isNotEmpty) {
+            final steps = legs[0]['steps'];
+            if (steps is List) {
+              final List<Map<String, String>> result = [];
+              for (final s in steps) {
+                final rawHtml = s['html_instructions']?.toString() ?? '';
+                final cleanText = rawHtml
+                    .replaceAll(RegExp(r'<[^>]*>'), '')
+                    .replaceAll('&nbsp;', ' ')
+                    .trim();
+                final distText = s['distance']?['text']?.toString() ?? '';
+                final maneuver = s['maneuver']?.toString() ?? 'straight';
+                if (cleanText.isNotEmpty) {
+                  result.add({
+                    'instruction': cleanText,
+                    'distance': distText,
+                    'maneuver': maneuver,
+                  });
+                }
+              }
+              if (result.isNotEmpty) return result;
+            }
+          }
+        }
+      }
+    } catch (e) {
+      debugPrint('⚠️ [Goong Steps API] Error: $e');
+    }
+    return [];
+  }
+
+  /// Fetch full RouteModel with coordinates, cumulative distances and structured steps from Goong Maps
+  static Future<RouteModel?> fetchGoongRouteModel({
+    required LatLng origin,
+    required LatLng destination,
+    double? heading,
+  }) async {
+    try {
+      final String originStr = '${origin.latitude},${origin.longitude}';
+      final String destStr = '${destination.latitude},${destination.longitude}';
+      final String urlStr =
+          'https://rsapi.goong.io/Direction?origin=$originStr&destination=$destStr&vehicle=bike&api_key=$goongApiKey';
+
+      debugPrint('🗺️ [Goong RouteModel API] Requesting route: $urlStr');
+      final response = await http.get(Uri.parse(urlStr)).timeout(const Duration(seconds: 6));
+      if (response.statusCode == 200) {
+        final body = jsonDecode(response.body);
+        final route = PolylineCodec.parseGoongDirections(body);
+        if (route.isNotEmpty) {
+          debugPrint('🗺️ [Goong RouteModel] Fetched route: ${route.points.length} points, ${route.steps.length} steps, ${route.totalMeters.toStringAsFixed(0)}m');
+          return route;
+        }
+      }
+    } catch (e) {
+      debugPrint('⚠️ [Goong RouteModel API] Error: $e');
+    }
+    return null;
   }
 }

@@ -6,6 +6,13 @@ export interface Cluster {
   orders: Order[];
 }
 
+export interface KMeansOptions {
+  maxOrdersPerCluster?: number;
+  maxWeightKg?: number;
+  maxVolumeM3?: number;
+  restarts?: number;
+}
+
 export class KMeansService {
   /**
    * Calculates the Haversine distance between two coordinates in kilometers.
@@ -26,14 +33,16 @@ export class KMeansService {
 
   /**
    * Group orders into K clusters using K-Means algorithm.
+   * Multi-start (restarts=5) để loại bỏ phương sai khởi tạo ngẫu nhiên,
+   * gỡ bỏ cưỡng ép số đơn phẳng (Math.ceil(N/K)) và áp dụng trần tải đa chiều thực tế (25 đơn, 50kg, 0.20m3).
    */
-  public clusterOrders(orders: Order[], k: number): Cluster[] {
+  public clusterOrders(orders: Order[], k: number, options?: KMeansOptions): Cluster[] {
     if (orders.length === 0) return [];
     if (k <= 0) return [];
 
     // Extract correct coordinates based on order status (Pickup vs Delivery)
     const getOrderCoords = (order: Order) => {
-      const isPickup = order.status === 'READY_FOR_PICKUP';
+      const isPickup = order.status !== 'AT_HUB' && order.status !== 'OUT_FOR_DELIVERY' && order.status !== 'DELIVERED';
       const lat = isPickup ? order.pickupLatitude : order.deliveryLatitude;
       const lng = isPickup ? order.pickupLongitude : order.deliveryLongitude;
       return { lat, lng };
@@ -47,102 +56,176 @@ export class KMeansService {
 
     if (validOrders.length === 0) return [];
 
-    // If K is greater than or equal to the number of valid orders, place each order in its own cluster
-    const targetK = Math.min(k, validOrders.length);
-
-    // Initialize centroids by choosing targetK unique orders
-    const centroids: { lat: number; lng: number }[] = [];
-    const usedIndices = new Set<number>();
-    
-    while (centroids.length < targetK) {
-      const randIdx = Math.floor(Math.random() * validOrders.length);
-      if (!usedIndices.has(randIdx)) {
-        usedIndices.add(randIdx);
-        const c = getOrderCoords(validOrders[randIdx]);
-        centroids.push({ lat: c.lat!, lng: c.lng! });
+    // Count unique physical location coordinates
+    const uniqueLocKeys = new Set<string>();
+    for (const o of validOrders) {
+      const coords = getOrderCoords(o);
+      if (coords.lat != null && coords.lng != null) {
+        uniqueLocKeys.add(`${coords.lat.toFixed(4)},${coords.lng.toFixed(4)}`);
       }
     }
 
-    let iterations = 0;
-    const maxIterations = 100;
-    let assignments = new Array(validOrders.length).fill(-1);
-    let changed = true;
+    // 1. Calculate physical capacity demands (Weight, Volume m3, Order Count)
+    let totalWeightKg = 0;
+    let totalVolumeM3 = 0;
 
-    while (changed && iterations < maxIterations) {
-      changed = false;
-      iterations++;
+    for (const o of validOrders) {
+      const pkg = (o as any).package;
+      const pkgs = (o as any).packages;
+      let w = 0;
+      let v = 0;
 
-      // Assign each order to the nearest centroid
-      for (let i = 0; i < validOrders.length; i++) {
-        const order = validOrders[i];
-        const coords = getOrderCoords(order);
-        let minDistance = Infinity;
-        let bestCluster = -1;
-
-        for (let j = 0; j < centroids.length; j++) {
-          const dist = this.haversineDistance(
-            coords.lat!,
-            coords.lng!,
-            centroids[j].lat,
-            centroids[j].lng
-          );
-          if (dist < minDistance) {
-            minDistance = dist;
-            bestCluster = j;
-          }
-        }
-
-        if (assignments[i] !== bestCluster) {
-          assignments[i] = bestCluster;
-          changed = true;
+      if (pkg) {
+        w = Number(pkg.weightKg || pkg.weight) || 0;
+        const width = Number(pkg.widthCm || pkg.width || 20) / 100;
+        const height = Number(pkg.heightCm || pkg.height || 20) / 100;
+        const length = Number(pkg.lengthCm || pkg.length || 20) / 100;
+        v = Number(pkg.volumeM3 || pkg.volume) || width * height * length;
+      } else if (pkgs && pkgs.length > 0) {
+        for (const p of pkgs) {
+          w += Number(p.weightKg || p.weight) || 0;
+          v += Number(p.volumeM3 || p.volume) || 0.004;
         }
       }
 
-      // Recompute centroids
-      const newCentroids = Array.from({ length: targetK }, () => ({
-        lat: 0,
-        lng: 0,
-        count: 0,
-      }));
+      totalWeightKg += w > 0 ? w : 1.0;
+      totalVolumeM3 += v > 0 ? v : 0.008;
+    }
 
-      for (let i = 0; i < validOrders.length; i++) {
-        const clusterId = assignments[i];
-        const coords = getOrderCoords(validOrders[i]);
-        if (clusterId !== -1) {
-          newCentroids[clusterId].lat += coords.lat!;
-          newCentroids[clusterId].lng += coords.lng!;
+    // Standard Motorcycle Capacity Limits:
+    const MAX_ORDERS_PER_DRIVER = options?.maxOrdersPerCluster ?? 25;
+    const MAX_WEIGHT_PER_DRIVER = options?.maxWeightKg ?? 50.0;
+    const MAX_VOLUME_PER_DRIVER = options?.maxVolumeM3 ?? 0.20;
+
+    const weightK = Math.ceil(totalWeightKg / MAX_WEIGHT_PER_DRIVER);
+    const volumeK = Math.ceil(totalVolumeM3 / MAX_VOLUME_PER_DRIVER);
+    const countK = Math.ceil(validOrders.length / MAX_ORDERS_PER_DRIVER);
+
+    const capacityK = Math.max(1, weightK, volumeK, countK);
+
+    // 2. Spatial spread
+    let maxDistanceKm = 0;
+    for (let i = 0; i < validOrders.length; i++) {
+      const c1 = getOrderCoords(validOrders[i]);
+      for (let j = i + 1; j < validOrders.length; j++) {
+        const c2 = getOrderCoords(validOrders[j]);
+        if (c1.lat != null && c1.lng != null && c2.lat != null && c2.lng != null) {
+          const d = this.haversineDistance(c1.lat, c1.lng, c2.lat, c2.lng);
+          if (d > maxDistanceKm) maxDistanceKm = d;
+        }
+      }
+    }
+
+    let spatialK = 1;
+    if (maxDistanceKm > 1.0) {
+      spatialK = Math.min(k, uniqueLocKeys.size);
+    }
+
+    const idealK = Math.max(capacityK, spatialK);
+    const targetK = Math.max(1, Math.min(k, idealK));
+
+    // Multi-start K-Means: Chạy nhiều lần ngẫu nhiên và chọn nghiệm có Inertia (tổng bình phương sai) nhỏ nhất
+    const parsedRestarts = Math.floor(Number(process.env.KMEANS_RESTARTS));
+    const restarts = options?.restarts ?? (Number.isFinite(parsedRestarts) && parsedRestarts >= 1 ? parsedRestarts : 5);
+
+    let bestInertia = Infinity;
+    let bestCentroids: { lat: number; lng: number }[] = [];
+    let bestAssignments: number[] = [];
+
+    for (let r = 0; r < restarts; r++) {
+      // Khởi tạo tâm
+      const centroids: { lat: number; lng: number }[] = [];
+      const usedIndices = new Set<number>();
+
+      while (centroids.length < targetK) {
+        const randIdx = Math.floor(Math.random() * validOrders.length);
+        if (!usedIndices.has(randIdx)) {
+          usedIndices.add(randIdx);
+          const c = getOrderCoords(validOrders[randIdx]);
+          centroids.push({ lat: c.lat!, lng: c.lng! });
+        }
+      }
+
+      let iterations = 0;
+      const maxIterations = 60;
+      let assignments = new Array(validOrders.length).fill(-1);
+      let changed = true;
+
+      while (changed && iterations < maxIterations) {
+        changed = false;
+        iterations++;
+
+        // Gán đơn vào tâm gần nhất
+        for (let i = 0; i < validOrders.length; i++) {
+          const coords = getOrderCoords(validOrders[i]);
+          let minDist = Infinity;
+          let closest = 0;
+
+          for (let j = 0; j < targetK; j++) {
+            const dist = this.haversineDistance(coords.lat!, coords.lng!, centroids[j].lat, centroids[j].lng);
+            if (dist < minDist) {
+              minDist = dist;
+              closest = j;
+            }
+          }
+
+          if (assignments[i] !== closest) {
+            assignments[i] = closest;
+            changed = true;
+          }
+        }
+
+        // Cập nhật tâm
+        const newCentroids = Array.from({ length: targetK }, () => ({ latSum: 0, lngSum: 0, count: 0 }));
+        for (let i = 0; i < validOrders.length; i++) {
+          const clusterId = assignments[i];
+          const coords = getOrderCoords(validOrders[i]);
+          newCentroids[clusterId].latSum += coords.lat!;
+          newCentroids[clusterId].lngSum += coords.lng!;
           newCentroids[clusterId].count++;
         }
-      }
 
-      for (let j = 0; j < centroids.length; j++) {
-        if (newCentroids[j].count > 0) {
-          const newLat = newCentroids[j].lat / newCentroids[j].count;
-          const newLng = newCentroids[j].lng / newCentroids[j].count;
-          
-          // Check if centroid moved
-          if (centroids[j].lat !== newLat || centroids[j].lng !== newLng) {
-            centroids[j] = { lat: newLat, lng: newLng };
+        for (let j = 0; j < targetK; j++) {
+          if (newCentroids[j].count > 0) {
+            centroids[j] = {
+              lat: newCentroids[j].latSum / newCentroids[j].count,
+              lng: newCentroids[j].lngSum / newCentroids[j].count,
+            };
           }
         }
       }
+
+      // Tính Inertia (Tổng bình phương khoảng cách tới tâm)
+      let currentInertia = 0;
+      for (let i = 0; i < validOrders.length; i++) {
+        const cId = assignments[i];
+        const coords = getOrderCoords(validOrders[i]);
+        const d = this.haversineDistance(coords.lat!, coords.lng!, centroids[cId].lat, centroids[cId].lng);
+        currentInertia += d * d;
+      }
+
+      if (currentInertia < bestInertia) {
+        bestInertia = currentInertia;
+        bestCentroids = centroids.map((c) => ({ ...c }));
+        bestAssignments = [...assignments];
+      }
     }
 
-    // Build cluster objects
+    // Xây dựng cụm từ nghiệm Multi-start tốt nhất
     const clusters: Cluster[] = Array.from({ length: targetK }, (_, idx) => ({
-      id: idx,
-      centroid: centroids[idx],
+      id: idx + 1,
+      centroid: bestCentroids[idx],
       orders: [],
     }));
 
     for (let i = 0; i < validOrders.length; i++) {
-      const clusterId = assignments[i];
-      if (clusterId !== -1 && clusterId < targetK) {
-        clusters[clusterId].orders.push(validOrders[i]);
+      const cId = bestAssignments[i];
+      if (cId !== -1 && cId < targetK) {
+        clusters[cId].orders.push(validOrders[i]);
       }
     }
 
-    // Ensure no cluster is left empty
+    // Đảm bảo không cụm nào bị rỗng
     for (let c = 0; c < targetK; c++) {
       if (clusters[c].orders.length === 0) {
         let largest = clusters[0];
@@ -158,53 +241,91 @@ export class KMeansService {
       }
     }
 
-    // Workload Balancing: Fairly balance orders among drivers (max targetK limit per cluster)
-    if (targetK > 1 && validOrders.length > targetK) {
-      const maxCapacity = Math.ceil(validOrders.length / targetK);
-      for (let iter = 0; iter < 10; iter++) {
-        let rebalanced = false;
-        for (let c = 0; c < targetK; c++) {
-          while (clusters[c].orders.length > maxCapacity) {
-            let maxDist = -1;
-            let furthestIdx = -1;
-            for (let i = 0; i < clusters[c].orders.length; i++) {
-              const ord = clusters[c].orders[i];
-              const coords = getOrderCoords(ord);
-              const dist = this.haversineDistance(coords.lat!, coords.lng!, clusters[c].centroid.lat, clusters[c].centroid.lng);
-              if (dist > maxDist) {
-                maxDist = dist;
-                furthestIdx = i;
-              }
-            }
+    // Xử lý tràn tải thực tế đa chiều (Chỉ can thiệp khi vượt trần 25 đơn, 50kg, 0.20m3)
+    // Không ép phẳng Math.ceil(N / K), tôn trọng kích thước hình học tự nhiên của cụm
+    const getOrderDemand = (o: Order) => {
+      const pkg = (o as any).package;
+      let w = 1.0;
+      let v = 0.008;
+      if (pkg) {
+        w = Number(pkg.weightKg || pkg.weight) || 1.0;
+        const width = Number(pkg.widthCm || pkg.width || 20) / 100;
+        const height = Number(pkg.heightCm || pkg.height || 20) / 100;
+        const length = Number(pkg.lengthCm || pkg.length || 20) / 100;
+        v = Number(pkg.volumeM3 || pkg.volume) || width * height * length;
+      }
+      return { w, v };
+    };
 
-            if (furthestIdx === -1) break;
+    for (let iter = 0; iter < 10; iter++) {
+      let overCapacityFound = false;
 
-            let bestOther = -1;
-            let minOtherDist = Infinity;
-            const ordToMove = clusters[c].orders[furthestIdx];
-            const coords = getOrderCoords(ordToMove);
+      for (let c = 0; c < targetK; c++) {
+        const clusterOrders = clusters[c].orders;
+        let cWeight = clusterOrders.reduce((sum, o) => sum + getOrderDemand(o).w, 0);
+        let cVolume = clusterOrders.reduce((sum, o) => sum + getOrderDemand(o).v, 0);
 
-            for (let o = 0; o < targetK; o++) {
-              if (o !== c && clusters[o].orders.length < maxCapacity) {
-                const dist = this.haversineDistance(coords.lat!, coords.lng!, clusters[o].centroid.lat, clusters[o].centroid.lng);
-                if (dist < minOtherDist) {
-                  minOtherDist = dist;
-                  bestOther = o;
-                }
-              }
-            }
+        while (
+          clusterOrders.length > MAX_ORDERS_PER_DRIVER ||
+          cWeight > MAX_WEIGHT_PER_DRIVER ||
+          cVolume > MAX_VOLUME_PER_DRIVER
+        ) {
+          overCapacityFound = true;
 
-            if (bestOther !== -1) {
-              const [moved] = clusters[c].orders.splice(furthestIdx, 1);
-              clusters[bestOther].orders.push(moved);
-              rebalanced = true;
-            } else {
-              break;
+          // Tìm đơn xa tâm nhất của cụm để chuyển đi
+          let maxDist = -1;
+          let furthestIdx = -1;
+          for (let i = 0; i < clusterOrders.length; i++) {
+            const coords = getOrderCoords(clusterOrders[i]);
+            const dist = this.haversineDistance(coords.lat!, coords.lng!, clusters[c].centroid.lat, clusters[c].centroid.lng);
+            if (dist > maxDist) {
+              maxDist = dist;
+              furthestIdx = i;
             }
           }
+
+          if (furthestIdx === -1) break;
+
+          const ordToMove = clusterOrders[furthestIdx];
+          const ordDemand = getOrderDemand(ordToMove);
+          const coords = getOrderCoords(ordToMove);
+
+          // Tìm cụm khác gần nhất còn dung lượng
+          let bestOther = -1;
+          let minOtherDist = Infinity;
+
+          for (let other = 0; other < targetK; other++) {
+            if (other === c) continue;
+            const otherOrders = clusters[other].orders;
+            const otherWeight = otherOrders.reduce((sum, o) => sum + getOrderDemand(o).w, 0);
+            const otherVolume = otherOrders.reduce((sum, o) => sum + getOrderDemand(o).v, 0);
+
+            if (
+              otherOrders.length + 1 <= MAX_ORDERS_PER_DRIVER &&
+              otherWeight + ordDemand.w <= MAX_WEIGHT_PER_DRIVER &&
+              otherVolume + ordDemand.v <= MAX_VOLUME_PER_DRIVER
+            ) {
+              const dist = this.haversineDistance(coords.lat!, coords.lng!, clusters[other].centroid.lat, clusters[other].centroid.lng);
+              if (dist < minOtherDist) {
+                minOtherDist = dist;
+                bestOther = other;
+              }
+            }
+          }
+
+          if (bestOther !== -1) {
+            const [moved] = clusterOrders.splice(furthestIdx, 1);
+            clusters[bestOther].orders.push(moved);
+            cWeight -= ordDemand.w;
+            cVolume -= ordDemand.v;
+          } else {
+            // Tất cả các cụm đều chạm trần tải
+            break;
+          }
         }
-        if (!rebalanced) break;
       }
+
+      if (!overCapacityFound) break;
     }
 
     return clusters;

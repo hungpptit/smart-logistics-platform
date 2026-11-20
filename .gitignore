@@ -1,0 +1,34 @@
+# Dependencies
+node_modules/
+*/node_modules/
+
+# Environment files
+.env
+*/.env
+*.env.local
+
+# Archives
+*.zip
+*.tar.gz
+
+# AI Models
+models/
+*.gguf
+*.bin
+
+
+# Test fixtures and caches
+backend/src/scripts/test_fixtures/
+*/test_fixtures/
+backend/src/services/ai/knowledge/.cache/
+
+# Build artifacts
+dist/
+build/
+*/dist/
+*/build/
+
+# Logs
+*.log
+npm-debug.log*
+yarn-debug.log*

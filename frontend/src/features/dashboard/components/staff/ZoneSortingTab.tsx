@@ -18,6 +18,119 @@ import { TotePackageDetailModal } from './zone-sorting/TotePackageDetailModal';
 import { LiveCameraSortingBoard } from './zone-sorting/LiveCameraSortingBoard';
 import { SortingHistoryPanel } from './zone-sorting/SortingHistoryPanel';
 import type { SortingHistoryItem } from './zone-sorting/SortingHistoryPanel';
+import { resolveZoneClassification } from '../../../../constants/enumLabels';
+
+/**
+ * Dynamic Smart Zone Matching based on Administrative Relational Hierarchy:
+ * addresses (ward_code) -> wards (province_code) -> provinces (administrative_region_id) -> administrative_regions
+ * and Facility Tier (Cấp 3 - Bưu cục, Cấp 2 - Kho Tỉnh, Cấp 1 - Kho Miền).
+ */
+export const matchFacilityZoneByAdminHierarchy = (
+  zones: FacilityZoneItem[],
+  params: {
+    originWardCode?: string;
+    destWardCode?: string;
+    originProvinceCode?: string;
+    destProvinceCode?: string;
+    destProvinceCodeName?: string;
+    originRegionId?: number;
+    destRegionId?: number;
+    isIntraWard?: boolean;
+    isIntraProvince?: boolean;
+    destFacilityName?: string;
+    destProvinceName?: string;
+  }
+): FacilityZoneItem | undefined => {
+  const {
+    destProvinceCode,
+    destProvinceCodeName,
+    destRegionId,
+    isIntraWard,
+    isIntraProvince,
+  } = params;
+
+  // 1. CẤP 2: Kho tổng Tỉnh / Thành phố (PROVINCIAL_HUB có INTRA-PROVINCE hoặc INTER-HUB)
+  const isProvincialHub = zones.some((z) => z.zoneCode.includes('INTRA-PROVINCE') || z.zoneCode.includes('INTER-HUB'));
+  if (isProvincialHub) {
+    if (isIntraProvince && zones.some((z) => z.zoneCode.includes('INTRA-PROVINCE'))) {
+      return zones.find((z) => z.zoneCode.includes('INTRA-PROVINCE'));
+    }
+    if (!isIntraProvince && zones.some((z) => z.zoneCode.includes('INTER-HUB'))) {
+      return zones.find((z) => z.zoneCode.includes('INTER-HUB'));
+    }
+  }
+
+  // 2. CẤP 3: Bưu cục phường / xã (WARD_STATION có LOCAL hoặc PROVINCE-DISPATCH)
+  const isWardStation = zones.some((z) => z.zoneCode.includes('LOCAL') || z.zoneCode.includes('PROVINCE-DISPATCH'));
+  if (isWardStation) {
+    if (isIntraWard && zones.some((z) => z.zoneCode.includes('LOCAL'))) {
+      return zones.find((z) => z.zoneCode.includes('LOCAL'));
+    }
+    if (zones.some((z) => z.zoneCode.includes('PROVINCE-DISPATCH'))) {
+      return zones.find((z) => z.zoneCode.includes('PROVINCE-DISPATCH'));
+    }
+  }
+
+  // 3. CẤP 1: Mega Sorter / Trung tâm phân loại miền (SORTING_CENTER)
+  // Bước 3.1: Kiểm tra xuất hàng Tỉnh nội vùng (dựa vào provinceCode và codeName từ bảng provinces)
+  if (destProvinceCode || destProvinceCodeName) {
+    const pCode = (destProvinceCode || '').trim();
+    const pCodeName = (destProvinceCodeName || '').replace(/_/g, '').toUpperCase();
+
+    const provinceMatch = zones.find((z) => {
+      const zCode = z.zoneCode.toUpperCase();
+      // Mã tỉnh Tây Ninh (80) -> ZONE-S-DISPATCH-TAYNINH
+      if (pCode === '80' && zCode.includes('TAYNINH')) return true;
+      // Mã tỉnh TP.HCM (79) -> ZONE-S-DISPATCH-HCM
+      if (pCode === '79' && (zCode.includes('DISPATCH-HCM') || zCode.includes('HCMC'))) return true;
+      // Mã tỉnh Đồng Nai (75) -> ZONE-S-DISPATCH-DONGNAI
+      if (pCode === '75' && zCode.includes('DONGNAI')) return true;
+      // Mã tỉnh Bình Dương (74) -> ZONE-S-DISPATCH-BINHDUONG
+      if (pCode === '74' && zCode.includes('BINHDUONG')) return true;
+      // Mã tỉnh Bà Rịa - Vũng Tàu (77) -> ZONE-S-DISPATCH-VUNGTAU
+      if (pCode === '77' && zCode.includes('VUNGTAU')) return true;
+      // Mã tỉnh Hà Nội (01) -> ZONE-N-DISPATCH-HANOI / ZONE-S-NORTH-DISPATCH
+      if (pCode === '01' && (zCode.includes('DISPATCH-HANOI') || zCode.includes('NORTH-DISPATCH'))) return true;
+      // Mã tỉnh Hải Phòng (31) -> ZONE-N-DISPATCH-HAIPHONG
+      if (pCode === '31' && zCode.includes('HAIPHONG')) return true;
+      // Mã tỉnh Quảng Ninh (22) -> ZONE-N-DISPATCH-QUANGNINH
+      if (pCode === '22' && zCode.includes('QUANGNINH')) return true;
+      // Mã tỉnh Hải Dương (30) -> ZONE-N-DISPATCH-HAIDUONG
+      if (pCode === '30' && zCode.includes('HAIDUONG')) return true;
+      // Mã tỉnh Bắc Ninh (24) -> ZONE-N-DISPATCH-BACNINH
+      if (pCode === '24' && zCode.includes('BACNINH')) return true;
+      // Khớp theo codeName chuẩn của bảng provinces trong CSDL
+      if (pCodeName && zCode.includes(pCodeName)) return true;
+      return false;
+    });
+
+    if (provinceMatch) return provinceMatch;
+  }
+
+  // Bước 3.2: Phân loại theo Vùng Miền (dựa vào administrative_region_id: 1 đến 6)
+  if (destRegionId) {
+    const regionMatch = zones.find((z) => {
+      const zCode = z.zoneCode.toUpperCase();
+      // Region 1: Trung du & Miền núi phía Bắc
+      if (destRegionId === 1 && (zCode.includes('REGION1') || zCode.includes('NORTH-WEST'))) return true;
+      // Region 2: Đồng bằng sông Hồng (Hà Nội, Hải Phòng...)
+      if (destRegionId === 2 && (zCode.includes('REGION2') || zCode.includes('NORTH-DISPATCH') || zCode.includes('NORTH'))) return true;
+      // Region 3: Bắc Trung Bộ (Huế, Nghệ An, Thanh Hóa...)
+      if (destRegionId === 3 && (zCode.includes('REGION3') || zCode.includes('NORTH-CENTRAL'))) return true;
+      // Region 4: Nam Trung Bộ & Tây Nguyên (Đà Nẵng, Khánh Hòa, Gia Lai, Đắk Lắk...)
+      if (destRegionId === 4 && (zCode.includes('REGION4') || zCode.includes('CENTRAL-DISPATCH') || zCode.includes('CENTRAL'))) return true;
+      // Region 5: Đông Nam Bộ (TP.HCM, Đồng Nai, Tây Ninh, Bình Dương, BR-VT...)
+      if (destRegionId === 5 && (zCode.includes('REGION5') || zCode.includes('SOUTH-DISPATCH') || zCode.includes('SOUTH'))) return true;
+      // Region 6: Đồng bằng sông Cửu Long (Cần Thơ, An Giang, Cà Mau, Vĩnh Long...)
+      if (destRegionId === 6 && (zCode.includes('REGION6') || zCode.includes('MEKONG'))) return true;
+      return false;
+    });
+
+    if (regionMatch) return regionMatch;
+  }
+
+  return undefined;
+};
 
 export const ZoneSortingTab: React.FC = () => {
   const [scanCode, setScanCode] = useState('');
@@ -42,6 +155,9 @@ export const ZoneSortingTab: React.FC = () => {
   const [zoneTotesData, setZoneTotesData] = useState<any[]>([]);
   const [selectedToteModal, setSelectedToteModal] = useState<any | null>(null);
   const [toteModalLoading, setToteModalLoading] = useState<boolean>(false);
+  const [includeLoaded, setIncludeLoaded] = useState<boolean>(false);
+  const [currentFacilityId, setCurrentFacilityId] = useState<string>('');
+  const [currentFacility, setCurrentFacility] = useState<any | null>(null);
 
   const getActiveToteCode = (zoneCode: string) => {
     const zoneObj = zoneTotesData.find((z) => z.zoneCode === zoneCode);
@@ -77,13 +193,15 @@ export const ZoneSortingTab: React.FC = () => {
       [zoneCode]: nextCounter,
     }));
     setSuccessMsg(`Đã chốt niêm phong sọt [${currentCode}]! Đã tự động tạo Sọt mới [${nextCode}] sẵn sàng chứa hàng.`);
-    fetchZoneTotes();
+    fetchZoneTotes(currentFacilityId);
   };
 
-  const fetchZoneTotes = async (facilityId?: string) => {
+  const fetchZoneTotes = async (facilityId?: string, forceIncludeLoaded?: boolean) => {
     try {
       const token = localStorage.getItem('token');
-      const url = facilityId ? `${CONFIG.API_BASE_URL}/orders/zone-totes?facilityId=${facilityId}` : `${CONFIG.API_BASE_URL}/orders/zone-totes`;
+      const effectiveFacId = facilityId !== undefined ? facilityId : currentFacilityId;
+      const isLoaded = forceIncludeLoaded !== undefined ? forceIncludeLoaded : includeLoaded;
+      const url = `${CONFIG.API_BASE_URL}/orders/zone-totes?includeLoaded=${isLoaded}${effectiveFacId ? `&facilityId=${effectiveFacId}` : ''}`;
       const res = await fetch(url, {
         headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}) },
       });
@@ -233,6 +351,17 @@ export const ZoneSortingTab: React.FC = () => {
         const facilityId = staffData?.data?.staff?.assignedFacilityId;
 
         if (facilityId) {
+          setCurrentFacilityId(facilityId);
+          try {
+            const facRes = await fetch(`${CONFIG.API_BASE_URL}/facilities/${facilityId}`, {
+              headers: { Authorization: `Bearer ${token}` },
+            });
+            const facData = await facRes.json();
+            if (facData.success && facData.data) {
+              setCurrentFacility(facData.data);
+            }
+          } catch (e) { }
+
           const zonesRes = await fetch(`${CONFIG.API_BASE_URL}/facilities/${facilityId}/zones`, {
             headers: { Authorization: `Bearer ${token}` },
           });
@@ -355,38 +484,77 @@ export const ZoneSortingTab: React.FC = () => {
 
       if (response.ok && res.success) {
         const orderData = res.data;
-        const isIntraWard = orderData.originFacilityId === orderData.destinationFacilityId;
-        const isIntraProvince = orderData.originFacility?.provinceCode === orderData.destinationFacility?.provinceCode;
+        const currentFac = currentFacility;
+        const currentFacilityProvinceCode = currentFac?.provinceCode || currentFac?.province?.code || currentFac?.address?.wardRelation?.provinceCode || '';
+        const currentFacilityWardCode = currentFac?.address?.wardCode || currentFac?.address?.wardRelation?.code || '';
+        const currentFacilityIdVal = currentFac?.id || currentFacilityId;
+
+        const destWardCode = orderData.deliveryAddress?.wardCode || orderData.deliveryAddress?.wardRelation?.code || orderData.destinationFacility?.address?.wardCode || orderData.destinationFacility?.address?.wardRelation?.code;
+        const originWardCode = orderData.pickupAddress?.wardCode || orderData.pickupAddress?.wardRelation?.code || orderData.originFacility?.address?.wardCode || orderData.originFacility?.address?.wardRelation?.code;
+
+        const destProvinceCode = orderData.deliveryAddress?.wardRelation?.provinceCode || orderData.destinationFacility?.provinceCode || orderData.destinationFacility?.province?.code || orderData.destinationFacility?.address?.wardRelation?.provinceCode;
+        const originProvinceCode = orderData.pickupAddress?.wardRelation?.provinceCode || orderData.originFacility?.provinceCode || orderData.originFacility?.province?.code || orderData.originFacility?.address?.wardRelation?.provinceCode;
+
+        const destProvinceCodeName = orderData.deliveryAddress?.wardRelation?.province?.codeName || orderData.destinationFacility?.province?.codeName || orderData.destinationFacility?.address?.wardRelation?.province?.codeName;
+        const destRegionId = orderData.deliveryAddress?.wardRelation?.province?.administrativeRegionId || orderData.destinationFacility?.province?.administrativeRegionId || orderData.destinationFacility?.address?.wardRelation?.province?.administrativeRegionId;
+
+        // Bưu kiện giao cùng bưu cục (cùng bưu cục đích hoặc cùng xã/phường)
+        const isIntraWard = Boolean(
+          (orderData.destinationFacilityId && currentFacilityIdVal && orderData.destinationFacilityId === currentFacilityIdVal) ||
+          (currentFacilityWardCode && destWardCode && currentFacilityWardCode === destWardCode) ||
+          (originWardCode && destWardCode && originWardCode === destWardCode)
+        );
+
+        // Bưu kiện giao cùng tỉnh / thành phố với kho hiện tại
+        const isIntraProvince = Boolean(
+          (currentFacilityProvinceCode && destProvinceCode && currentFacilityProvinceCode === destProvinceCode) ||
+          (orderData.destinationFacility?.provinceCode && currentFacilityProvinceCode && orderData.destinationFacility.provinceCode === currentFacilityProvinceCode)
+        );
         const destFacilityName = orderData.destinationFacility?.facilityName || 'Bưu cục đích';
-        const destProvinceName = orderData.destinationFacility?.provinceName || 'Tỉnh / TP đích';
+        const destProvinceName = orderData.deliveryAddress?.wardRelation?.province?.name || orderData.destinationFacility?.province?.name || orderData.destinationFacility?.provinceName || 'Tỉnh / TP đích';
 
-        let suggestedZoneCode = 'ZONE-W-LOCAL';
-        let suggestedZoneName = 'Khu A: Khu Giao Hàng Nội Phường (Giao Tại Chỗ)';
-        let instructionText = `🟢 Bưu kiện giao cùng bưu cục! Giữ tại bưu cục và ném vào Khu A (Xe máy giao ${destFacilityName}).`;
+        // Domain Driven Matching using centralized resolveZoneClassification
+        const { targetZoneType, suggestedZoneName, instructionText } = resolveZoneClassification(
+          isIntraWard,
+          isIntraProvince,
+          destFacilityName,
+          destProvinceName
+        );
 
-        if (!isIntraWard && isIntraProvince) {
-          suggestedZoneCode = 'ZONE-W-PROVINCE-DISPATCH';
-          suggestedZoneName = `Khu B: Khu Xuất Hàng Đi Kho Tỉnh / TP (${destProvinceName})`;
-          instructionText = `🟡 Bưu kiện giao cùng tỉnh/TP! Ném vào Khu B (Xe Tải 3.5 Tấn đi ${destFacilityName}).`;
-        } else if (!isIntraWard && !isIntraProvince) {
-          suggestedZoneCode = 'ZONE-W-SORTER-DISPATCH';
-          suggestedZoneName = `Khu C: Khu Xuất Hàng Mega Sorter (Liên Miền - ${destProvinceName})`;
-          instructionText = `🔴 Bưu kiện giao liên tỉnh! Ném vào Khu C (Container 15 Tấn đi ${destProvinceName}).`;
+        // Dynamic smart zone matching based on administrative hierarchy & facility tier
+        let matchedZone = matchFacilityZoneByAdminHierarchy(facilityZones, {
+          originWardCode,
+          destWardCode,
+          originProvinceCode,
+          destProvinceCode,
+          destProvinceCodeName,
+          destRegionId,
+          isIntraWard,
+          isIntraProvince,
+          destFacilityName,
+          destProvinceName,
+        });
+
+        if (!matchedZone) {
+          matchedZone = facilityZones.find((z) => z.zoneType === targetZoneType)
+            || facilityZones.find((z) => z.zoneType === 'SHIPPING' || z.zoneType === 'SORTING')
+            || facilityZones[0];
         }
 
-        const matchedZone = facilityZones.find((z) => z.zoneCode === suggestedZoneCode) || facilityZones[0];
-        const activeToteCode = getActiveToteCode(suggestedZoneCode);
+        const targetZoneCode = matchedZone?.zoneCode || (targetZoneType === 'SHIPPING' ? 'ZONE-W-PROVINCE-DISPATCH' : 'ZONE-W-LOCAL');
+        const activeToteCode = getActiveToteCode(targetZoneCode);
 
         setLiveScannedInfo({
           code: cleanCode,
           order: orderData,
-          suggestedZoneCode,
-          suggestedZoneName,
+          suggestedZoneCode: targetZoneCode,
+          suggestedZoneName: matchedZone?.zoneName || suggestedZoneName,
           instructionText,
           toteCode: activeToteCode,
         });
 
         if (matchedZone) {
+          setSelectedZoneId(matchedZone.id);
           await fetch(`${CONFIG.API_BASE_URL}/orders/assign-zone`, {
             method: 'POST',
             headers,
@@ -401,7 +569,7 @@ export const ZoneSortingTab: React.FC = () => {
           fetchZoneTotes();
         }
 
-        setSuccessMsg(`LIVE SCAN: ĐÃ TỰ ĐỘNG LƯU BƯU KIỆN ${cleanCode} VÀO ${suggestedZoneCode} (SỌT: ${activeToteCode})!`);
+        setSuccessMsg(`LIVE SCAN: ĐÃ TỰ ĐỘNG LƯU BƯU KIỆN ${cleanCode} VÀO ${targetZoneCode} (SỌT: ${activeToteCode})!`);
       }
     } catch (err: any) {
       console.error('Lỗi live scan:', err);
@@ -431,36 +599,73 @@ export const ZoneSortingTab: React.FC = () => {
 
       if (response.ok && res.success) {
         const orderData = res.data;
-        const isIntraWard = orderData.originFacilityId === orderData.destinationFacilityId;
-        const isIntraProvince = orderData.originFacility?.provinceCode === orderData.destinationFacility?.provinceCode;
+        const currentFac = currentFacility;
+        const currentFacilityProvinceCode = currentFac?.provinceCode || currentFac?.province?.code || currentFac?.address?.wardRelation?.provinceCode || '';
+        const currentFacilityWardCode = currentFac?.address?.wardCode || currentFac?.address?.wardRelation?.code || '';
+        const currentFacilityIdVal = currentFac?.id || currentFacilityId;
+
+        const destWardCode = orderData.deliveryAddress?.wardCode || orderData.deliveryAddress?.wardRelation?.code || orderData.destinationFacility?.address?.wardCode || orderData.destinationFacility?.address?.wardRelation?.code;
+        const originWardCode = orderData.pickupAddress?.wardCode || orderData.pickupAddress?.wardRelation?.code || orderData.originFacility?.address?.wardCode || orderData.originFacility?.address?.wardRelation?.code;
+
+        const destProvinceCode = orderData.deliveryAddress?.wardRelation?.provinceCode || orderData.destinationFacility?.provinceCode || orderData.destinationFacility?.province?.code || orderData.destinationFacility?.address?.wardRelation?.provinceCode;
+        const originProvinceCode = orderData.pickupAddress?.wardRelation?.provinceCode || orderData.originFacility?.provinceCode || orderData.originFacility?.province?.code || orderData.originFacility?.address?.wardRelation?.provinceCode;
+
+        const destProvinceCodeName = orderData.deliveryAddress?.wardRelation?.province?.codeName || orderData.destinationFacility?.province?.codeName || orderData.destinationFacility?.address?.wardRelation?.province?.codeName;
+        const destRegionId = orderData.deliveryAddress?.wardRelation?.province?.administrativeRegionId || orderData.destinationFacility?.province?.administrativeRegionId || orderData.destinationFacility?.address?.wardRelation?.province?.administrativeRegionId;
+
+        // Bưu kiện giao cùng bưu cục (cùng bưu cục đích hoặc cùng xã/phường)
+        const isIntraWard = Boolean(
+          (orderData.destinationFacilityId && currentFacilityIdVal && orderData.destinationFacilityId === currentFacilityIdVal) ||
+          (currentFacilityWardCode && destWardCode && currentFacilityWardCode === destWardCode) ||
+          (originWardCode && destWardCode && originWardCode === destWardCode)
+        );
+
+        // Bưu kiện giao cùng tỉnh / thành phố với kho hiện tại
+        const isIntraProvince = Boolean(
+          (currentFacilityProvinceCode && destProvinceCode && currentFacilityProvinceCode === destProvinceCode) ||
+          (orderData.destinationFacility?.provinceCode && currentFacilityProvinceCode && orderData.destinationFacility.provinceCode === currentFacilityProvinceCode)
+        );
         const destFacilityName = orderData.destinationFacility?.facilityName || 'Bưu cục đích';
-        const destProvinceName = orderData.destinationFacility?.provinceName || 'Tỉnh / TP đích';
+        const destProvinceName = orderData.deliveryAddress?.wardRelation?.province?.name || orderData.destinationFacility?.province?.name || orderData.destinationFacility?.provinceName || 'Tỉnh / TP đích';
 
-        let suggestedZoneCode = 'ZONE-W-LOCAL';
-        let suggestedZoneName = 'Khu A: Khu Giao Hàng Nội Phường (Giao Tại Chỗ)';
-        let instructionText = `🟢 Bưu kiện giao cùng bưu cục! Giữ tại bưu cục và ném vào Khu A (Xe máy giao ${destFacilityName}).`;
+        const { targetZoneType, suggestedZoneName, instructionText } = resolveZoneClassification(
+          isIntraWard,
+          isIntraProvince,
+          destFacilityName,
+          destProvinceName
+        );
 
-        if (!isIntraWard && isIntraProvince) {
-          suggestedZoneCode = 'ZONE-W-PROVINCE-DISPATCH';
-          suggestedZoneName = `Khu B: Khu Xuất Hàng Đi Kho Tỉnh / TP (${destProvinceName})`;
-          instructionText = `🟡 Bưu kiện giao cùng tỉnh/TP! Ném vào Khu B (Xe Tải 3.5 Tấn đi ${destFacilityName}).`;
-        } else if (!isIntraWard && !isIntraProvince) {
-          suggestedZoneCode = 'ZONE-W-SORTER-DISPATCH';
-          suggestedZoneName = `Khu C: Khu Xuất Hàng Mega Sorter (Liên Miền - ${destProvinceName})`;
-          instructionText = `🔴 Bưu kiện giao liên tỉnh! Ném vào Khu C (Container 15 Tấn đi ${destProvinceName}).`;
+        let matchedZone = matchFacilityZoneByAdminHierarchy(facilityZones, {
+          originWardCode,
+          destWardCode,
+          originProvinceCode,
+          destProvinceCode,
+          destProvinceCodeName,
+          destRegionId,
+          isIntraWard,
+          isIntraProvince,
+          destFacilityName,
+          destProvinceName,
+        });
+
+        if (!matchedZone) {
+          matchedZone = facilityZones.find((z) => z.zoneType === targetZoneType)
+            || facilityZones.find((z) => z.zoneType === 'SHIPPING' || z.zoneType === 'SORTING')
+            || facilityZones[0];
         }
 
-        const matchedZone = facilityZones.find((z) => z.zoneCode === suggestedZoneCode) || facilityZones[0];
         if (matchedZone) {
           setSelectedZoneId(matchedZone.id);
         }
+
+        const targetZoneCode = matchedZone?.zoneCode || (targetZoneType === 'SHIPPING' ? 'ZONE-W-PROVINCE-DISPATCH' : 'ZONE-W-LOCAL');
 
         setIsEditingZone(false);
         setScannedPackageInfo({
           code: cleanCode,
           order: orderData,
-          suggestedZoneCode,
-          suggestedZoneName,
+          suggestedZoneCode: targetZoneCode,
+          suggestedZoneName: matchedZone?.zoneName || suggestedZoneName,
           instructionText,
         });
 
@@ -565,8 +770,13 @@ export const ZoneSortingTab: React.FC = () => {
         setActiveExplorerZone={setActiveExplorerZone}
         zoneTotesData={zoneTotesData}
         getActiveToteCode={getActiveToteCode}
-        fetchZoneTotes={fetchZoneTotes}
+        fetchZoneTotes={() => fetchZoneTotes(currentFacilityId)}
         handleOpenToteDetailModal={handleOpenToteDetailModal}
+        includeLoaded={includeLoaded}
+        onToggleIncludeLoaded={(val) => {
+          setIncludeLoaded(val);
+          fetchZoneTotes(currentFacilityId, val);
+        }}
       />
 
       {/* Sub-component 2: Scrollable Popup Modal for Tote Packages */}

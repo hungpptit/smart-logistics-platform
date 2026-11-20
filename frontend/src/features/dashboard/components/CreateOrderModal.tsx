@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { X, Package, MapPin, Truck, User, ArrowLeft, ArrowRight, CheckCircle2, AlertCircle, HelpCircle, ShieldCheck, BookMarked, Plus, Pencil } from 'lucide-react';
+import { X, Package, MapPin, Truck, User, ArrowLeft, ArrowRight, CheckCircle2, AlertCircle, HelpCircle, ShieldCheck, BookMarked, Plus, Pencil, Clock } from 'lucide-react';
 import { useAuth } from '../../../context/AuthContext';
 import { AddressModal } from './customer/AddressModal';
 import { CONFIG } from '../../../config';
@@ -335,6 +335,20 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
     mapRef: receiverMapRef
   });
 
+  // Dynamic calculation for valid pickup time slots based on current time
+  const now = new Date();
+  const currentHour = now.getHours() + now.getMinutes() / 60;
+  const isTodayShiftAvailable = currentHour < 17; // Cutoff for today's pickup shifts is 17:00 (5 PM)
+
+  // Fixed Pickup Time Slots (Morning: 10:30-12:00, Afternoon: 16:00-18:00)
+  const [pickupDateOption, setPickupDateOption] = useState<'TODAY' | 'TOMORROW'>(isTodayShiftAvailable ? 'TODAY' : 'TOMORROW');
+  const [pickupShiftOption, setPickupShiftOption] = useState<'MORNING' | 'AFTERNOON'>(
+    isTodayShiftAvailable && currentHour >= 10.5 ? 'AFTERNOON' : 'MORNING'
+  );
+
+  const isMorningShiftAvailable = (pickupDateOption === 'TOMORROW') || (currentHour < 10.5);
+  const isAfternoonShiftAvailable = (pickupDateOption === 'TOMORROW') || (currentHour < 17);
+
   // Reset coordinates and states on modal open/close
   useEffect(() => {
     if (isOpen) {
@@ -380,10 +394,12 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
       setReceiverWardCode('');
       setDescription('');
       setDeclaredValue('');
-      setPickupDateOption('TODAY');
-      setPickupShiftOption('MORNING');
+      const initDate = isTodayShiftAvailable ? 'TODAY' : 'TOMORROW';
+      const initShift = (initDate === 'TODAY' && currentHour >= 10.5) ? 'AFTERNOON' : 'MORNING';
+      setPickupDateOption(initDate);
+      setPickupShiftOption(initShift);
     }
-  }, [isOpen]);
+  }, [isOpen, isTodayShiftAvailable, currentHour]);
 
   const senderMapCallbackRef = useCallback((mapInstance: any) => {
     senderMapRef.current = mapInstance;
@@ -475,9 +491,11 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
   const [description, setDescription] = useState('');
   const [declaredValue, setDeclaredValue] = useState<number | ''>('');
 
-  // Fixed Pickup Time Slots (Morning: 10:30-12:00, Afternoon: 16:00-18:00)
-  const [pickupDateOption, setPickupDateOption] = useState<'TODAY' | 'TOMORROW'>('TODAY');
-  const [pickupShiftOption, setPickupShiftOption] = useState<'MORNING' | 'AFTERNOON'>('MORNING');
+  // Express Real-time Goong Matrix ETA States
+  const [expressEta, setExpressEta] = useState<string>('');
+  const [loadingEta, setLoadingEta] = useState<boolean>(false);
+
+
 
   // Fetch initial data (customers if admin, active services)
   useEffect(() => {
@@ -780,6 +798,84 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
   const distanceKm = calculateDistance(senderLatitude, senderLongitude, receiverLatitude, receiverLongitude);
   const activeService = services.find((s) => s.serviceCode === serviceCode);
 
+  // Dynamic fetch Goong Matrix ETA for EXPRESS service
+  useEffect(() => {
+    if (serviceCode !== 'EXPRESS') {
+      setExpressEta('');
+      return;
+    }
+    if (!senderLatitude || !senderLongitude || !receiverLatitude || !receiverLongitude) {
+      setExpressEta('');
+      return;
+    }
+    if (distanceKm > 20) {
+      setExpressEta('Vượt quá 20km (Không hỗ trợ Hỏa tốc)');
+      return;
+    }
+
+    let isCancelled = false;
+    const timer = setTimeout(async () => {
+      setLoadingEta(true);
+      try {
+        const res = await fetch(`${CONFIG.API_BASE_URL}/orders/calculate-pricing`, {
+          method: 'POST',
+          headers: {
+            'Authorization': `Bearer ${token}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            serviceCode: 'EXPRESS',
+            distanceKm,
+            totalWeightKg: weight || 1,
+            isFragile,
+            codAmount,
+            pickupWardCode: senderWardCode,
+            deliveryWardCode: receiverWardCode,
+            pickupCoordinates: { lat: senderLatitude, lng: senderLongitude },
+            deliveryCoordinates: { lat: receiverLatitude, lng: receiverLongitude },
+          }),
+        });
+        const data = await res.json();
+        if (!isCancelled && data.success && data.data?.formattedDeliveryEta) {
+          setExpressEta(data.data.formattedDeliveryEta);
+        }
+      } catch (err) {
+        console.warn('Lỗi tính cước hỏa tốc từ server, dùng fallback khoa học:', err);
+        // Fallback khoa học: 11.3 km/h x 1.76 + 25 phút đệm
+        const fallbackTravelSec = Math.round(((distanceKm * 1.76) / 11.3) * 3600);
+        const totalMins = Math.max(25, Math.round((25 * 60 + fallbackTravelSec * 1.3) / 60));
+        const hrs = Math.floor(totalMins / 60);
+        const mins = totalMins % 60;
+        const fallbackStr = totalMins < 60
+          ? `Dự kiến giao sau ${totalMins} phút`
+          : mins > 0
+            ? `Dự kiến giao sau ${hrs} tiếng ${mins} phút`
+            : `Dự kiến giao sau ${hrs} tiếng`;
+        if (!isCancelled) setExpressEta(fallbackStr);
+      } finally {
+        if (!isCancelled) setLoadingEta(false);
+      }
+    }, 400);
+
+    return () => {
+      isCancelled = true;
+      clearTimeout(timer);
+    };
+  }, [
+    serviceCode,
+    distanceKm,
+    senderLatitude,
+    senderLongitude,
+    receiverLatitude,
+    receiverLongitude,
+    senderWardCode,
+    receiverWardCode,
+    weight,
+    isFragile,
+    codAmount,
+    token
+  ]);
+
   let basePrice = 0;
   let distanceFee = 0;
   let weightFee = 0;
@@ -788,6 +884,7 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
   let totalAmount = 0;
   let billableDistance = 0;
   let billableWeight = 0;
+  let formattedDeliveryEta = '';
 
   if (activeService) {
     basePrice = Number(activeService.basePrice);
@@ -813,6 +910,55 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
     }
 
     totalAmount = basePrice + distanceFee + weightFee + fragileSurcharge + insuranceFee;
+
+    // Calculate dynamic ETA for display
+    if (serviceCode === 'EXPRESS') {
+      if (distanceKm > 20) {
+        formattedDeliveryEta = 'Vượt quá 20km (Không hỗ trợ Hỏa tốc)';
+      } else if (loadingEta) {
+        formattedDeliveryEta = 'Đang tính thời gian thực tế Goong...';
+      } else if (expressEta) {
+        formattedDeliveryEta = expressEta;
+      } else {
+        // Fallback khoa học tạm thời trước khi Goong phản hồi: 11.3 km/h x 1.76 + 25p đệm
+        const fallbackTravelSec = Math.round(((distanceKm * 1.76) / 11.3) * 3600);
+        const totalMins = Math.max(25, Math.round((25 * 60 + fallbackTravelSec * 1.3) / 60));
+        if (totalMins < 60) {
+          formattedDeliveryEta = `Dự kiến giao sau ${totalMins} phút`;
+        } else {
+          const hrs = Math.floor(totalMins / 60);
+          const mins = totalMins % 60;
+          formattedDeliveryEta = mins > 0 ? `Dự kiến giao sau ${hrs} tiếng ${mins} phút` : `Dự kiến giao sau ${hrs} tiếng`;
+        }
+      }
+    } else {
+      const baseHours = activeService.estimatedDeliveryHours || 24;
+      let extraHours = 0;
+
+      if (distanceKm <= 30) {
+        // 1. Nội tỉnh / Nội thành (< 30km)
+        extraHours = 0;
+      } else if (distanceKm <= 300) {
+        // 2. Nội miền khác tỉnh (30km - 300km)
+        extraHours = serviceCode === 'COLD_CHAIN' ? 12 : 24;
+      } else if (distanceKm <= 800) {
+        // 3. Cận miền (300km - 800km)
+        extraHours = serviceCode === 'COLD_CHAIN' ? 24 : 48;
+      } else {
+        // 4. Liên miền (> 800km)
+        extraHours = serviceCode === 'COLD_CHAIN' ? 24 : 72;
+      }
+      const totalHours = baseHours + extraHours;
+      const etaDate = new Date(Date.now() + totalHours * 60 * 60 * 1000);
+      const days = Math.round(totalHours / 24);
+      const dayText = days > 0 ? `${days} ngày` : `${totalHours} giờ`;
+      const dateStr = etaDate.toLocaleDateString('vi-VN', {
+        day: '2-digit',
+        month: '2-digit',
+        year: 'numeric',
+      });
+      formattedDeliveryEta = `Dự kiến giao: ${dateStr} (${dayText})`;
+    }
   }
 
   const stepsList = [
@@ -890,16 +1036,22 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
               <select
                 value={customerId}
                 onChange={(e) => {
-                  setCustomerId(e.target.value);
+                  const val = e.target.value;
+                  setCustomerId(val);
                   if (errors.customerId) setErrors(prev => ({ ...prev, customerId: false }));
+                  const found = customers.find((c: any) => c.id === val);
+                  if (found) {
+                    if (!senderName) setSenderName(found.fullName || found.companyName || '');
+                    if (!senderPhone && found.phone) setSenderPhone(found.phone);
+                  }
                 }}
                 className={`w-full px-3 py-2 border rounded bg-white font-medium outline-none ${getFieldErrorClass('customerId')}`}
                 required
               >
-                <option value="">-- Chọn khách hàng --</option>
+                <option value="">-- Chọn khách hàng thanh toán ({customers.length} khách hàng) --</option>
                 {customers.map((c) => (
                   <option key={c.id} value={c.id}>
-                    {c.fullName || c.companyName || c.user?.username || 'N/A'} ({c.customerCode}) - {c.email || 'N/A'}
+                    [{c.customerCode}] {c.fullName || c.companyName || c.user?.username || 'N/A'}{c.phone ? ` - SĐT: ${c.phone}` : ''}{c.email ? ` (${c.email})` : ''}
                   </option>
                 ))}
               </select>
@@ -953,19 +1105,17 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
                           <div
                             key={item.id || item.addressId}
                             onClick={() => applySavedAddressToSender(item)}
-                            className={`p-3 rounded-xl border text-left cursor-pointer transition-all duration-200 flex items-center gap-3 relative ${
-                              isSelected
+                            className={`p-3 rounded-xl border text-left cursor-pointer transition-all duration-200 flex items-center gap-3 relative ${isSelected
                                 ? 'border-[#bc0100] bg-white ring-2 ring-[#bc0100]/20 shadow-xs'
                                 : 'border-[#e2e8f0] bg-white hover:border-[#bc0100]/50 hover:bg-gray-50'
-                            }`}
+                              }`}
                           >
                             {/* Radio/Check Indicator on Left (Centered Vertically) */}
                             <div className="shrink-0 flex items-center justify-center">
-                              <div className={`w-4 h-4 rounded-full border flex items-center justify-center transition-all ${
-                                isSelected
+                              <div className={`w-4 h-4 rounded-full border flex items-center justify-center transition-all ${isSelected
                                   ? 'border-[#bc0100] bg-[#bc0100] text-white shadow-xs'
                                   : 'border-gray-300 bg-white'
-                              }`}>
+                                }`}>
                                 {isSelected && <CheckCircle2 size={12} strokeWidth={3} className="text-white" />}
                               </div>
                             </div>
@@ -973,9 +1123,8 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
                             {/* Main Info (Middle) */}
                             <div className="flex-1 min-w-0 flex flex-col gap-0.5">
                               <div className="flex items-center gap-1.5 overflow-hidden">
-                                <span className={`text-[9px] font-bold px-1.5 py-0.2 rounded uppercase ${
-                                  item.isDefault ? 'bg-[#bc0100] text-white' : 'bg-gray-100 text-gray-600'
-                                }`}>
+                                <span className={`text-[9px] font-bold px-1.5 py-0.2 rounded uppercase ${item.isDefault ? 'bg-[#bc0100] text-white' : 'bg-gray-100 text-gray-600'
+                                  }`}>
                                   {item.isDefault ? 'Mặc định' : item.addressType || 'Địa chỉ'}
                                 </span>
                                 <span className="font-bold text-gray-800 text-[11px] truncate">
@@ -1500,7 +1649,7 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
                       </select>
                       {serviceCode === 'EXPRESS' && distanceKm > 20 && (
                         <div className="mt-1.5 p-2.5 bg-red-50 border border-red-200 rounded text-red-700 text-[10px] font-semibold leading-relaxed">
-                          ⚠️ Dịch vụ Hỏa tốc 2h chỉ hỗ trợ giao hàng trong phạm vi bán kính tối đa 20 km. Vui lòng chọn gói dịch vụ khác.
+                          Dịch vụ Hỏa tốc 2h chỉ hỗ trợ giao hàng trong phạm vi bán kính tối đa 20 km. Vui lòng chọn gói dịch vụ khác.
                         </div>
                       )}
                     </>
@@ -1529,10 +1678,18 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
                         <span className="text-[9px] font-bold text-gray-500 uppercase">Ngày lấy hàng</span>
                         <select
                           value={pickupDateOption}
-                          onChange={(e) => setPickupDateOption(e.target.value as any)}
+                          onChange={(e) => {
+                            const val = e.target.value as 'TODAY' | 'TOMORROW';
+                            setPickupDateOption(val);
+                            if (val === 'TODAY' && currentHour >= 10.5) {
+                              setPickupShiftOption('AFTERNOON');
+                            }
+                          }}
                           className="w-full px-2.5 py-1.5 border border-amber-300 rounded bg-white font-medium text-xs outline-none focus:border-[#bc0100]"
                         >
-                          <option value="TODAY">Hôm nay ({new Date().toLocaleDateString('vi-VN')})</option>
+                          {isTodayShiftAvailable && (
+                            <option value="TODAY">Hôm nay ({new Date().toLocaleDateString('vi-VN')})</option>
+                          )}
                           <option value="TOMORROW">Ngày mai ({new Date(Date.now() + 86400000).toLocaleDateString('vi-VN')})</option>
                         </select>
                       </div>
@@ -1543,11 +1700,25 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
                           onChange={(e) => setPickupShiftOption(e.target.value as any)}
                           className="w-full px-2.5 py-1.5 border border-amber-300 rounded bg-white font-medium text-xs outline-none focus:border-[#bc0100]"
                         >
-                          <option value="MORNING">☀️ Ca Sáng (10:30 - 12:00)</option>
-                          <option value="AFTERNOON">🌤️ Ca Chiều (16:00 - 18:00)</option>
+                          {isMorningShiftAvailable && (
+                            <option value="MORNING">☀️ Ca Sáng (10:30 - 12:00)</option>
+                          )}
+                          {isAfternoonShiftAvailable && (
+                            <option value="AFTERNOON">🌤️ Ca Chiều (16:00 - 18:00)</option>
+                          )}
                         </select>
                       </div>
                     </div>
+                    {!isTodayShiftAvailable && (
+                      <span className="text-[10px] text-amber-700 italic font-medium">
+                        * Đã qua giờ làm việc ca thu hàng hôm nay (sau 17:00). Đơn sẽ tự động được xếp lịch lấy vào Ngày Mai.
+                      </span>
+                    )}
+                    {isTodayShiftAvailable && pickupDateOption === 'TODAY' && currentHour >= 10.5 && (
+                      <span className="text-[10px] text-amber-700 italic font-medium">
+                        * Ca sáng hôm nay (10:30 - 12:00) đã hết hạn. Hệ thống chuyển sang Ca Chiều (16:00 - 18:00).
+                      </span>
+                    )}
                   </div>
                 )}
 
@@ -1640,6 +1811,19 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
                           <span className="text-[#161D25] uppercase tracking-wider text-[10px]">Tổng cước tạm tính:</span>
                           <span className="text-base text-[#bc0100] font-extrabold">{formatCurrency(totalAmount)}</span>
                         </div>
+
+                        {formattedDeliveryEta && (
+                          <div className="mt-2.5 p-2.5 bg-emerald-50 border border-emerald-200 rounded-lg flex items-center justify-between">
+                            <div className="flex items-center gap-1.5 text-emerald-900 font-bold text-[10px] uppercase tracking-wider">
+                              <Clock size={14} className="text-emerald-600 shrink-0" />
+                              <span>Thời gian dự kiến giao:</span>
+                            </div>
+                            <span className="text-xs font-bold text-emerald-800 bg-white px-2.5 py-1 rounded border border-emerald-300 flex items-center gap-1.5">
+                              {loadingEta && <span className="inline-block w-2 h-2 rounded-full bg-emerald-500 animate-ping" />}
+                              {formattedDeliveryEta}
+                            </span>
+                          </div>
+                        )}
                       </div>
                     )}
                   </div>

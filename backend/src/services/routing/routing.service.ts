@@ -4,7 +4,8 @@ import { AssignmentService } from './assignment.service';
 import { VRPService } from './vrp.service';
 import { BadRequestException, NotFoundException } from '../../middlewares/error.middleware';
 import { getTrackingGateway } from '../../gateways/tracking.gateway';
-import { OrderStatus } from '@prisma/client';
+import { OrderStatus, RouteStatus, RouteStopStatus, DriverEmploymentStatus, TransferStatus, DispatchTaskStatus } from '@prisma/client';
+import { selectBatchDrivers, DriverRole } from './express_insertion';
 
 export class RoutingService {
   private kmeansService = new KMeansService();
@@ -14,9 +15,11 @@ export class RoutingService {
   /**
    * Triggers the AI routing optimization pipeline for a facility.
    */
-  public async optimizeRoutesForFacility(facilityId: string, creatorId: string) {
-    // 0. Automatically reset previous PLANNED routes for this facility to ensure all 50 orders are restored to AT_HUB / READY_FOR_PICKUP
-    await this.resetFacilityAi(facilityId);
+  public async optimizeRoutesForFacility(facilityId: string, creatorId: string, routeType: string = 'ALL', preview: boolean = false) {
+    // 0. Automatically reset previous PLANNED routes for this facility if not in preview mode
+    if (!preview) {
+      await this.resetFacilityAi(facilityId);
+    }
 
     // 1. Fetch the facility and its primary address
     const facility = await prisma.facility.findUnique({
@@ -35,21 +38,45 @@ export class RoutingService {
       lng: facility.address?.longitude || 106.6582,
     };
 
-    // 2. Fetch all orders ready for AI routing at this facility (Pickup or Delivery)
+    // 2. Fetch all orders ready for AI routing at this facility based on routeType (PICKUP, DELIVERY, or ALL)
+    let orderConditions: any[] = [];
+    if (routeType === 'PICKUP') {
+      orderConditions.push({
+        originFacilityId: facilityId,
+        status: OrderStatus.READY_FOR_PICKUP,
+      });
+    } else if (routeType === 'DELIVERY') {
+      orderConditions.push({
+        destinationFacilityId: facilityId,
+        status: OrderStatus.AT_HUB,
+      });
+    } else {
+      // ALL / Dual-flag (Cờ Kép)
+      orderConditions.push({
+        originFacilityId: facilityId,
+        status: OrderStatus.READY_FOR_PICKUP,
+      });
+      orderConditions.push({
+        destinationFacilityId: facilityId,
+        status: OrderStatus.AT_HUB,
+      });
+    }
+
     const orders = await prisma.order.findMany({
       where: {
-        OR: [
-          { originFacilityId: facilityId, status: 'READY_FOR_PICKUP' },
-          { destinationFacilityId: facilityId, status: 'AT_HUB' },
-        ],
+        OR: orderConditions,
+      },
+      include: {
+        package: true,
       },
     });
 
     if (orders.length === 0) {
-      throw new BadRequestException('Không có đơn hàng nào ở trạng thái "Chờ lấy hàng" (READY_FOR_PICKUP) hoặc "Đã đến kho nhận" (AT_HUB) tại bưu cục này');
+      const typeLabel = routeType === 'PICKUP' ? 'LẤY HÀNG (READY_FOR_PICKUP)' : routeType === 'DELIVERY' ? 'GIAO HÀNG (AT_HUB)' : 'Lấy hàng / Giao hàng';
+      throw new BadRequestException(`Không có đơn hàng nào ở trạng thái "${typeLabel}" tại bưu cục này`);
     }
 
-    console.log(`🔍 [AI DEBUG] 1. Total Orders fetched for facility ${facilityId}: ${orders.length}`);
+    console.log(`🔍 [AI DEBUG] 1. Total Orders fetched for facility ${facilityId} (routeType: ${routeType}): ${orders.length}`);
 
     // 3. Fetch all active drivers assigned to this facility
     const drivers = await prisma.staff.findMany({
@@ -71,17 +98,55 @@ export class RoutingService {
       },
     });
 
-    // All active drivers at this facility are available (including motorcycle shippers)
-    const availableDrivers = drivers;
-    console.log(`🔍 [AI DEBUG] 2. Available Drivers fetched: ${availableDrivers.length} (${availableDrivers.map(d => d.fullName).join(', ')})`);
-
-    if (availableDrivers.length === 0) {
+    if (drivers.length === 0) {
       throw new BadRequestException('Không có tài xế nào đang hoạt động tại bưu cục này');
     }
+
+    // 3b. Chuẩn hóa & Phân loại tài xế qua selectBatchDrivers (Ưu tiên 2 - Giai đoạn 5.3)
+    const mappedDrivers = drivers.map((d) => ({
+      ...d,
+      driverId: d.id,
+      roles: (d.driverTypes || []).map((dt) => dt.driverType as DriverRole),
+    }));
+
+    const capableDrivers = mappedDrivers.filter((d) => d.roles.includes('HUB_DELIVERY'));
+    if (capableDrivers.length === 0) {
+      throw new BadRequestException(
+        'Bưu cục không có tài xế nào đủ điều kiện chạy tuyến bưu cục (toàn bộ tài xế đều chỉ có vai trò ON_DEMAND hoặc thiếu vai trò HUB_DELIVERY). Vui lòng phân quyền lại vai trò tài xế tại bưu cục này.'
+      );
+    }
+
+    // Van an toàn (Safety Valve): Tính số lượng tài xế cần thiết cho đợt giao sọt bưu cục (tối đa 25 đơn/tài xế)
+    const TARGET_RESERVE_K = 1;
+    const MAX_ORDERS_PER_BATCH_DRIVER = 25;
+    const neededBatchDrivers = Math.ceil(orders.length / MAX_ORDERS_PER_BATCH_DRIVER);
+
+    // Nếu đơn quá tải khiến số tài xế còn lại không đủ, tự động giảm reserveK (thậm chí về 0) để cứu tải cho bưu cục
+    const maxPossibleReserve = Math.max(0, capableDrivers.length - neededBatchDrivers);
+    const effectiveReserveK = Math.min(TARGET_RESERVE_K, maxPossibleReserve);
+
+    const { batch, reserved, excluded } = selectBatchDrivers(mappedDrivers, effectiveReserveK);
+
+    console.log(
+      `🔍 [AI BATCH SELECTION] Facility ${facilityId}: Tổng=${drivers.length}, Đủ điều kiện=${capableDrivers.length}, Cần cho tải=${neededBatchDrivers}, ReserveK=${effectiveReserveK} ` +
+      `-> Batch=${batch.length} (${batch.map((d) => d.fullName).join(', ')}), Dự phòng=${reserved.length} (${reserved.map((d) => d.fullName).join(', ')}), Loại trừ=${excluded.length} (${excluded.map((d) => d.fullName).join(', ')})`
+    );
+
+    if (batch.length === 0) {
+      throw new BadRequestException(
+        'Không có đủ tài xế khả dụng để chia tuyến bưu cục sau khi phân loại vai trò.'
+      );
+    }
+
+    const availableDrivers = batch;
+    console.log(`🔍 [AI DEBUG] 2. Available Drivers for Batch: ${availableDrivers.length} (${availableDrivers.map((d) => d.fullName).join(', ')})`);
 
     // 4. Delegate AI K-Means & VRP Genetic Algorithm to Standalone AI Microservice (Port 5001)
     const K = Math.min(availableDrivers.length, orders.length);
     let clusters: any[] = [];
+
+    // Nhận diện nghiệp vụ bưu cục: Tuyến thu gom (PICKUP) BẮT BUỘC quay về kho nhập hàng; Tuyến giao hàng (DELIVERY) là tuyến mở
+    const returnToHub = routeType === 'PICKUP' || (routeType === 'ALL' && orders.some((o: any) => o.status === OrderStatus.READY_FOR_PICKUP));
 
     const aiServiceUrl = process.env.AI_SERVICE_URL || 'http://localhost:5001';
     try {
@@ -92,6 +157,7 @@ export class RoutingService {
           orders,
           facilityLocation,
           k: K,
+          returnToHub,
         }),
         signal: AbortSignal.timeout(30000),
       });
@@ -110,12 +176,17 @@ export class RoutingService {
     // Fallback if AI Microservice is not running
     if (clusters.length === 0) {
       const rawClusters = this.kmeansService.clusterOrders(orders, K);
-      clusters = await Promise.all(
-        rawClusters.map(async (c) => ({
+      clusters = [];
+      for (const c of rawClusters) {
+        const res = await this.vrpService.optimizeRouteWithMetrics(c.orders, facilityLocation, new Date(), returnToHub);
+        clusters.push({
           ...c,
-          orders: await this.vrpService.optimizeRouteStops(c.orders, facilityLocation),
-        }))
-      );
+          orders: res.orders,
+          plannedDistanceKm: res.metrics.plannedDistanceKm,
+          plannedDurationMin: res.metrics.plannedDurationMin,
+          matrixSource: res.metrics.matrixSource,
+        });
+      }
     }
 
     console.log(`🔍 [AI DEBUG] 3. Clusters produced: ${clusters.length} (Counts: ${clusters.map((c: any) => c.orders.length).join(', ')})`);
@@ -131,6 +202,87 @@ export class RoutingService {
 
     if (assignments.length === 0) {
       throw new BadRequestException('Không thể phân bổ tài xế cho các cụm đơn hàng');
+    }
+
+    // If preview mode is requested, return the calculated routes and assignments WITHOUT saving anything to DB
+    if (preview) {
+      const previewRoutes = assignments.map((assignment, index) => {
+        const driver = availableDrivers.find((d) => d.id === assignment.driverId);
+        const cluster = clusters[assignment.clusterId] || clusters.find((c: any) => c.id === assignment.clusterId);
+        if (!driver || !cluster || !cluster.orders || cluster.orders.length === 0) return null;
+
+        const sortedOrders = cluster.orders;
+        
+        // Lấy km và phút từ ma trận Goong/VRP thật đã dựng, thay vì tính bằng Haversine chim bay
+        let plannedDistanceKm = cluster.plannedDistanceKm;
+        let plannedDurationMin = cluster.plannedDurationMin;
+        const matrixSource = cluster.matrixSource || 'haversine';
+
+        if (plannedDistanceKm == null || plannedDurationMin == null) {
+          let plannedDistanceMeters = 0;
+          let prevLoc = facilityLocation;
+
+          for (const order of sortedOrders) {
+            const isPickup = order.status !== OrderStatus.AT_HUB && order.status !== OrderStatus.OUT_FOR_DELIVERY && order.status !== OrderStatus.DELIVERED;
+            const lat = (isPickup ? order.pickupLatitude : order.deliveryLatitude) || facilityLocation.lat;
+            const lng = (isPickup ? order.pickupLongitude : order.deliveryLongitude) || facilityLocation.lng;
+            const orderLoc = { lat, lng };
+            plannedDistanceMeters += this.kmeansService.haversineDistance(
+              prevLoc.lat,
+              prevLoc.lng,
+              orderLoc.lat,
+              orderLoc.lng
+            ) * 1000 * 1.76; // Hệ số uốn lượn đô thị 1.76
+            prevLoc = orderLoc;
+          }
+          if (returnToHub) {
+            plannedDistanceMeters += this.kmeansService.haversineDistance(
+              prevLoc.lat,
+              prevLoc.lng,
+              facilityLocation.lat,
+              facilityLocation.lng
+            ) * 1000 * 1.76;
+          }
+
+          plannedDistanceKm = Number((plannedDistanceMeters / 1000).toFixed(2));
+          plannedDurationMin = Math.round((plannedDistanceKm / 11) * 60 + sortedOrders.length * 5); // Tốc độ 11 km/h
+        }
+
+        if (isNaN(plannedDistanceKm)) plannedDistanceKm = 0;
+        if (isNaN(plannedDurationMin)) plannedDurationMin = 30;
+
+        return {
+          id: `preview-${index + 1}`,
+          routeCode: `AI-GỢI Ý TUYẾN ${index + 1}`,
+          driver: {
+            id: driver.id,
+            fullName: driver.fullName,
+            phoneNumber: driver.phone,
+            position: driver.position,
+          },
+          plannedDistanceKm,
+          plannedDurationMin,
+          matrixSource,
+          totalStops: sortedOrders.length,
+          orders: sortedOrders.map((o: any, sIdx: number) => ({
+            id: o.id,
+            trackingNumber: o.trackingNumber,
+            recipientName: o.recipientName,
+            senderName: o.senderName,
+            address: (o.status === OrderStatus.READY_FOR_PICKUP ? o.pickupAddressText : o.deliveryAddressText) || 'Địa chỉ',
+            type: o.status === OrderStatus.READY_FOR_PICKUP ? 'PICKUP' : 'DELIVERY',
+            status: o.status,
+            sequence: sIdx + 1,
+          })),
+        };
+      }).filter(Boolean);
+
+      return {
+        isPreview: true,
+        routes: previewRoutes,
+        totalOrders: orders.length,
+        totalRoutes: previewRoutes.length,
+      };
     }
 
     const createdRoutes: any[] = [];
@@ -191,31 +343,42 @@ export class RoutingService {
       let plannedDistanceMeters = 0;
       let prevLoc = facilityLocation;
 
-      for (const order of sortedOrders) {
-        const isPickup = order.status === 'READY_FOR_PICKUP';
-        const lat = (isPickup ? order.pickupLatitude : order.deliveryLatitude) || facilityLocation.lat;
-        const lng = (isPickup ? order.pickupLongitude : order.deliveryLongitude) || facilityLocation.lng;
-        const orderLoc = { lat, lng };
-        plannedDistanceMeters += this.kmeansService.haversineDistance(
-          prevLoc.lat,
-          prevLoc.lng,
-          orderLoc.lat,
-          orderLoc.lng
-        ) * 1000;
-        prevLoc = orderLoc;
-      }
-      // Return to facility
-      plannedDistanceMeters += this.kmeansService.haversineDistance(
-        prevLoc.lat,
-        prevLoc.lng,
-        facilityLocation.lat,
-        facilityLocation.lng
-      ) * 1000;
+      // Lấy km và phút từ ma trận Goong/VRP thật đã dựng, thay vì tính bằng Haversine chim bay
+      let plannedDistanceKm = cluster.plannedDistanceKm;
+      let plannedDurationMin = cluster.plannedDurationMin;
 
-      let plannedDistanceKm = Number((plannedDistanceMeters / 1000).toFixed(2));
+      if (plannedDistanceKm == null || plannedDurationMin == null) {
+        let plannedDistanceMeters = 0;
+        let prevLoc = facilityLocation;
+
+        for (const order of sortedOrders) {
+          const isPickup = order.status !== OrderStatus.AT_HUB && order.status !== OrderStatus.OUT_FOR_DELIVERY && order.status !== OrderStatus.DELIVERED;
+          const lat = (isPickup ? order.pickupLatitude : order.deliveryLatitude) || facilityLocation.lat;
+          const lng = (isPickup ? order.pickupLongitude : order.deliveryLongitude) || facilityLocation.lng;
+          const orderLoc = { lat, lng };
+          plannedDistanceMeters += this.kmeansService.haversineDistance(
+            prevLoc.lat,
+            prevLoc.lng,
+            orderLoc.lat,
+            orderLoc.lng
+          ) * 1000 * 1.76;
+          prevLoc = orderLoc;
+        }
+        // Return to facility if required
+        if (returnToHub) {
+          plannedDistanceMeters += this.kmeansService.haversineDistance(
+            prevLoc.lat,
+            prevLoc.lng,
+            facilityLocation.lat,
+            facilityLocation.lng
+          ) * 1000 * 1.76;
+        }
+
+        plannedDistanceKm = Number((plannedDistanceMeters / 1000).toFixed(2));
+        plannedDurationMin = Math.round((plannedDistanceKm / 11) * 60 + sortedOrders.length * 5);
+      }
+
       if (isNaN(plannedDistanceKm)) plannedDistanceKm = 0;
-      // Estimate duration: average speed 30km/h + 10 mins service time per stop
-      let plannedDurationMin = Math.round((plannedDistanceKm / 30) * 60 + sortedOrders.length * 10);
       if (isNaN(plannedDurationMin)) plannedDurationMin = 30;
 
       totalOptimizationDistanceKm += plannedDistanceKm;
@@ -293,7 +456,18 @@ export class RoutingService {
           },
         });
 
-        const isPickup = order.status === OrderStatus.READY_FOR_PICKUP;
+        if (originFacId && destFacId && originFacId !== destFacId) {
+          await prisma.shipmentTransfer.create({
+            data: {
+              shipmentId: shipment.id,
+              fromFacilityId: originFacId,
+              toFacilityId: destFacId,
+              status: TransferStatus.PENDING,
+            },
+          });
+        }
+
+        const isPickup = order.status !== OrderStatus.AT_HUB && order.status !== OrderStatus.OUT_FOR_DELIVERY && order.status !== OrderStatus.DELIVERED;
         const nextStatus = isPickup ? OrderStatus.PICKUP_ASSIGNED : OrderStatus.READY_FOR_DISPATCH;
 
         if (isPickup) {
@@ -405,7 +579,10 @@ export class RoutingService {
       where.startFacilityId = filters.facilityId;
     }
     if (filters.driverId) {
-      where.driverVehicleAssignment = { driverId: filters.driverId };
+      where.OR = [
+        { driverVehicleAssignment: { driverId: filters.driverId } },
+        { driverVehicleAssignment: { driver: { userId: filters.driverId } } },
+      ];
     }
 
     const routes = await prisma.route.findMany({
@@ -440,15 +617,40 @@ export class RoutingService {
         },
         stops: {
           include: {
+            facility: {
+              select: {
+                id: true,
+                facilityCode: true,
+                facilityName: true,
+                address: {
+                  select: {
+                    addressLine1: true,
+                    latitude: true,
+                    longitude: true,
+                  },
+                },
+              },
+            },
             order: {
               select: {
                 id: true,
                 orderCode: true,
+                status: true,
                 receiverName: true,
                 receiverPhone: true,
                 estimatedCodAmount: true,
                 estimatedShippingFee: true,
                 estimatedInsuranceFee: true,
+                payment: {
+                  select: {
+                    feePayer: true,
+                    paymentMethod: true,
+                    paymentStatus: true,
+                    finalShippingFee: true,
+                    finalInsuranceFee: true,
+                    finalCodAmount: true,
+                  },
+                },
               },
             },
             shipment: {
@@ -461,17 +663,41 @@ export class RoutingService {
                           select: {
                             id: true,
                             orderCode: true,
+                            status: true,
                             receiverName: true,
                             receiverPhone: true,
                             estimatedCodAmount: true,
                             estimatedShippingFee: true,
                             estimatedInsuranceFee: true,
+                            payment: {
+                              select: {
+                                feePayer: true,
+                                paymentMethod: true,
+                                paymentStatus: true,
+                                finalShippingFee: true,
+                                finalInsuranceFee: true,
+                                finalCodAmount: true,
+                              },
+                            },
                           },
                         },
                       },
                     },
                   },
                 },
+                warehouseScans: {
+                  include: {
+                    toteBag: {
+                      select: {
+                        id: true,
+                        toteCode: true,
+                        zoneCode: true,
+                        status: true,
+                      },
+                    },
+                  },
+                },
+                shipmentTransfers: true,
               },
             },
           },
@@ -549,6 +775,44 @@ export class RoutingService {
         },
         stops: {
           include: {
+            facility: {
+              select: {
+                id: true,
+                facilityCode: true,
+                facilityName: true,
+                address: {
+                  select: {
+                    addressLine1: true,
+                    latitude: true,
+                    longitude: true,
+                  },
+                },
+              },
+            },
+            order: {
+              select: {
+                id: true,
+                orderCode: true,
+                status: true,
+                receiverName: true,
+                receiverPhone: true,
+                deliveryAddressText: true,
+                pickupAddressText: true,
+                estimatedCodAmount: true,
+                estimatedShippingFee: true,
+                estimatedInsuranceFee: true,
+                payment: {
+                  select: {
+                    feePayer: true,
+                    paymentMethod: true,
+                    paymentStatus: true,
+                    finalShippingFee: true,
+                    finalInsuranceFee: true,
+                    finalCodAmount: true,
+                  },
+                },
+              },
+            },
             shipment: {
               include: {
                 shipmentPackages: {
@@ -559,6 +823,7 @@ export class RoutingService {
                           select: {
                             id: true,
                             orderCode: true,
+                            status: true,
                             receiverName: true,
                             receiverPhone: true,
                             deliveryAddressText: true,
@@ -566,12 +831,35 @@ export class RoutingService {
                             estimatedCodAmount: true,
                             estimatedShippingFee: true,
                             estimatedInsuranceFee: true,
+                            payment: {
+                              select: {
+                                feePayer: true,
+                                paymentMethod: true,
+                                paymentStatus: true,
+                                finalShippingFee: true,
+                                finalInsuranceFee: true,
+                                finalCodAmount: true,
+                              },
+                            },
                           },
                         },
                       },
                     },
                   },
                 },
+                warehouseScans: {
+                  include: {
+                    toteBag: {
+                      select: {
+                        id: true,
+                        toteCode: true,
+                        zoneCode: true,
+                        status: true,
+                      },
+                    },
+                  },
+                },
+                shipmentTransfers: true,
               },
             },
           },
@@ -712,13 +1000,14 @@ export class RoutingService {
    * Confirm Tote Scan & Start Route Execution (Transition Route -> IN_PROGRESS and Orders -> OUT_FOR_DELIVERY)
    */
   public async confirmRouteStart(routeId: string, userId?: string) {
+    // Check if routeId is a valid UUID format before querying by id
+    const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    const isUuid = uuidRegex.test(routeId);
+
     const route = await prisma.route.findFirst({
-      where: {
-        OR: [
-          { id: routeId },
-          { routeCode: routeId },
-        ],
-      },
+      where: isUuid
+        ? { OR: [{ id: routeId }, { routeCode: routeId }] }
+        : { routeCode: routeId },
     });
 
     if (!route) {
@@ -774,16 +1063,55 @@ export class RoutingService {
       facilityOrders.forEach(o => orderIds.push(o.id));
     }
 
+
+    // Always assign/re-assign driverVehicleAssignment to the driver who scanned and started this route
+    let assignmentId = route.driverVehicleAssignmentId;
+    if (userId) {
+      const staff = await prisma.staff.findFirst({ where: { userId } });
+      if (staff) {
+        let assignment = await prisma.driverVehicleAssignment.findFirst({
+          where: { driverId: staff.id, isActive: true },
+        });
+        if (!assignment) {
+          const vehicle = (await prisma.vehicle.findFirst({ where: { operatingStatus: 'ACTIVE' } }))
+            || (await prisma.vehicle.findFirst());
+          if (vehicle) {
+            assignment = await prisma.driverVehicleAssignment.create({
+              data: {
+                driverId: staff.id,
+                vehicleId: vehicle.id,
+                assignedFrom: new Date(),
+                isActive: true,
+              },
+            });
+          }
+        }
+        if (assignment) {
+          assignmentId = assignment.id;
+        }
+      }
+    }
+
+
     // Update Route status to IN_PROGRESS
     const updatedRoute = await prisma.route.update({
       where: { id: route.id },
       data: {
         status: 'IN_PROGRESS',
         actualStartAt: new Date(),
+        ...(assignmentId ? { driverVehicleAssignmentId: assignmentId } : {}),
       },
     });
 
+
+    await prisma.routeStop.updateMany({
+      where: { routeId: route.id, status: 'PENDING' },
+      data: { status: RouteStopStatus.ARRIVED },
+    });
+
     // Update related orders status: PICKING for pickup orders, OUT_FOR_DELIVERY for delivery orders
+
+
     if (orderIds.length > 0) {
       const uniqueOrderIds = Array.from(new Set(orderIds));
       const ordersToUpdate = await prisma.order.findMany({
@@ -797,16 +1125,41 @@ export class RoutingService {
       ordersToUpdate.forEach((o) => {
         if (
           o.status === OrderStatus.READY_FOR_PICKUP ||
-          o.status === OrderStatus.PICKUP_ASSIGNED ||
-          o.status === OrderStatus.PICKING
+          o.status === OrderStatus.PICKUP_ASSIGNED
         ) {
           pickupOrderIds.push(o.id);
-        } else {
+        } else if (
+          o.status !== OrderStatus.OUT_FOR_DELIVERY &&
+          o.status !== OrderStatus.DELIVERED &&
+          o.status !== OrderStatus.COMPLETED &&
+          o.status !== OrderStatus.DELIVERY_FAILED &&
+          o.status !== OrderStatus.CANCELLED
+        ) {
           deliveryOrderIds.push(o.id);
         }
       });
 
       const historyLogs: any[] = [];
+
+      // Lấy thông tin tài xế và phương tiện giao hàng
+      const routeWithDriver = await prisma.route.findUnique({
+        where: { id: route.id },
+        include: {
+          driverVehicleAssignment: {
+            include: {
+              driver: { include: { user: true } },
+              vehicle: true,
+            },
+          },
+        },
+      });
+
+      const driverStaff = routeWithDriver?.driverVehicleAssignment?.driver;
+      const driverVehicle = routeWithDriver?.driverVehicleAssignment?.vehicle;
+      const driverName = driverStaff?.fullName || driverStaff?.user?.username || 'giao hàng';
+      const driverPhone = driverStaff?.phone || '';
+      const driverPhoneStr = driverPhone ? ` (${driverPhone})` : '';
+      const vehiclePlateStr = driverVehicle?.plateNumber ? ` [${driverVehicle.plateNumber}]` : '';
 
       // Update Pickup Orders to OrderStatus.PICKING ("SHIPPER ĐANG ĐẾN LẤY HÀNG")
       if (pickupOrderIds.length > 0) {
@@ -820,12 +1173,12 @@ export class RoutingService {
             orderId,
             status: OrderStatus.PICKING,
             changedByUserId: userId || null,
-            reason: `Tài xế đã nhận tuyến Sọt ${route.routeCode || route.id} và đang di chuyển đến địa chỉ người gửi để lấy hàng`,
+            reason: `Shipper ${driverName}${driverPhoneStr}${vehiclePlateStr} đang di chuyển đến địa chỉ người gửi để lấy hàng. Vui lòng chú ý điện thoại!`,
           });
         });
       }
 
-      // Update Delivery Orders to OrderStatus.OUT_FOR_DELIVERY ("SHIPPER ĐANG GIAO HÀNG")
+      // Update Delivery Orders to OrderStatus.OUT_FOR_DELIVERY ("ĐANG GIAO HÀNG ĐẾN BẠN")
       if (deliveryOrderIds.length > 0) {
         await prisma.order.updateMany({
           where: { id: { in: deliveryOrderIds } },
@@ -837,7 +1190,7 @@ export class RoutingService {
             orderId,
             status: OrderStatus.OUT_FOR_DELIVERY,
             changedByUserId: userId || null,
-            reason: `Tài xế đã quét mã QR Sọt ${route.routeCode || route.id} và đang di chuyển đi giao hàng cho người nhận`,
+            reason: `Shipper ${driverName}${driverPhoneStr}${vehiclePlateStr} đang trên đường giao hàng đến bạn. Vui lòng chú ý điện thoại để nhận hàng!`,
           });
         });
       }
@@ -850,6 +1203,203 @@ export class RoutingService {
     getTrackingGateway()?.broadcastRoutesUpdated();
 
     return updatedRoute;
+  }
+
+  /**
+   * Confirm Route Complete & Liberate Driver for Next Assignment (POST /routes/:id/complete)
+   */
+  public async confirmRouteComplete(routeId: string, userId?: string) {
+    const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    const isUuid = uuidRegex.test(routeId);
+
+    const route = await prisma.route.findFirst({
+      where: isUuid
+        ? { OR: [{ id: routeId }, { routeCode: routeId }] }
+        : { routeCode: routeId },
+    });
+
+    if (!route) {
+      throw new NotFoundException('Không tìm thấy lộ trình / chuyến đi này');
+    }
+
+    // 1. Mark all route stops as DEPARTED
+    await prisma.routeStop.updateMany({
+      where: { routeId: route.id },
+      data: { status: RouteStopStatus.DEPARTED },
+    });
+
+    // 2. Mark Route status as COMPLETED
+    const updatedRoute = await prisma.route.update({
+      where: { id: route.id },
+      data: {
+        status: RouteStatus.COMPLETED,
+        completedAt: new Date(),
+      },
+    });
+
+    // 3. Liberate Driver Vehicle Assignment (set isActive = true)
+    if (route.driverVehicleAssignmentId) {
+      await prisma.driverVehicleAssignment.update({
+        where: { id: route.driverVehicleAssignmentId },
+        data: { isActive: true },
+      });
+    }
+
+    // 4. Update Staff driver employmentStatus to ACTIVE if applicable
+    if (userId) {
+      const staffProfile = await prisma.staff.findFirst({ where: { userId } });
+      if (staffProfile) {
+        await prisma.staff.update({
+          where: { id: staffProfile.id },
+          data: { employmentStatus: DriverEmploymentStatus.ACTIVE },
+        });
+      }
+    }
+
+    getTrackingGateway()?.broadcastRoutesUpdated();
+
+    return updatedRoute;
+  }
+
+  /**
+   * Reject Route by Driver (POST /routes/:id/reject)
+   */
+  public async rejectRoute(routeId: string, userId?: string, reason?: string) {
+    const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    const isUuid = uuidRegex.test(routeId);
+
+    const route = await prisma.route.findFirst({
+      where: isUuid
+        ? { OR: [{ id: routeId }, { routeCode: routeId }] }
+        : { routeCode: routeId },
+      include: {
+        stops: true,
+        shipments: {
+          include: {
+            shipmentPackages: true,
+          },
+        },
+        driverVehicleAssignment: {
+          include: {
+            driver: true,
+          },
+        },
+      },
+    });
+
+    if (!route) {
+      throw new NotFoundException('Không tìm thấy lộ trình / chuyến đi này');
+    }
+
+    const driverStaff = userId
+      ? await prisma.staff.findFirst({ where: { userId } })
+      : route.driverVehicleAssignment?.driver;
+
+    const rejectionReason = reason || 'Tài xế từ chối nhận lộ trình gom lấy hàng';
+
+    // 1. Create RouteAdjustmentLog for audit
+    const fallbackUser = await prisma.user.findFirst();
+    await prisma.routeAdjustmentLog.create({
+      data: {
+        routeId: route.id,
+        adjustedByUserId: userId || route.driverVehicleAssignment?.driver?.userId || fallbackUser?.id || route.id,
+        oldDriverId: driverStaff?.id || null,
+        newDriverId: null,
+        adjustmentType: 'DRIVER_REJECTED',
+        reason: rejectionReason,
+      },
+    });
+
+    // 2. Update DispatchTask status to REJECTED if any
+    await prisma.dispatchTask.updateMany({
+      where: { routeId: route.id },
+      data: {
+        status: DispatchTaskStatus.REJECTED,
+        completedAt: new Date(),
+      },
+    });
+
+    // 3. Find all orders in this route to revert their status
+    const orderIds: string[] = [];
+    route.stops.forEach((s) => {
+      if (s.orderId) orderIds.push(s.orderId);
+    });
+
+    const uniqueOrderIds = Array.from(new Set(orderIds));
+    if (uniqueOrderIds.length > 0) {
+      const orders = await prisma.order.findMany({
+        where: { id: { in: uniqueOrderIds } },
+      });
+
+      const pickupOrderIds: string[] = [];
+      const deliveryOrderIds: string[] = [];
+
+      orders.forEach((o) => {
+        if (
+          o.status === OrderStatus.PICKUP_ASSIGNED ||
+          o.status === OrderStatus.PICKING ||
+          o.status === OrderStatus.READY_FOR_PICKUP
+        ) {
+          pickupOrderIds.push(o.id);
+        } else {
+          deliveryOrderIds.push(o.id);
+        }
+      });
+
+      // Revert Pickup orders to READY_FOR_PICKUP
+      if (pickupOrderIds.length > 0) {
+        await prisma.order.updateMany({
+          where: { id: { in: pickupOrderIds } },
+          data: { status: OrderStatus.READY_FOR_PICKUP },
+        });
+
+        const historyLogs = pickupOrderIds.map((orderId) => ({
+          orderId,
+          status: OrderStatus.READY_FOR_PICKUP,
+          changedByUserId: userId || null,
+          reason: `Tài xế ${driverStaff?.fullName || 'Tài xế'} đã từ chối nhận lộ trình. Lý do: ${rejectionReason}. Đơn hàng đã quay lại trạng thái Chờ lấy hàng để điều phối lại.`,
+        }));
+        await prisma.orderStatusHistory.createMany({ data: historyLogs as any });
+      }
+
+      // Revert Delivery orders to AT_HUB if any
+      if (deliveryOrderIds.length > 0) {
+        await prisma.order.updateMany({
+          where: { id: { in: deliveryOrderIds } },
+          data: { status: OrderStatus.AT_HUB },
+        });
+
+        const historyLogs = deliveryOrderIds.map((orderId) => ({
+          orderId,
+          status: OrderStatus.AT_HUB,
+          changedByUserId: userId || null,
+          reason: `Tài xế ${driverStaff?.fullName || 'Tài xế'} đã từ chối nhận lộ trình. Lý do: ${rejectionReason}. Đơn hàng đã quay lại trạng thái Tại Bưu cục để điều phối lại.`,
+        }));
+        await prisma.orderStatusHistory.createMany({ data: historyLogs as any });
+      }
+    }
+
+    // 4. Delete TrackingEvents, RouteStops, ShipmentPackages, Shipments, and Route itself so it cleanly unassigns
+    const shipmentIds = route.shipments.map((s) => s.id);
+    await prisma.trackingEvent.deleteMany({ where: { routeStop: { routeId: route.id } } });
+    if (shipmentIds.length > 0) {
+      await prisma.trackingEvent.deleteMany({ where: { shipmentId: { in: shipmentIds } } });
+      await prisma.shipmentTransfer.deleteMany({ where: { shipmentId: { in: shipmentIds } } });
+      await prisma.shipmentPackage.deleteMany({ where: { shipmentId: { in: shipmentIds } } });
+      await prisma.shipment.deleteMany({ where: { id: { in: shipmentIds } } });
+    }
+    await prisma.routeStop.deleteMany({ where: { routeId: route.id } });
+    await prisma.dispatchTask.deleteMany({ where: { routeId: route.id } });
+    await prisma.route.delete({ where: { id: route.id } });
+
+    // 5. Broadcast real-time websocket update
+    getTrackingGateway()?.broadcastRoutesUpdated();
+
+    return {
+      success: true,
+      message: `Đã từ chối và giải phóng lộ trình ${route.routeCode || route.id} thành công!`,
+      revertedOrdersCount: uniqueOrderIds.length,
+    };
   }
 }
 

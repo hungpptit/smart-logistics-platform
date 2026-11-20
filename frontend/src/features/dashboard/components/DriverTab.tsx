@@ -1,9 +1,9 @@
 import React, { useState, useEffect } from 'react';
 import { useAuth } from '../../../context/AuthContext';
 import { CONFIG } from '../../../config';
-import { 
-  Search, RefreshCw, Plus, Edit2, Trash2, ShieldAlert, AlertTriangle, 
-  Phone, ChevronLeft, ChevronRight, X, Loader2, Compass, Eye 
+import {
+  Search, RefreshCw, Plus, Edit2, Trash2, ShieldAlert, AlertTriangle,
+  Phone, ChevronLeft, ChevronRight, X, Loader2, Compass, Eye
 } from 'lucide-react';
 import { SearchableSelect } from '../../../components/ui/SearchableSelect';
 
@@ -104,6 +104,8 @@ export const DriverTab: React.FC = () => {
   const [actionLoading, setActionLoading] = useState<boolean>(false);
   const [actionError, setActionError] = useState<string | null>(null);
 
+  const isAdmin = currentUser?.roles.includes('ADMIN');
+  const isStaff = currentUser?.roles.includes('STAFF') && !isAdmin;
   const canManage = currentUser?.roles.includes('ADMIN') || currentUser?.roles.includes('STAFF') || currentUser?.permissions.includes('DRIVER_MANAGE');
 
   useEffect(() => {
@@ -192,7 +194,7 @@ export const DriverTab: React.FC = () => {
       driverType: 'HUB_DELIVERY',
       driverTypes: ['HUB_DELIVERY'],
       employmentStatus: 'ACTIVE',
-      homeFacilityId: '',
+      homeFacilityId: isStaff ? (userAssignedFacilityId || '') : (facilityFilter || ''),
       createUser: false,
       email: '',
       username: ''
@@ -218,7 +220,9 @@ export const DriverTab: React.FC = () => {
       driverType: existingTypes[0] || 'HUB_DELIVERY',
       driverTypes: existingTypes as any,
       employmentStatus: driver.employmentStatus,
-      homeFacilityId: driver.assignedFacilityId || driver.homeFacilityId || driver.assignedFacility?.id || driver.homeFacility?.id || '',
+      homeFacilityId: isStaff
+        ? (userAssignedFacilityId || '')
+        : (driver.assignedFacilityId || driver.homeFacilityId || driver.assignedFacility?.id || driver.homeFacility?.id || ''),
       createUser: false,
       email: driver.email || driver.user?.email || '',
       username: driver.user?.username || ''
@@ -239,16 +243,18 @@ export const DriverTab: React.FC = () => {
     setActionLoading(true);
     setActionError(null);
 
+    const targetFacilityId = isStaff ? userAssignedFacilityId : (formData.homeFacilityId === '' ? undefined : formData.homeFacilityId);
+
     const payload = {
       ...formData,
-      homeFacilityId: formData.homeFacilityId === '' ? undefined : formData.homeFacilityId,
+      homeFacilityId: targetFacilityId,
       username: isEditing ? undefined : formData.username,
       email: isEditing ? undefined : formData.email,
     };
 
     try {
-      const url = isEditing 
-        ? `${CONFIG.API_BASE_URL}/drivers/${selectedDriverId}` 
+      const url = isEditing
+        ? `${CONFIG.API_BASE_URL}/drivers/${selectedDriverId}`
         : `${CONFIG.API_BASE_URL}/drivers`;
       const method = isEditing ? 'PUT' : 'POST';
 
@@ -458,21 +464,20 @@ export const DriverTab: React.FC = () => {
                               {dt.driverType === 'HUB_DELIVERY'
                                 ? 'Bưu cục'
                                 : dt.driverType === 'LINEHAUL_TRANSFER'
-                                ? 'Trung chuyển'
-                                : 'Tức thì'}
+                                  ? 'Trung chuyển'
+                                  : 'Tức thì'}
                             </span>
                           ))}
                         </div>
                       </div>
                     </td>
                     <td className="p-4">
-                      <span className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[9px] font-extrabold uppercase tracking-wider ${
-                        drv.employmentStatus === 'ACTIVE'
-                          ? 'bg-green-50 text-green-700 border border-green-200'
-                          : drv.employmentStatus === 'SUSPENDED'
+                      <span className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[9px] font-extrabold uppercase tracking-wider ${drv.employmentStatus === 'ACTIVE'
+                        ? 'bg-green-50 text-green-700 border border-green-200'
+                        : drv.employmentStatus === 'SUSPENDED'
                           ? 'bg-red-50 text-red-700 border border-red-200'
                           : 'bg-gray-100 text-gray-600 border border-gray-200'
-                      }`}>
+                        }`}>
                         {drv.employmentStatus === 'ACTIVE' ? '🟢 Trực tuyến' : drv.employmentStatus === 'SUSPENDED' ? '🔴 Bị đình chỉ' : '⚪ Ngoại tuyến'}
                       </span>
                     </td>
@@ -662,17 +667,32 @@ export const DriverTab: React.FC = () => {
 
                 {/* Home Facility (Warehouse) */}
                 <div>
-                  <label className="block text-[10px] font-bold text-gray-500 uppercase mb-1">Kho / Bưu cục trực thuộc *</label>
-                  <SearchableSelect
-                    required
-                    value={formData.homeFacilityId}
-                    onChange={(val) => setFormData({ ...formData, homeFacilityId: val })}
-                    placeholder="-- Chọn kho bãi hoạt động --"
-                    options={facilities.map((fac) => ({
-                      value: fac.id,
-                      label: `${fac.facilityName} (${fac.facilityCode})`
-                    }))}
-                  />
+                  <label className="block text-[10px] font-bold text-gray-500 uppercase mb-1">
+                    Kho / Bưu cục trực thuộc <span className="text-[#bc0100]">*</span>
+                  </label>
+                  {isStaff && userAssignedFacilityId ? (
+                    <div className="space-y-1">
+                      <div className="w-full px-3 py-2 border border-slate-300 bg-slate-100 rounded text-xs text-slate-800 font-semibold flex items-center justify-between shadow-inner">
+                        <span className="truncate">
+                          {facilities.find((f) => f.id === userAssignedFacilityId)?.facilityName || 'Bưu cục phân công của bạn'}
+                        </span>
+                      </div>
+                      <p className="text-[10px] text-slate-400">
+                        * Nhân viên chỉ có quyền thêm và quản lý tài xế thuộc bưu cục mình công tác.
+                      </p>
+                    </div>
+                  ) : (
+                    <SearchableSelect
+                      required
+                      value={formData.homeFacilityId}
+                      onChange={(val) => setFormData({ ...formData, homeFacilityId: val })}
+                      placeholder="-- Chọn kho bãi hoạt động --"
+                      options={facilities.map((fac) => ({
+                        value: fac.id,
+                        label: `${fac.facilityName} (${fac.facilityCode})`
+                      }))}
+                    />
+                  )}
                 </div>
 
                 {/* License class */}
@@ -827,18 +847,17 @@ export const DriverTab: React.FC = () => {
                 <div>
                   <h4 className="font-bold text-sm text-gray-800">{selectedDriverDetail.fullName}</h4>
                   <p className="text-[10px] font-mono text-gray-500 mt-0.5">Mã số: {selectedDriverDetail.employeeCode}</p>
-                  <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[9px] font-extrabold mt-1.5 uppercase ${
-                    selectedDriverDetail.employmentStatus === 'ACTIVE'
-                      ? 'bg-green-50 text-green-700 border border-green-200'
-                      : selectedDriverDetail.employmentStatus === 'SUSPENDED'
+                  <span className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[9px] font-extrabold mt-1.5 uppercase ${selectedDriverDetail.employmentStatus === 'ACTIVE'
+                    ? 'bg-green-50 text-green-700 border border-green-200'
+                    : selectedDriverDetail.employmentStatus === 'SUSPENDED'
                       ? 'bg-red-50 text-red-700 border border-red-200'
                       : 'bg-gray-100 text-gray-600 border border-gray-200'
-                  }`}>
+                    }`}>
                     {selectedDriverDetail.employmentStatus === 'ACTIVE'
-                      ? 'Đang hoạt động'
+                      ? '🟢 Trực tuyến (Sẵn sàng)'
                       : selectedDriverDetail.employmentStatus === 'SUSPENDED'
-                      ? 'Đình chỉ'
-                      : 'Ngoại tuyến'}
+                        ? '🔴 Bị đình chỉ'
+                        : '⚪ Ngoại tuyến (Chưa bật ca)'}
                   </span>
                 </div>
               </div>
@@ -901,7 +920,7 @@ export const DriverTab: React.FC = () => {
 
               {/* Grid 3: Account Credentials */}
               <div>
-                <h4 className="text-[10px] font-bold text-gray-400 uppercase mb-3 tracking-wider">Tài khoản đăng nhập</h4>
+                <h4 className="text-[10px] font-bold text-gray-400 uppercase mb-3 tracking-wider">Tài khoản đăng nhập hệ thống</h4>
                 <div className="grid grid-cols-2 gap-4 bg-gray-50/50 p-4 rounded border border-gray-100">
                   {selectedDriverDetail.user ? (
                     <>
@@ -910,19 +929,18 @@ export const DriverTab: React.FC = () => {
                         <span className="font-semibold text-gray-800">{selectedDriverDetail.user.username}</span>
                       </div>
                       <div>
-                        <span className="block text-[9px] font-bold text-gray-400 uppercase">Email</span>
+                        <span className="block text-[9px] font-bold text-gray-400 uppercase">Email liên kết</span>
                         <span className="font-semibold text-gray-800 break-all">
                           {selectedDriverDetail.email || selectedDriverDetail.user?.email || 'Chưa liên kết'}
                         </span>
                       </div>
                       <div className="col-span-2">
-                        <span className="block text-[9px] font-bold text-gray-400 uppercase">Trạng thái tài khoản</span>
-                        <span className={`inline-block px-2 py-0.5 rounded-full text-[9px] font-extrabold mt-1 uppercase ${
-                          selectedDriverDetail.user.status === 'ACTIVE'
-                            ? 'bg-green-50 text-green-700 border border-green-200'
-                            : 'bg-red-50 text-red-700 border border-red-200'
-                        }`}>
-                          {selectedDriverDetail.user.status === 'ACTIVE' ? 'Đang hoạt động' : 'Tạm khóa / Vô hiệu hóa'}
+                        <span className="block text-[9px] font-bold text-gray-400 uppercase">Tình trạng tài khoản</span>
+                        <span className={`inline-block px-2.5 py-0.5 rounded-full text-[9px] font-extrabold mt-1 uppercase ${selectedDriverDetail.user.status === 'ACTIVE'
+                          ? 'bg-green-50 text-green-700 border border-green-200'
+                          : 'bg-red-50 text-red-700 border border-red-200'
+                          }`}>
+                          {selectedDriverDetail.user.status === 'ACTIVE' ? 'Đã kích hoạt' : 'Bị khóa'}
                         </span>
                       </div>
                     </>

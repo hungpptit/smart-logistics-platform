@@ -7,7 +7,7 @@ export class RoutingController {
 
   public optimize = async (req: Request, res: Response, next: NextFunction) => {
     try {
-      const { facilityId } = req.body;
+      const { facilityId, routeType = 'ALL', preview = false } = req.body;
       const creatorId = (req as any).user?.id;
 
       if (!facilityId) {
@@ -26,16 +26,20 @@ export class RoutingController {
         if (staffProfile && staffProfile.assignedFacilityId !== facilityId) {
           return res.status(403).json({
             success: false,
-            message: '❌ Bạn chỉ có quyền kích hoạt AI gom cụm tại Bưu cục được phân công quản lý!',
+            message: 'Bạn chỉ có quyền kích hoạt AI gom cụm tại Bưu cục được phân công quản lý!',
           });
         }
       }
 
-      const routes = await this.routingService.optimizeRoutesForFacility(facilityId, creatorId);
+      const isPreview = Boolean(preview);
+      const routes = await this.routingService.optimizeRoutesForFacility(facilityId, creatorId, routeType, isPreview);
 
+      const typeDesc = routeType === 'PICKUP' ? 'Lấy Hàng' : routeType === 'DELIVERY' ? 'Giao Hàng' : 'Cờ Kép Lấy & Giao';
       return res.status(200).json({
         success: true,
-        message: 'Tối ưu lộ trình và điều phối tài xế thành công',
+        message: isPreview
+          ? `Tính toán xem trước lộ trình AI (${typeDesc}) thành công (Chưa lưu vào DB)`
+          : `Tối ưu lộ trình AI (${typeDesc}) và lưu vào hệ thống thành công`,
         data: routes,
       });
     } catch (error) {
@@ -48,9 +52,21 @@ export class RoutingController {
       const { status, facilityId, driverId } = req.query;
       const user = (req as any).user;
 
+      let filterFacilityId = facilityId as string;
       let filterDriverId = driverId as string;
-      const isDriverOnly = (user?.roles?.includes('DRIVER') || user?.roles?.includes('LINEHAUL_TRANSFER') || user?.roles?.includes('SHIPPER')) && !user?.roles?.includes('ADMIN') && !user?.roles?.includes('STAFF') && !user?.roles?.includes('DISPATCHER');
-      if (!filterDriverId && user?.id && isDriverOnly) {
+
+      const isAdmin = user?.roles?.includes('ADMIN');
+      const isStaff = user?.roles?.includes('STAFF') && !isAdmin;
+      const isDriver = user?.roles?.includes('SHIPPER') || user?.roles?.includes('DRIVER') || user?.roles?.includes('LINEHAUL_TRANSFER');
+
+      if (isStaff && user?.id) {
+        const staffProfile = await prisma.staff.findUnique({
+          where: { userId: user.id },
+        });
+        if (staffProfile?.assignedFacilityId) {
+          filterFacilityId = staffProfile.assignedFacilityId; // Khóa chặt phạm vi kho quản lý của Staff
+        }
+      } else if (isDriver && !isAdmin && user?.id) {
         const driverProfile = await prisma.staff.findFirst({
           where: { userId: user.id },
         });
@@ -61,7 +77,7 @@ export class RoutingController {
 
       const routes = await this.routingService.getAllRoutes({
         status: status as string,
-        facilityId: facilityId as string,
+        facilityId: filterFacilityId,
         driverId: filterDriverId,
       });
 
@@ -101,7 +117,7 @@ export class RoutingController {
         if (staffProfile && staffProfile.assignedFacilityId !== facilityId) {
           return res.status(403).json({
             success: false,
-            message: '❌ Bạn chỉ có quyền hoàn tác dữ liệu AI tại Bưu cục được phân công quản lý!',
+            message: 'Bạn chỉ có quyền hoàn tác dữ liệu AI tại Bưu cục được phân công quản lý!',
           });
         }
       }
@@ -128,6 +144,41 @@ export class RoutingController {
       return res.status(200).json({
         success: true,
         message: '✅ Đã xác nhận quét mã Sọt và chuyển các đơn hàng sang Đang đi giao (OUT_FOR_DELIVERY)',
+        data: result,
+      });
+    } catch (error) {
+      next(error);
+    }
+  };
+
+  public completeRoute = async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const { id } = req.params;
+      const userId = (req as any).user?.id;
+
+      const result = await this.routingService.confirmRouteComplete(id, userId);
+
+      return res.status(200).json({
+        success: true,
+        message: '🎉 Chốt hoàn thành chuyến đi thành công! Tài xế đã sẵn sàng nhận lộ trình mới từ bưu cục.',
+        data: result,
+      });
+    } catch (error) {
+      next(error);
+    }
+  };
+
+  public rejectRoute = async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const { id } = req.params;
+      const { reason } = req.body || {};
+      const userId = (req as any).user?.id;
+
+      const result = await this.routingService.rejectRoute(id, userId, reason);
+
+      return res.status(200).json({
+        success: true,
+        message: result.message,
         data: result,
       });
     } catch (error) {

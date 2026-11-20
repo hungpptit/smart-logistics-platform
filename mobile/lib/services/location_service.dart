@@ -1,7 +1,7 @@
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
-import '../core/config/app_config.dart';
+import '../core/constants/api_constants.dart';
 import 'auth_service.dart';
 
 class AddressPrediction {
@@ -38,7 +38,7 @@ class LocationService {
     // 1. Call Backend API (/locations/autocomplete)
     try {
       final token = await AuthService.getToken();
-      final uri = Uri.parse('${AppConfig.baseUrl}/locations/autocomplete?input=${Uri.encodeComponent(input)}');
+      final uri = Uri.parse(ApiConstants.locationAutocomplete(input));
       debugPrint('📡 [Autocomplete] Gọi backend: $uri');
       final response = await http.get(
         uri,
@@ -112,7 +112,7 @@ class LocationService {
   static Future<List<Map<String, dynamic>>> fetchProvinces() async {
     try {
       final token = await AuthService.getToken();
-      final uri = Uri.parse('${AppConfig.baseUrl}/locations/provinces');
+      final uri = Uri.parse(ApiConstants.locationProvinces);
       debugPrint('📡 [Provinces] Gọi API Backend: GET $uri');
       debugPrint('🔑 [Provinces] Token: ${token != null ? "có token" : "KHÔNG có token"}');
       final response = await http.get(
@@ -134,9 +134,8 @@ class LocationService {
           debugPrint('⚠️ [Provinces] Backend trả về rỗng/lỗi: ${response.body.substring(0, response.body.length.clamp(0, 300))}');
         }
       } else if (response.statusCode == 401) {
-        debugPrint('🔐 [Provinces] Token hết hạn (401) - Đang xóa token cũ...');
-        await AuthService.clearAuthData();
-        debugPrint('🔐 [Provinces] Đã xóa token. Vui lòng đăng nhập lại!');
+        debugPrint('🔐 [Provinces] Token 401 - Đang thử làm mới token...');
+        await AuthService.tryRefreshToken();
       } else {
         debugPrint('❌ [Provinces] HTTP lỗi ${response.statusCode}: ${response.body.substring(0, response.body.length.clamp(0, 300))}');
       }
@@ -204,7 +203,7 @@ class LocationService {
   static Future<List<Map<String, dynamic>>> fetchWards(String provinceCode, [String? districtCode]) async {
     try {
       final token = await AuthService.getToken();
-      final uri = Uri.parse('${AppConfig.baseUrl}/locations/provinces/$provinceCode/wards');
+      final uri = Uri.parse(ApiConstants.locationWards(provinceCode));
       debugPrint('📡 [Wards] Gọi API Backend: GET $uri');
       debugPrint('🔑 [Wards] Token: ${token != null ? "có token" : "KHÔNG có token"}');
       final response = await http.get(
@@ -226,9 +225,8 @@ class LocationService {
           debugPrint('⚠️ [Wards] Backend trả về rỗng/lỗi: ${response.body.substring(0, response.body.length.clamp(0, 300))}');
         }
       } else if (response.statusCode == 401) {
-        debugPrint('🔐 [Wards] Token hết hạn (401) - Đang xóa token cũ...');
-        await AuthService.clearAuthData();
-        debugPrint('🔐 [Wards] Đã xóa token. Vui lòng đăng nhập lại!');
+        debugPrint('🔐 [Wards] Token 401 - Đang thử làm mới token...');
+        await AuthService.tryRefreshToken();
       } else {
         debugPrint('❌ [Wards] HTTP lỗi ${response.statusCode}: ${response.body.substring(0, response.body.length.clamp(0, 300))}');
       }
@@ -502,7 +500,7 @@ class LocationService {
   static Future<Map<String, dynamic>?> fetchPlaceDetail(String placeId) async {
     try {
       final token = await AuthService.getToken();
-      final uri = Uri.parse('${AppConfig.baseUrl}/locations/place-detail?placeId=$placeId');
+      final uri = Uri.parse(ApiConstants.locationPlaceDetail(placeId));
       final response = await http.get(
         uri,
         headers: {

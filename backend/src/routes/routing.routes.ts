@@ -116,4 +116,16 @@ router.post(
   routingController.startRoute
 );
 
+router.post(
+  '/:id/complete',
+  requireRoles(['ADMIN', 'STAFF', 'SHIPPER', 'DRIVER', 'LINEHAUL_TRANSFER']),
+  routingController.completeRoute
+);
+
+router.post(
+  '/:id/reject',
+  requireRoles(['ADMIN', 'STAFF', 'SHIPPER', 'DRIVER', 'LINEHAUL_TRANSFER']),
+  routingController.rejectRoute
+);
+
 export default router;

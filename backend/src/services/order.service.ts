@@ -3,7 +3,7 @@ import { GeocodingService } from './geocoding.service';
 import { PricingService } from './pricing/pricing.service';
 import { CreateOrderDto, UpdateOrderStatusDto } from '../dtos/order.dto';
 import { BadRequestException, NotFoundException, ForbiddenException } from '../middlewares/error.middleware';
-import { OrderStatus, PaymentStatus } from '@prisma/client';
+import { OrderStatus, PaymentStatus, CustomerAddressType, RouteStopStatus, RouteStatus } from '@prisma/client';
 import { resolveAddressDetails } from '../utils/address-resolver';
 
 export class OrderService {
@@ -72,25 +72,59 @@ export class OrderService {
     } else if (dto.pickupAddress) {
       // Resolve address details using administrative unit database
       const resolved = await resolveAddressDetails(dto.pickupAddress);
+      const cleanLine1 = dto.pickupAddress.addressLine1.trim();
 
-      // Geocode address
-      const rawAddr = `${dto.pickupAddress.addressLine1}, ${resolved.ward}, ${resolved.province}`;
-      const geocoded = await this.geocodingService.geocode(rawAddr);
-      pickupLat = dto.pickupAddress.latitude ?? geocoded.latitude;
-      pickupLon = dto.pickupAddress.longitude ?? geocoded.longitude;
-      pickupAddrSnapshot = geocoded.formattedAddress || dto.pickupAddress.addressLine1;
-
-      // Save new address
-      const newAddr = await prisma.address.create({
-        data: {
-          addressLine1: dto.pickupAddress.addressLine1,
-          country: dto.pickupAddress.country || 'Vietnam',
-          latitude: pickupLat,
-          longitude: pickupLon,
-          wardCode: resolved.wardCode,
+      // Check if this customer already has this warehouse address saved
+      const existingCustomerAddr = await prisma.customerAddress.findFirst({
+        where: {
+          customerId,
+          address: {
+            addressLine1: { equals: cleanLine1, mode: 'insensitive' },
+            wardCode: resolved.wardCode,
+          },
         },
+        include: { address: true },
       });
-      resolvedPickupAddressId = newAddr.id;
+
+      if (existingCustomerAddr && existingCustomerAddr.address) {
+        resolvedPickupAddressId = existingCustomerAddr.address.id;
+        pickupLat = existingCustomerAddr.address.latitude;
+        pickupLon = existingCustomerAddr.address.longitude;
+        pickupAddrSnapshot = existingCustomerAddr.address.addressLine1;
+      } else {
+        // Check if address already exists globally in address table
+        const existingAddress = await prisma.address.findFirst({
+          where: {
+            addressLine1: { equals: cleanLine1, mode: 'insensitive' },
+            wardCode: resolved.wardCode,
+          },
+        });
+
+        if (existingAddress) {
+          resolvedPickupAddressId = existingAddress.id;
+          pickupLat = existingAddress.latitude;
+          pickupLon = existingAddress.longitude;
+          pickupAddrSnapshot = existingAddress.addressLine1;
+        } else {
+          // Geocode address
+          const rawAddr = `${cleanLine1}, ${resolved.ward}, ${resolved.province}`;
+          const geocoded = await this.geocodingService.geocode(rawAddr);
+          pickupLat = dto.pickupAddress.latitude ?? geocoded.latitude;
+          pickupLon = dto.pickupAddress.longitude ?? geocoded.longitude;
+          pickupAddrSnapshot = geocoded.formattedAddress || cleanLine1;
+
+          const newAddr = await prisma.address.create({
+            data: {
+              addressLine1: cleanLine1,
+              country: dto.pickupAddress.country || 'Vietnam',
+              latitude: pickupLat,
+              longitude: pickupLon,
+              wardCode: resolved.wardCode,
+            },
+          });
+          resolvedPickupAddressId = newAddr.id;
+        }
+      }
     } else {
       throw new BadRequestException('Vui lòng chọn hoặc điền địa chỉ lấy hàng');
     }
@@ -113,25 +147,40 @@ export class OrderService {
     } else if (dto.deliveryAddress) {
       // Resolve address details using administrative unit database
       const resolved = await resolveAddressDetails(dto.deliveryAddress);
+      const cleanLine1 = dto.deliveryAddress.addressLine1.trim();
 
-      // Geocode address
-      const rawAddr = `${dto.deliveryAddress.addressLine1}, ${resolved.ward}, ${resolved.province}`;
-      const geocoded = await this.geocodingService.geocode(rawAddr);
-      deliveryLat = dto.deliveryAddress.latitude ?? geocoded.latitude;
-      deliveryLon = dto.deliveryAddress.longitude ?? geocoded.longitude;
-      deliveryAddrSnapshot = geocoded.formattedAddress || dto.deliveryAddress.addressLine1;
-
-      // Save new address
-      const newAddr = await prisma.address.create({
-        data: {
-          addressLine1: dto.deliveryAddress.addressLine1,
-          country: dto.deliveryAddress.country || 'Vietnam',
-          latitude: deliveryLat,
-          longitude: deliveryLon,
+      // Check if address already exists in address table
+      const existingAddress = await prisma.address.findFirst({
+        where: {
+          addressLine1: { equals: cleanLine1, mode: 'insensitive' },
           wardCode: resolved.wardCode,
         },
       });
-      resolvedDeliveryAddressId = newAddr.id;
+
+      if (existingAddress) {
+        resolvedDeliveryAddressId = existingAddress.id;
+        deliveryLat = existingAddress.latitude;
+        deliveryLon = existingAddress.longitude;
+        deliveryAddrSnapshot = existingAddress.addressLine1;
+      } else {
+        // Geocode address
+        const rawAddr = `${cleanLine1}, ${resolved.ward}, ${resolved.province}`;
+        const geocoded = await this.geocodingService.geocode(rawAddr);
+        deliveryLat = dto.deliveryAddress.latitude ?? geocoded.latitude;
+        deliveryLon = dto.deliveryAddress.longitude ?? geocoded.longitude;
+        deliveryAddrSnapshot = geocoded.formattedAddress || cleanLine1;
+
+        const newAddr = await prisma.address.create({
+          data: {
+            addressLine1: cleanLine1,
+            country: dto.deliveryAddress.country || 'Vietnam',
+            latitude: deliveryLat,
+            longitude: deliveryLon,
+            wardCode: resolved.wardCode,
+          },
+        });
+        resolvedDeliveryAddressId = newAddr.id;
+      }
     } else {
       throw new BadRequestException('Vui lòng chọn hoặc điền địa chỉ giao hàng');
     }
@@ -145,9 +194,6 @@ export class OrderService {
         `Dịch vụ giao hàng Hỏa tốc chỉ hỗ trợ giao hàng trong phạm vi bán kính tối đa 20km. Khoảng cách hiện tại của bạn là ${distanceKm.toFixed(2)} km.`
       );
     }
-
-    // Giả định tốc độ trung bình 30km/h để tính thời gian di chuyển dự kiến (phút)
-    const durationMin = Math.ceil((distanceKm / 30) * 60) + 15; // + 15 phút thời gian chuẩn bị/xử lý
 
     // 4. Snapshot sender and receiver contact names and phones
     let resolvedSenderName = '';
@@ -190,23 +236,35 @@ export class OrderService {
       if (pkg.isFragile) isFragile = true;
     });
 
-    // 6. Calculate Pricing
+    // 6. Calculate Pricing and Dynamic ETA
+    const pickupAddrObj = resolvedPickupAddressId
+      ? await prisma.address.findUnique({ where: { id: resolvedPickupAddressId } })
+      : null;
+    const deliveryAddrObj = resolvedDeliveryAddressId
+      ? await prisma.address.findUnique({ where: { id: resolvedDeliveryAddressId } })
+      : null;
+
     const pricing = await this.pricingService.calculatePrice(
       dto.serviceCode,
       distanceKm,
       totalChargeableWeight,
       isFragile,
-      dto.codAmount || 0
+      dto.codAmount || 0,
+      pickupAddrObj?.wardCode || undefined,
+      deliveryAddrObj?.wardCode || undefined,
+      { lat: pickupLat, lng: pickupLon },
+      { lat: deliveryLat, lng: deliveryLon }
     );
+
+    // Thời gian giao hàng dự kiến (phút) chuẩn hóa lấy từ giờ cam kết của gói dịch vụ
+    const durationMin = Math.round(pricing.estimatedDeliveryHours * 60);
 
     // 7. Generate order code
     const count = await prisma.order.count();
     const orderCode = `ORD-${Date.now().toString().slice(-4)}${String(count + 1).padStart(6, '0')}`;
 
-    // Estimated delivery date based on service hours
-    const service = await prisma.service.findUnique({ where: { serviceCode: dto.serviceCode } });
-    const estDeliveryDate = new Date();
-    estDeliveryDate.setHours(estDeliveryDate.getHours() + (service?.estimatedDeliveryHours || 24));
+    // Estimated delivery date calculated dynamically from pricing service
+    const estDeliveryDate = pricing.estimatedDeliveryDate ? new Date(pricing.estimatedDeliveryDate) : new Date(Date.now() + 24 * 60 * 60 * 1000);
 
     // Resolve origin and destination facilities based on distance
     const originFacilityId = await this.findNearestFacility(pickupLat, pickupLon);
@@ -293,15 +351,47 @@ export class OrderService {
         },
       });
 
+      // Ensure customer_addresses table has contactName & contactPhone for (customerId, resolvedPickupAddressId)
+      if (customerId && resolvedPickupAddressId && resolvedSenderName) {
+        await tx.customerAddress.upsert({
+          where: {
+            customerId_addressId: {
+              customerId,
+              addressId: resolvedPickupAddressId,
+            },
+          },
+          create: {
+            customerId,
+            addressId: resolvedPickupAddressId,
+            addressType: CustomerAddressType.WAREHOUSE,
+            contactName: resolvedSenderName,
+            contactPhone: resolvedSenderPhone,
+          },
+          update: {
+            contactName: resolvedSenderName,
+            contactPhone: resolvedSenderPhone,
+          },
+        });
+      }
+
       // Fetch newly created order details to return
-      return await tx.order.findUnique({
+      const createdOrder = await tx.order.findUnique({
         where: { id: order.id },
         include: {
+          customer: true,
+          service: true,
           package: true,
           payment: true,
           statusHistory: true,
+          pickupAddress: {
+            include: {
+              customerAddresses: true,
+            },
+          },
         },
       });
+
+      return this.formatOrderWithSenderInfo(createdOrder);
     });
   }
 
@@ -351,24 +441,32 @@ export class OrderService {
       const facilityOrConditions: any[] = [];
 
       if (filterScope === 'CURRENT') {
-        facilityOrConditions.push({ package: { currentFacilityId: targetFacilityId } });
+        // Chỉ lấy các đơn hàng THỰC SỰ ĐANG CÓ MẶT TẠI KHO (chưa xuất bến, không đang trên đường IN_TRANSIT hay đã giao)
+        const atFacilityStatuses = [
+          OrderStatus.CREATED,
+          OrderStatus.READY_FOR_PICKUP,
+          OrderStatus.PICKING,
+          OrderStatus.PICKUP_ASSIGNED,
+          OrderStatus.PICKED_UP,
+          OrderStatus.ARRIVED_ORIGIN_FACILITY,
+          OrderStatus.AT_HUB,
+          OrderStatus.READY_FOR_DISPATCH,
+        ];
+
         facilityOrConditions.push({
-          package: {
-            warehouseScans: {
-              some: { facilityId: targetFacilityId },
-            },
-          },
-          status: OrderStatus.AT_HUB,
+          package: { currentFacilityId: targetFacilityId },
+          status: { in: atFacilityStatuses },
         });
         facilityOrConditions.push({
           originFacilityId: targetFacilityId,
-          status: { in: [OrderStatus.CREATED, OrderStatus.READY_FOR_PICKUP, OrderStatus.PICKING, OrderStatus.PICKUP_ASSIGNED, OrderStatus.PICKED_UP, OrderStatus.ARRIVED_ORIGIN_FACILITY] },
+          status: { in: [OrderStatus.CREATED, OrderStatus.READY_FOR_PICKUP, OrderStatus.PICKING, OrderStatus.PICKUP_ASSIGNED, OrderStatus.PICKED_UP, OrderStatus.ARRIVED_ORIGIN_FACILITY, OrderStatus.AT_HUB] },
         });
         facilityOrConditions.push({
           destinationFacilityId: targetFacilityId,
-          status: { in: [OrderStatus.AT_HUB, OrderStatus.READY_FOR_DISPATCH, OrderStatus.OUT_FOR_DELIVERY] },
+          status: { in: [OrderStatus.AT_HUB, OrderStatus.READY_FOR_DISPATCH] },
         });
       } else {
+        // TẤT CẢ LỊCH SỬ ĐƠN KHO: Xuất phát từ kho này, đến kho này, hoặc từng trung chuyển qua kho này
         facilityOrConditions.push({ originFacilityId: targetFacilityId });
         facilityOrConditions.push({ destinationFacilityId: targetFacilityId });
         facilityOrConditions.push({ package: { currentFacilityId: targetFacilityId } });
@@ -379,11 +477,6 @@ export class OrderService {
             },
           },
         });
-      }
-
-      // Only show orders created by this user as fallback if they are STAFF
-      if (!userRoles.includes('ADMIN')) {
-        facilityOrConditions.push({ createdBy: userId });
       }
 
       andConditions.push({
@@ -423,18 +516,43 @@ export class OrderService {
           payment: true,
           originFacility: true,
           destinationFacility: true,
+          pickupAddress: {
+            include: {
+              customerAddresses: true,
+            },
+          },
         },
       }),
     ]);
 
+    const formattedOrders = orders.map((o) => this.formatOrderWithSenderInfo(o));
+
     return {
-      orders,
+      orders: formattedOrders,
       pagination: {
         total,
         page,
         limit,
         totalPages: Math.ceil(total / limit),
       },
+    };
+  }
+
+  /**
+   * Helper to format order output by JOINing customer_addresses for senderName & senderPhone
+   */
+  private formatOrderWithSenderInfo(order: any) {
+    if (!order) return order;
+    const matchingCustAddr = order.pickupAddress?.customerAddresses?.find(
+      (ca: any) => ca.customerId === order.customerId
+    );
+    const senderName = matchingCustAddr?.contactName || order.customer?.fullName || 'Người gửi';
+    const senderPhone = matchingCustAddr?.contactPhone || order.customer?.phone || 'N/A';
+
+    return {
+      ...order,
+      senderName,
+      senderPhone,
     };
   }
 
@@ -448,11 +566,11 @@ export class OrderService {
       where: isUuid
         ? { OR: [{ id: idOrCode }, { orderCode: idOrCode }, { package: { id: idOrCode } }] }
         : {
-            OR: [
-              { orderCode: idOrCode },
-              { package: { packageCode: idOrCode } },
-            ],
-          },
+          OR: [
+            { orderCode: idOrCode },
+            { package: { packageCode: idOrCode } },
+          ],
+        },
       include: {
         customer: true,
         service: true,
@@ -465,8 +583,79 @@ export class OrderService {
           },
         },
         payment: true,
-        originFacility: true,
-        destinationFacility: true,
+        originFacility: {
+          include: {
+            facilityType: true,
+            province: {
+              include: {
+                administrativeRegion: true,
+              },
+            },
+            address: {
+              include: {
+                wardRelation: {
+                  include: {
+                    province: {
+                      include: {
+                        administrativeRegion: true,
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+        destinationFacility: {
+          include: {
+            facilityType: true,
+            province: {
+              include: {
+                administrativeRegion: true,
+              },
+            },
+            address: {
+              include: {
+                wardRelation: {
+                  include: {
+                    province: {
+                      include: {
+                        administrativeRegion: true,
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+        pickupAddress: {
+          include: {
+            customerAddresses: true,
+            wardRelation: {
+              include: {
+                province: {
+                  include: {
+                    administrativeRegion: true,
+                  },
+                },
+              },
+            },
+          },
+        },
+        deliveryAddress: {
+          include: {
+            wardRelation: {
+              include: {
+                province: {
+                  include: {
+                    administrativeRegion: true,
+                  },
+                },
+              },
+            },
+          },
+        },
         statusHistory: {
           orderBy: { createdAt: 'asc' },
           include: {
@@ -536,7 +725,7 @@ export class OrderService {
       }
     }
 
-    return order;
+    return this.formatOrderWithSenderInfo(order);
   }
 
   /**
@@ -631,6 +820,64 @@ export class OrderService {
           reason: dto.reason || `Cập nhật trạng thái đơn hàng sang ${dto.status}`,
         },
       });
+
+      // If order is completed/picked up/delivered, update linked RouteStops and check if Route is completed
+      if (['PICKED_UP', 'DELIVERED', 'COMPLETED', 'ARRIVED_ORIGIN_FACILITY'].includes(dto.status)) {
+        const linkedStops = await tx.routeStop.findMany({
+          where: {
+            OR: [
+              { orderId: order.id },
+              {
+                shipment: {
+                  shipmentPackages: {
+                    some: { package: { orderId: order.id } },
+                  },
+                },
+              },
+            ],
+          },
+          select: { id: true, routeId: true },
+        });
+
+        if (linkedStops.length > 0) {
+          const stopIds = linkedStops.map((s) => s.id);
+          await tx.routeStop.updateMany({
+            where: { id: { in: stopIds } },
+            data: {
+              status: RouteStopStatus.DEPARTED,
+            },
+          });
+
+          const routeIds = Array.from(new Set(linkedStops.map((s) => s.routeId).filter(Boolean)));
+          // Route status will be explicitly set to COMPLETED when the driver taps 'CHỐT HOÀN THÀNH CHUYẾN ĐI' via routing.service confirmRouteComplete
+        }
+      } else if (['PICK_FAILED', 'DELIVERY_FAILED'].includes(dto.status)) {
+        const linkedStops = await tx.routeStop.findMany({
+          where: {
+            OR: [
+              { orderId: order.id },
+              {
+                shipment: {
+                  shipmentPackages: {
+                    some: { package: { orderId: order.id } },
+                  },
+                },
+              },
+            ],
+          },
+          select: { id: true, routeId: true },
+        });
+
+        if (linkedStops.length > 0) {
+          const stopIds = linkedStops.map((s) => s.id);
+          await tx.routeStop.updateMany({
+            where: { id: { in: stopIds } },
+            data: {
+              status: RouteStopStatus.FAILED,
+            },
+          });
+        }
+      }
 
       return updatedOrder;
     });
@@ -836,13 +1083,13 @@ export class OrderService {
       where: isUuid
         ? { OR: [{ id: cleanCode }, { orderCode: cleanCode }, { orderCode: baseCode }, { package: { id: cleanCode } }] }
         : {
-            OR: [
-              { orderCode: cleanCode },
-              { orderCode: baseCode },
-              { package: { packageCode: cleanCode } },
-              { package: { packageCode: baseCode } },
-            ],
-          },
+          OR: [
+            { orderCode: cleanCode },
+            { orderCode: baseCode },
+            { package: { packageCode: cleanCode } },
+            { package: { packageCode: baseCode } },
+          ],
+        },
       include: {
         package: {
           include: {
@@ -856,13 +1103,32 @@ export class OrderService {
       throw new NotFoundException(`Không tìm thấy đơn hàng với mã [${orderCode}]`);
     }
 
-    const zone = await prisma.facilityZone.findUnique({
-      where: { id: zoneId },
-      include: { facility: true },
-    });
+    let zone = zoneId
+      ? await prisma.facilityZone.findUnique({
+        where: { id: zoneId },
+        include: { facility: true },
+      })
+      : null;
 
     if (!zone) {
-      throw new NotFoundException('Không tìm thấy Phân Khu Kho');
+      // Smart Auto Routing: Check Intra-Ward vs Outbound Transfer
+      const isIntraWard = order.originFacilityId && order.destinationFacilityId && order.originFacilityId === order.destinationFacilityId;
+      const targetZoneCode = isIntraWard ? 'ZONE-W-LOCAL-DELIVERY' : 'ZONE-W-PROVINCE-DISPATCH';
+
+      const staff = userId ? await prisma.staff.findUnique({ where: { userId } }) : null;
+      const staffFacId = staff?.assignedFacilityId || order.originFacilityId;
+
+      zone = (await prisma.facilityZone.findFirst({
+        where: {
+          ...(staffFacId ? { facilityId: staffFacId } : {}),
+          zoneCode: targetZoneCode,
+        },
+        include: { facility: true },
+      })) || (await prisma.facilityZone.findFirst({ include: { facility: true } }));
+    }
+
+    if (!zone) {
+      throw new NotFoundException('Không tìm thấy Phân Khu Kho phù hợp');
     }
 
     const activeToteCode = toteCode || `TOTE-${zone.zoneCode}-001`;
@@ -910,8 +1176,9 @@ export class OrderService {
       }
     }
 
+    let activeToteBagId: string | null = null;
     if (activeToteCode) {
-      await prisma.toteBag.upsert({
+      const tote = await prisma.toteBag.upsert({
         where: { toteCode: activeToteCode },
         update: {
           facilityId: zone.facilityId,
@@ -924,12 +1191,21 @@ export class OrderService {
           status: 'OPEN',
         },
       });
+      activeToteBagId = tote.id;
     }
+
+    // Clean up previous tote scans for this package so it is removed from any old tote
+    await prisma.warehouseScan.deleteMany({
+      where: {
+        packageId: pkgId,
+        toteBagId: { not: activeToteBagId },
+      },
+    });
 
     const existingScan = await prisma.warehouseScan.findFirst({
       where: {
         packageId: pkgId,
-        toteCode: activeToteCode,
+        toteBagId: activeToteBagId,
       },
     });
 
@@ -940,7 +1216,7 @@ export class OrderService {
           shipmentId: targetShipmentId,
           facilityId: zone.facilityId,
           scannedBy: userId || order.customerId,
-          toteCode: activeToteCode,
+          toteBagId: activeToteBagId,
           scannedAt: new Date(),
         },
       });
@@ -951,28 +1227,26 @@ export class OrderService {
           shipmentId: targetShipmentId,
           facilityId: zone.facilityId,
           scannedBy: userId || order.customerId,
-          toteCode: activeToteCode,
+          toteBagId: activeToteBagId,
         },
       });
     }
 
-    const existingHistory = await prisma.orderStatusHistory.findFirst({
-      where: {
-        orderId: order.id,
-        reason: { contains: activeToteCode },
-      },
+    const targetStatus = OrderStatus.AT_HUB;
+
+    await prisma.order.update({
+      where: { id: order.id },
+      data: { status: targetStatus },
     });
 
-    if (!existingHistory) {
-      await prisma.orderStatusHistory.create({
-        data: {
-          orderId: order.id,
-          status: OrderStatus.ARRIVED_ORIGIN_FACILITY,
-          changedByUserId: userId,
-          reason: `Hàng hóa đã phân loại và lưu kho tại ${zone.facility?.facilityName || 'Bưu cục phân phối'}`,
-        },
-      });
-    }
+    await prisma.orderStatusHistory.create({
+      data: {
+        orderId: order.id,
+        status: targetStatus,
+        changedByUserId: userId,
+        reason: `Bưu kiện đã được phân loại vào ${zone.zoneName} (${zone.zoneCode}) tại ${zone.facility?.facilityName || 'Kho trung chuyển'}`,
+      },
+    });
 
     return {
       orderCode: order.orderCode,
@@ -987,7 +1261,9 @@ export class OrderService {
    * Get recent sorting scans for current facility / staff with active toteCode
    */
   public async getSortingHistory(userId: string, facilityId?: string) {
-    const whereCondition: any = {};
+    const whereCondition: any = {
+      packageId: { not: null },
+    };
 
     if (facilityId) {
       whereCondition.facilityId = facilityId;
@@ -1000,7 +1276,7 @@ export class OrderService {
       take: 50,
       orderBy: { scannedAt: 'desc' },
       include: {
-        shipment: true,
+        toteBag: true,
         package: {
           include: {
             order: true,
@@ -1012,20 +1288,25 @@ export class OrderService {
 
     const uniqueMap = new Map<string, any>();
     for (const s of scans) {
-      const code = s.shipment?.shipmentCode || s.package?.order?.orderCode || s.package?.packageCode || 'N/A';
-      if (!uniqueMap.has(code)) {
-        uniqueMap.set(code, {
+      if (!s.package) continue;
+      const orderCode = s.package.order?.orderCode || s.package.packageCode || 'ORD-UNKNOWN';
+
+      if (!uniqueMap.has(s.packageId!)) {
+        const zoneCode = s.package.currentZone?.zoneCode || s.toteBag?.zoneCode || 'ZONE-P-INBOUND';
+        const zoneName = s.package.currentZone?.zoneName || 'Bãi Nhập Hàng Xe Tải Bưu Cục';
+        const toteCode = s.toteBag?.toteCode || `TOTE-${zoneCode}-001`;
+
+        uniqueMap.set(s.packageId!, {
           id: s.id,
-          code: code,
-          type: s.shipment ? 'SHIPMENT' : 'ORDER',
+          code: orderCode,
+          packageCode: orderCode,
+          type: 'ORDER',
           status: 'SUCCESS',
-          orderCount: 1,
           scannedAt: new Date(s.scannedAt).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }),
-          message: s.shipment ? `Xác nhận Nhập kho Sọt hàng ${code}` : `Phân loại bưu kiện ${code} thành công`,
-          packageCode: code,
-          zoneCode: s.package?.currentZone?.zoneCode || 'ZONE-W-LOCAL',
-          zoneName: s.package?.currentZone?.zoneName || 'Khu Giao Hàng Nội Phường',
-          toteCode: s.toteCode || `TOTE-${s.package?.currentZone?.zoneCode || 'LOCAL'}-001`,
+          message: `Phân loại bưu kiện ${orderCode} thành công`,
+          zoneCode,
+          zoneName,
+          toteCode,
           sortedAt: new Date(s.scannedAt).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }),
         });
       }
@@ -1083,7 +1364,7 @@ export class OrderService {
   /**
    * Get all active and sealed totes grouped by zoneCode for facility
    */
-  public async getZoneTotes(facilityId?: string) {
+  public async getZoneTotes(facilityId?: string, includeLoaded: boolean = false) {
     let targetFacilityId = facilityId;
     let facilityCodeClean = '';
 
@@ -1110,40 +1391,55 @@ export class OrderService {
     });
 
     for (const zCode of activeZoneCodes) {
-      const hasTote = dbTotes.some((t) => t.zoneCode === zCode);
-      if (!hasTote) {
-        const firstToteCode = facilityCodeClean ? `TOTE-${facilityCodeClean}-${zCode}-001` : `TOTE-${zCode}-001`;
+      const hasOpenTote = dbTotes.some((t) => t.zoneCode === zCode && t.status === 'OPEN');
+      if (!hasOpenTote) {
+        let maxCounter = 0;
+        dbTotes
+          .filter((t) => t.zoneCode === zCode)
+          .forEach((t) => {
+            const parts = t.toteCode.split('-');
+            const num = parseInt(parts[parts.length - 1], 10);
+            if (!isNaN(num) && num > maxCounter) {
+              maxCounter = num;
+            }
+          });
+
+        const nextNum = maxCounter + 1;
+        const nextToteCode = facilityCodeClean
+          ? `TOTE-${facilityCodeClean}-${zCode}-${String(nextNum).padStart(3, '0')}`
+          : `TOTE-${zCode}-${String(nextNum).padStart(3, '0')}`;
+
         const newTote = await prisma.toteBag.upsert({
-          where: { toteCode: firstToteCode },
-          update: targetFacilityId ? { facilityId: targetFacilityId } : {},
+          where: { toteCode: nextToteCode },
+          update: targetFacilityId ? { facilityId: targetFacilityId, status: 'OPEN' } : { status: 'OPEN' },
           create: {
-            toteCode: firstToteCode,
+            toteCode: nextToteCode,
             zoneCode: zCode,
             facilityId: targetFacilityId || null,
             status: 'OPEN',
           },
         });
-        dbTotes.push(newTote);
+        dbTotes.unshift(newTote);
       }
     }
 
-    const scansWhere: any = { toteCode: { not: null } };
+    const scansWhere: any = { toteBagId: { not: null } };
     if (targetFacilityId) {
       scansWhere.facilityId = targetFacilityId;
     }
 
     const scans = await prisma.warehouseScan.findMany({
       where: scansWhere,
-      select: { toteCode: true, packageId: true },
+      select: { toteBagId: true, packageId: true },
     });
 
     const totePackageSetMap = new Map<string, Set<string>>();
     for (const s of scans) {
-      if (s.toteCode && s.packageId) {
-        if (!totePackageSetMap.has(s.toteCode)) {
-          totePackageSetMap.set(s.toteCode, new Set());
+      if (s.toteBagId && s.packageId) {
+        if (!totePackageSetMap.has(s.toteBagId)) {
+          totePackageSetMap.set(s.toteBagId, new Set());
         }
-        totePackageSetMap.get(s.toteCode)!.add(s.packageId);
+        totePackageSetMap.get(s.toteBagId)!.add(s.packageId);
       }
     }
 
@@ -1153,6 +1449,11 @@ export class OrderService {
     }
 
     for (const tote of dbTotes) {
+      // By default on the warehouse floor, hide totes that have already departed on a truck (LOADED)
+      if (!includeLoaded && tote.status === 'LOADED') {
+        continue;
+      }
+
       const zoneCode = tote.zoneCode;
       if (!zoneTotesMap.has(zoneCode)) {
         zoneTotesMap.set(zoneCode, []);
@@ -1160,7 +1461,7 @@ export class OrderService {
       zoneTotesMap.get(zoneCode)!.push({
         toteCode: tote.toteCode,
         status: tote.status,
-        packageCount: totePackageSetMap.get(tote.toteCode)?.size || 0,
+        packageCount: totePackageSetMap.get(tote.id)?.size || 0,
         sealedAt: tote.sealedAt ? new Date(tote.sealedAt).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }) : null,
         createdAt: new Date(tote.createdAt).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }),
       });
@@ -1185,7 +1486,7 @@ export class OrderService {
 
     const scans = await prisma.warehouseScan.findMany({
       where: {
-        toteCode: cleanCode,
+        toteBagId: toteObj?.id || '',
       },
       orderBy: { scannedAt: 'desc' },
       include: {
@@ -1194,7 +1495,9 @@ export class OrderService {
             order: {
               include: {
                 destinationFacility: true,
+                originFacility: true,
                 customer: true,
+                payment: true,
               },
             },
             currentZone: true,
@@ -1213,10 +1516,18 @@ export class OrderService {
           id: s.package.id,
           packageCode: s.package.packageCode,
           orderCode: s.package.order?.orderCode || 'N/A',
-          receiverName: s.package.order?.receiverName || 'N/A',
-          receiverPhone: s.package.order?.receiverPhone || 'N/A',
+          senderName: s.package.order?.customer?.fullName || 'Khách hàng gửi',
+          senderPhone: s.package.order?.customer?.phone || '',
+          receiverName: s.package.order?.receiverName || 'Khách hàng nhận',
+          receiverPhone: s.package.order?.receiverPhone || '',
+          pickupAddressText: s.package.order?.pickupAddressText || s.package.order?.originFacility?.facilityName || 'Bưu cục nguồn',
+          deliveryAddressText: s.package.order?.deliveryAddressText || s.package.order?.destinationFacility?.facilityName || 'Bưu cục đích',
           destinationFacilityName: s.package.order?.destinationFacility?.facilityName || 'Bưu cục đích',
+          originFacilityName: s.package.order?.originFacility?.facilityName || 'Bưu cục nguồn',
           weight: s.package.weight,
+          shippingFee: Number(s.package.order?.payment?.finalShippingFee || s.package.order?.estimatedShippingFee || 15000),
+          codAmount: Number(s.package.order?.payment?.finalCodAmount || s.package.order?.estimatedCodAmount || 0),
+          feePayer: (s.package.order?.payment?.feePayer || 'SENDER').toUpperCase(),
           scannedAt: new Date(s.scannedAt).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }),
         });
       }
