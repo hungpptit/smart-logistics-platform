@@ -18,8 +18,6 @@ import {
   ArrowRight,
   Package,
   Search,
-  RefreshCw,
-  Plus,
   Edit3,
 } from 'lucide-react';
 
@@ -600,7 +598,6 @@ export const OrderListInteractiveCard: React.FC<{
             label: ord.status,
             badgeClass: 'bg-gray-100 text-gray-700 border-gray-200',
           };
-          const canCancel = ord.status === 'CREATED' || ord.status === 'READY_FOR_PICKUP';
 
           return (
             <div
@@ -788,7 +785,6 @@ export const OrderPickerModal: React.FC<{
                 label: ord.status,
                 badgeClass: 'bg-gray-100 text-gray-700 border-gray-200',
               };
-              const canCancel = ord.status === 'CREATED' || ord.status === 'READY_FOR_PICKUP';
 
               return (
                 <div

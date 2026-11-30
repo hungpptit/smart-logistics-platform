@@ -56,6 +56,7 @@ interface Driver {
   driverLicenseClass: string;
   employmentStatus: 'ACTIVE' | 'OFFLINE' | 'SUSPENDED';
   homeFacilityId?: string | null;
+  assignedFacilityId?: string | null;
 }
 
 interface ActiveAssignment {

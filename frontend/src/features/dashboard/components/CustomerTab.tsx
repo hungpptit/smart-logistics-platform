@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { useAuth } from '../../../context/AuthContext';
 import { CONFIG } from '../../../config';
 import { Search, RefreshCw, Plus } from 'lucide-react';
-import { CustomerTable } from './customer/CustomerTable';
+import { CustomerTable, type Customer } from './customer/CustomerTable';
 import { CustomerDetailPanel } from './customer/CustomerDetailPanel';
 import { CustomerModal } from './customer/CustomerModal';
 import { AddressModal } from './customer/AddressModal';
@@ -20,25 +20,6 @@ interface AddressItem {
   addressType: 'HOME' | 'OFFICE' | 'WAREHOUSE' | 'RETURN';
   isDefault: boolean;
   wardCode?: string;
-}
-
-interface Customer {
-  id: string;
-  userId?: string;
-  fullName?: string;
-  phone?: string;
-  email?: string;
-  customerType: 'INDIVIDUAL' | 'BUSINESS';
-  companyName?: string;
-  taxCode?: string;
-  status: string;
-  note?: string;
-  createdAt: string;
-  user?: {
-    username: string;
-    email?: string;
-    phone?: string;
-  };
 }
 
 export const CustomerTab: React.FC = () => {
@@ -215,7 +196,7 @@ export const CustomerTab: React.FC = () => {
       customerType: c.customerType,
       companyName: c.companyName || '',
       taxCode: c.taxCode || '',
-      status: c.status,
+      status: c.status || 'ACTIVE',
       note: c.note || ''
     });
     setEditingCustomerId(c.id);

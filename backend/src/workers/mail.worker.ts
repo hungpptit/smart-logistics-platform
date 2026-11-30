@@ -1,5 +1,6 @@
 import amqp from 'amqplib';
 import nodemailer from 'nodemailer';
+import { maskUrlCredentials, sanitizeLogMessage } from '../utils/mask.util';
 
 class MailWorker {
   private url = process.env.RABBITMQ_URL || 'amqp://guest:guest@localhost:5672';
@@ -18,11 +19,11 @@ class MailWorker {
 
   public async start() {
     try {
-      console.log(`[MailWorker] Connecting to RabbitMQ at ${this.url}...`);
+      console.log(`[MailWorker] Connecting to RabbitMQ at ${maskUrlCredentials(this.url)}...`);
       const connection = await amqp.connect(this.url);
       
       connection.on('error', (err: any) => {
-        console.error('[MailWorker] RabbitMQ connection error:', err.message);
+        console.error('[MailWorker] RabbitMQ connection error:', sanitizeLogMessage(err.message));
       });
 
       connection.on('close', () => {
@@ -32,7 +33,7 @@ class MailWorker {
 
       const channel = await connection.createChannel();
       channel.on('error', (err: any) => {
-        console.error('[MailWorker] RabbitMQ channel error:', err.message);
+        console.error('[MailWorker] RabbitMQ channel error:', sanitizeLogMessage(err.message));
       });
       
       await channel.assertQueue(this.queue, { durable: true });
@@ -65,7 +66,7 @@ class MailWorker {
         }
       });
     } catch (error: any) {
-      console.error(`[MailWorker] Failed to start mail worker: ${error.message}. Retrying in 10s...`);
+      console.error(`[MailWorker] Failed to start mail worker: ${sanitizeLogMessage(error.message)}. Retrying in 10s...`);
       setTimeout(() => this.start(), 10000);
     }
   }

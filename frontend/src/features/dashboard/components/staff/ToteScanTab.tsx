@@ -33,8 +33,8 @@ export const ToteScanTab: React.FC = () => {
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const [lastScannedResult, setLastScannedResult] = useState<any | null>(null);
   const [scanHistory, setScanHistory] = useState<ScanHistoryItem[]>([]);
-  const [currentFacility, setCurrentFacility] = useState<any | null>(null);
-  const [facilityZones, setFacilityZones] = useState<any[]>([]);
+  const [, setCurrentFacility] = useState<any | null>(null);
+  const [, setFacilityZones] = useState<any[]>([]);
 
   useEffect(() => {
     const fetchStaffFacility = async () => {

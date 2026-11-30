@@ -1,5 +1,5 @@
 import React from 'react';
-import { Users, Building2, User, Settings, Package, Truck, UserCheck, Earth, BarChart3 } from 'lucide-react';
+import { Users, Building2, User, Settings, Package, Truck, UserCheck, Earth, BarChart3, Banknote } from 'lucide-react';
 import { DashboardShell } from '../layouts/DashboardShell';
 import type { MenuItem } from '../layouts/Sidebar';
 import { OrderTab } from '../OrderTab';
@@ -7,6 +7,7 @@ import { CustomerTab } from '../CustomerTab';
 import { FacilityTab } from '../FacilityTab';
 import { SystemConfigTab } from './SystemConfigTab';
 import { AnalyticsTab } from './AnalyticsTab';
+import { CodReportTab } from './CodReportTab';
 import { DriverTab } from '../DriverTab';
 import { VehicleTab } from '../VehicleTab';
 import { StaffTab } from '../StaffTab';
@@ -23,6 +24,13 @@ export const AdminRoleDashboard: React.FC<AdminRoleDashboardProps> = ({ onBackTo
       label: 'Thống kê Báo cáo',
       icon: BarChart3,
       component: AnalyticsTab,
+      allowed: true,
+    },
+    {
+      id: 'cod-report',
+      label: 'Báo cáo COD',
+      icon: Banknote,
+      component: CodReportTab,
       allowed: true,
     },
     {

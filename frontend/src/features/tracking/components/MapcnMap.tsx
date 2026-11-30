@@ -27,7 +27,7 @@ interface MapcnMapProps {
 }
 
 export const MapcnMap: React.FC<MapcnMapProps> = ({
-  route = [],
+  route: _route = [],
   currentPos,
   destination = 'Địa chỉ người nhận',
   senderAddress = 'Địa chỉ người gửi',

@@ -3,8 +3,8 @@ import { useAuth } from '../context/AuthContext';
 import { Truck, LogOut, User as UserIcon, Menu, X } from 'lucide-react';
 
 interface HeaderProps {
-  view: 'landing' | 'pricing' | 'dashboard';
-  setView: (view: 'landing' | 'pricing' | 'dashboard') => void;
+  view: 'landing' | 'pricing' | 'dashboard' | 'payment-result';
+  setView: (view: 'landing' | 'pricing' | 'dashboard' | 'payment-result') => void;
   setIsAuthOpen: (open: boolean) => void;
   triggerToast: (message: string, type: 'success' | 'error') => void;
 }

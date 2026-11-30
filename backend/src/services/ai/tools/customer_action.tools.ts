@@ -3,6 +3,7 @@ import { PricingService } from '../../pricing/pricing.service';
 import { OrderService } from '../../order.service';
 import { actionTokenService, ActionType } from '../action_token.service';
 import { ToolContext } from './customer_read.tools';
+import { BadRequestException } from '../../../middlewares/error.middleware';
 
 const pricingService = new PricingService();
 const orderService = new OrderService();
@@ -546,6 +547,10 @@ export async function executeConfirmedAction(
   }
 
   if (actionType === 'CANCEL_ORDER') {
+    if (!payload.orderId) {
+      throw new BadRequestException('Mã đơn hàng không hợp lệ hoặc thiếu thông tin đơn hàng');
+    }
+
     // 1. Cập nhật Order sang CANCELLED
     const updatedOrder = await prisma.order.update({
       where: { id: payload.orderId },
@@ -579,6 +584,10 @@ export async function executeConfirmedAction(
   }
 
   if (actionType === 'UPDATE_DELIVERY_INFO') {
+    if (!payload.orderId) {
+      throw new BadRequestException('Mã đơn hàng không hợp lệ hoặc thiếu thông tin đơn hàng');
+    }
+
     const updatedOrder = await prisma.order.update({
       where: { id: payload.orderId },
       data: {
@@ -609,6 +618,10 @@ export async function executeConfirmedAction(
   }
 
   if (actionType === 'RESCHEDULE_DELIVERY') {
+    if (!payload.orderId) {
+      throw new BadRequestException('Mã đơn hàng không hợp lệ hoặc thiếu thông tin đơn hàng');
+    }
+
     const targetDate = new Date(payload.details.newDeliveryDate);
     const updatedOrder = await prisma.order.update({
       where: { id: payload.orderId },

@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { X, Cpu, Bot, Sliders, CheckCircle2, Loader2, Sparkles, MapPin, ChevronDown, ChevronUp, ShieldCheck, ArrowRight, RotateCcw, AlertTriangle, Eye } from 'lucide-react';
+import { X, Cpu, Bot, Sliders, CheckCircle2, Loader2, Sparkles, MapPin, ChevronDown, ChevronUp, ShieldCheck, RotateCcw, AlertTriangle, Eye } from 'lucide-react';
 import { CONFIG } from '../../../config';
 
 interface RouteOptimizationModalProps {
