@@ -13,6 +13,7 @@ import '../../../navigation/nav_config.dart';
 import '../../../navigation/navigation_engine.dart';
 import '../../../navigation/route_model.dart';
 import '../../../../services/camera_service.dart';
+import '../mappers/driver_stop_cluster_helper.dart';
 import 'map_stop_pin.dart';
 import 'floating_nav_btn.dart';
 import 'nav_stat_item.dart';
@@ -253,17 +254,22 @@ class _NavigationScreenState extends State<NavigationScreen> {
                       );
                     }),
 
-                    // Delivery stops
-                    ...widget.stops.map((stop) {
-                      final lat = double.tryParse(stop['latitude']?.toString() ?? '') ??
-                          widget.currentLocation.latitude;
-                      final lng = double.tryParse(stop['longitude']?.toString() ?? '') ??
-                          widget.currentLocation.longitude;
+                    // Grouped Delivery/Pickup stops (gom đơn trùng tọa độ thành 1 cờ lộ trình rõ ràng)
+                    ...groupDriverStopsByLocation(
+                      widget.stops,
+                      fallbackLocation: widget.currentLocation,
+                    ).map((group) {
                       return Marker(
-                        point: LatLng(lat, lng),
-                        width: 40.0,
+                        point: group.point,
+                        width: group.hasMultipleOrders ? 102.0 : 40.0,
                         height: 50.0,
-                        child: MapStopPin(label: '${stop['index']}'),
+                        child: MapStopPin(
+                          label: '${group.pointIndex}',
+                          orderCount: group.orderCount,
+                          isAllCompleted: group.isAllCompleted,
+                          isPartial: group.isPartial,
+                          onTap: () => showDriverStopGroupSheet(context, group),
+                        ),
                       );
                     }),
 

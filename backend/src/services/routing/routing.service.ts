@@ -843,6 +843,7 @@ export class RoutingService {
             id: true,
             facilityCode: true,
             facilityName: true,
+            address: true,
           },
         },
         driverVehicleAssignment: {

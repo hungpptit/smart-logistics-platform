@@ -1,6 +1,6 @@
-import React, { useEffect, useRef } from 'react';
-import { Map, MapControls, MapMarker, MarkerContent, MarkerPopup } from '@/components/ui/map';
-import { User, Building2, Store } from 'lucide-react';
+import React, { useEffect, useMemo, useRef } from 'react';
+import { Map, MapControls, MapMarker, MapRoute, MarkerContent, MarkerPopup } from '@/components/ui/map';
+import { User, Building2, Store, ArrowRight } from 'lucide-react';
 import MapLibreGL from 'maplibre-gl';
 
 // Vector SVG Xe Máy Chuẩn Silhouette Side-View
@@ -44,9 +44,25 @@ export const MapcnMap: React.FC<MapcnMapProps> = ({
   const mapRef = useRef<MapLibreGL.Map | null>(null);
 
   const formattedCurrentPos: [number, number] = [currentPos[1], currentPos[0]];
-  const senderCoords: [number, number] | null = senderPos ? [senderPos[1], senderPos[0]] : null;
-  const facilityCoords: [number, number] | null = facilityPos ? [facilityPos[1], facilityPos[0]] : null;
-  const receiverCoords: [number, number] | null = receiverPos ? [receiverPos[1], receiverPos[0]] : null;
+  const senderLat = senderPos?.[0];
+  const senderLng = senderPos?.[1];
+  const facilityLat = facilityPos?.[0];
+  const facilityLng = facilityPos?.[1];
+  const receiverLat = receiverPos?.[0];
+  const receiverLng = receiverPos?.[1];
+
+  const senderCoords = useMemo<[number, number] | null>(
+    () => (senderLat !== undefined && senderLng !== undefined ? [senderLng, senderLat] : null),
+    [senderLat, senderLng]
+  );
+  const facilityCoords = useMemo<[number, number] | null>(
+    () => (facilityLat !== undefined && facilityLng !== undefined ? [facilityLng, facilityLat] : null),
+    [facilityLat, facilityLng]
+  );
+  const receiverCoords = useMemo<[number, number] | null>(
+    () => (receiverLat !== undefined && receiverLng !== undefined ? [receiverLng, receiverLat] : null),
+    [receiverLat, receiverLng]
+  );
 
   const isBeforePickup = status === 'CREATED' || status === 'READY_FOR_PICKUP' || status === 'PENDING' || status === 'DRAFT';
   const isPickingUp = status === 'PICKING' || status === 'PICKUP_ASSIGNED';
@@ -57,6 +73,34 @@ export const MapcnMap: React.FC<MapcnMapProps> = ({
   if (facilityCoords) allPoints.push(facilityCoords);
   if (receiverCoords) allPoints.push(receiverCoords);
   if (allPoints.length === 0) allPoints.push(formattedCurrentPos);
+
+  // Build route coordinates [lng, lat] connecting Sender -> Facility -> Receiver (or backend-supplied route)
+  const routeCoordinates = useMemo<[number, number][]>(() => {
+    if (Array.isArray(route) && route.length >= 2) {
+      return route
+        .filter((pt) => Array.isArray(pt) && pt.length >= 2 && Number.isFinite(pt[0]) && Number.isFinite(pt[1]))
+        .map((pt) => [pt[1], pt[0]] as [number, number]);
+    }
+    const pts: [number, number][] = [];
+    const pushUnique = (coord: [number, number] | null) => {
+      if (!coord) return;
+      const last = pts[pts.length - 1];
+      if (!last || Math.abs(last[0] - coord[0]) > 0.0001 || Math.abs(last[1] - coord[1]) > 0.0001) {
+        pts.push(coord);
+      }
+    };
+    pushUnique(senderCoords);
+    pushUnique(facilityCoords);
+    pushUnique(receiverCoords);
+    return pts;
+  }, [route, senderCoords, facilityCoords, receiverCoords]);
+
+  const routeFromLabel = senderCoords
+    ? 'Điểm gửi'
+    : facilityName;
+  const routeToLabel = receiverCoords
+    ? 'Người nhận'
+    : facilityName;
 
   // Auto-fit bounds whenever position updates
   useEffect(() => {
@@ -80,17 +124,33 @@ export const MapcnMap: React.FC<MapcnMapProps> = ({
   return (
     <div className="relative w-full h-full min-h-[470px] overflow-hidden rounded-xl border border-slate-200 shadow-sm bg-slate-50">
       {/* Live Badge Banner overlay */}
-      <div className="absolute top-3 left-3 z-10 bg-slate-900/90 backdrop-blur-md text-white px-3 py-1.5 rounded-lg text-xs flex items-center gap-2 border border-slate-700 shadow-md">
-        <div className={`w-2.5 h-2.5 rounded-full ${isOutForDelivery ? 'bg-red-500 animate-ping' : isPickingUp ? 'bg-amber-400 animate-ping' : isBeforePickup ? 'bg-amber-400 animate-ping' : 'bg-blue-400'}`}></div>
-        <span className="font-bold text-[11px] uppercase tracking-wider text-white">
-          {isOutForDelivery
-            ? 'ĐỊNH VỊ REAL-TIME SHIPPER GIAO HÀNG 🏍️'
-            : isPickingUp
-            ? 'ĐỊNH VỊ SHIPPER ĐANG ĐẾN LẤY HÀNG 🏍️'
-            : isBeforePickup
-            ? 'ĐƠN HÀNG Ở ĐỊA CHỈ NGƯỜI GỬI (CHỜ TÀI XẾ LẤY) 📍'
-            : 'ĐƠN HÀNG LƯU TẠI BƯU CỤC 🏢'}
-        </span>
+      <div className="absolute top-3 left-3 z-10 space-y-1.5 max-w-[calc(100%-24px)]">
+        <div className="bg-slate-900/90 backdrop-blur-md text-white px-3 py-1.5 rounded-lg text-xs flex items-center gap-2 border border-slate-700 shadow-md">
+          <div className={`w-2.5 h-2.5 rounded-full shrink-0 ${isOutForDelivery ? 'bg-red-500 animate-ping' : isPickingUp ? 'bg-amber-400 animate-ping' : isBeforePickup ? 'bg-amber-400 animate-ping' : 'bg-blue-400'}`}></div>
+          <span className="font-bold text-[11px] uppercase tracking-wider text-white">
+            {isOutForDelivery
+              ? 'ĐỊNH VỊ REAL-TIME SHIPPER GIAO HÀNG 🏍️'
+              : isPickingUp
+              ? 'ĐỊNH VỊ SHIPPER ĐANG ĐẾN LẤY HÀNG 🏍️'
+              : isBeforePickup
+              ? 'ĐƠN HÀNG Ở ĐỊA CHỈ NGƯỜI GỬI (CHỜ TÀI XẾ LẤY) 📍'
+              : 'ĐƠN HÀNG LƯU TẠI BƯU CỤC 🏢'}
+          </span>
+        </div>
+
+        {routeCoordinates.length >= 2 && (
+          <div className="inline-flex flex-wrap items-center gap-1.5 bg-white/95 backdrop-blur-md text-slate-700 px-2.5 py-1 rounded-lg text-[10px] font-bold border border-slate-200 shadow-sm">
+            <span className="text-[#bc0100]">{routeFromLabel}</span>
+            {facilityCoords && senderCoords && receiverCoords && (
+              <>
+                <ArrowRight className="h-3 w-3 text-slate-400" />
+                <span className="text-indigo-700 truncate max-w-[160px]">{facilityName}</span>
+              </>
+            )}
+            <ArrowRight className="h-3 w-3 text-slate-400" />
+            <span className="text-emerald-700">{routeToLabel}</span>
+          </div>
+        )}
       </div>
 
       <Map
@@ -99,6 +159,16 @@ export const MapcnMap: React.FC<MapcnMapProps> = ({
         zoom={14}
         className="w-full h-full min-h-[470px]"
       >
+        {routeCoordinates.length >= 2 && (
+          <MapRoute
+            id="tracking-order-route"
+            coordinates={routeCoordinates}
+            color="#bc0100"
+            width={4}
+            opacity={0.85}
+            dashArray={[3, 2]}
+          />
+        )}
         {/* 🏪 Sender Marker (Icon Cửa Hàng / Người gửi) */}
         {senderCoords && (
           <MapMarker longitude={senderCoords[0]} latitude={senderCoords[1]}>
