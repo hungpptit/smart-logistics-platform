@@ -541,7 +541,6 @@ export async function getCodSummary(
         collectedAmount: 0,
         remainingToRemit: 0,
         codOrdersCount: 0,
-        deadline: '18:30',
         message: 'Bác tài hiện chưa có lộ trình hoạt động nên chưa phát sinh dữ liệu tiền COD trong ca hôm nay.',
       };
     }
@@ -603,9 +602,8 @@ export async function getCodSummary(
       collectedAmount,
       remainingToRemit,
       codOrdersCount: codOrdersList.length || stops.filter((s) => Number(s.order?.payment?.finalCodAmount || s.order?.estimatedCodAmount || 0) > 0).length,
-      deadline: '18:30 (trước giờ đóng quầy thủ quỹ bưu cục)',
       orders: includeOrders ? codOrdersList.slice(0, 10) : undefined,
-      message: `Tổng COD cần thu trong ca là ${totalReceivable.toLocaleString('vi-VN')} đ (Đã thu: ${collectedAmount.toLocaleString('vi-VN')} đ, Còn lại: ${remainingToRemit.toLocaleString('vi-VN')} đ). Hạn nộp tiền về quầy thủ quỹ trước 18:30 hàng ngày.`,
+      message: `Tổng COD cần thu trong ca là ${totalReceivable.toLocaleString('vi-VN')} đ (Đã thu: ${collectedAmount.toLocaleString('vi-VN')} đ, Còn lại: ${remainingToRemit.toLocaleString('vi-VN')} đ).`,
     };
   } catch (error: any) {
     console.error('[Tool: get_cod_summary] Lỗi:', error);
@@ -619,7 +617,7 @@ export async function getCodSummary(
 /**
  * 5. Tool: find_nearest_facility
  * Tìm bưu cục/hub gần vị trí tài xế nhất (lấy GPS mới nhất từ CSDL, kiểm tra độ tươi 10 phút)
- * Tuyệt đối không nhận tọa độ từ client, dùng hotline bưu cục chuẩn 1900-6868
+ * Tuyệt đối không nhận tọa độ từ client; thông tin hotline/giờ mở cửa tham chiếu theo tài liệu nghiệp vụ RAG.
  */
 export async function findNearestFacility(
   rawArgs: Record<string, any>,
@@ -691,8 +689,6 @@ export async function findNearestFacility(
             facilityCode: startFac.facilityCode,
             facilityName: startFac.facilityName,
             address: startFac.address?.addressLine1 || 'Chưa cập nhật địa chỉ',
-            hotline: '1900-6868 (Phím 1)',
-            operatingHours: '07:30 - 21:00 (Thứ 2 - Chủ Nhật, kể cả ngày lễ)',
             note: 'Lưu ý: Đây là bưu cục xuất phát của ca chạy hiện tại, không phải bưu cục gần vị trí thực tế của bác tài lúc này.',
           },
           message: `${warning} Bác tài có thể đến bưu cục xuất phát của ca giao: ${startFac.facilityName} tại ${startFac.address?.addressLine1 || 'bưu cục điều phối'}.`,
@@ -746,8 +742,6 @@ export async function findNearestFacility(
           facilityName: f.facilityName,
           address: f.address!.addressLine1,
           distanceKm: Number(distanceKm.toFixed(2)),
-          hotline: '1900-6868 (Phím 1)',
-          operatingHours: '07:30 - 21:00 (Thứ 2 - Chủ Nhật, kể cả ngày lễ)',
         };
       })
       .sort((a, b) => a.distanceKm - b.distanceKm);

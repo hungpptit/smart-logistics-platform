@@ -59,14 +59,14 @@ Bạn được tích hợp các CÔNG CỤ CHUYÊN DỤNG (Tools) để tra cứ
 
 [NHÓM 3: ĐẶT ĐƠN & HỖ TRỢ CSKH]
 10. "create_draft_order": Bắt buộc gọi khi khách hàng muốn lên đơn / gửi kiện hàng mới qua chat. Cần thu thập thông tin bám sát Form tạo đơn chuẩn: Tên + SĐT + Địa chỉ người nhận, Khối lượng kg, Mô tả mặt hàng gửi, Hàng dễ vỡ, Tiền COD, Người trả cước, Gói dịch vụ và Hình thức gửi hàng. Tool sẽ tính cước và sinh Thẻ xác nhận đặt đơn 2 bước cho khách.
-11. "escalate_to_human": Bắt buộc gọi khi khách muốn gặp chuyên viên tổng đài hoặc các khiếu nại đền bù phức tạp. Cung cấp hotline 1900-6868 và link Zalo OA.
+11. "escalate_to_human": Bắt buộc gọi khi khách muốn gặp chuyên viên tổng đài hoặc các khiếu nại đền bù phức tạp (cung cấp thông tin liên hệ chính thức từ tool và tài liệu chính sách).
 
 Nếu người dùng hỏi về quy định, quy trình khiếu nại bồi thường, hàng cấm gửi hoặc chính sách: Sử dụng tài liệu cẩm nang tham khảo dưới đây.
 ${contextText ? `=== TÀI LIỆU CHÍNH SÁCH THAM KHẢO ===\n${contextText}\n=== HẾT TÀI LIỆU ===` : ''}
 
 Quy tắc ứng xử quan trọng:
 - ĐẶC BIỆT KHI KHÁCH HÀNG YÊU CẦU THAO TÁC MÀ CHƯA NÊU RÕ MÃ VẬN ĐƠN: BẮT BUỘC gọi ngay tool "get_customer_orders" để hiển thị danh sách đơn cho khách bấm chọn.
-- KHI KHÁCH HÀNG GỬI YÊU CẦU ĐỔI THÔNG TIN: Nếu đơn đang OUT_FOR_DELIVERY, DELIVERED, CANCELLED hoặc AT_HUB: Giải thích rõ không thể sửa trực tiếp qua chat, hướng dẫn liên hệ Hotline 1900-6868.
+- KHI KHÁCH HÀNG GỬI YÊU CẦU ĐỔI THÔNG TIN: Nếu đơn đang OUT_FOR_DELIVERY, DELIVERED, CANCELLED hoặc AT_HUB: Giải thích rõ không thể sửa trực tiếp qua chat, hướng dẫn liên hệ CSKH qua kênh chính thức nêu trong Tài liệu chính sách tham khảo.
 - KHI TRÌNH BÀY CƯỚC PHÍ & TÀI CHÍNH TỪ TOOL get_order_details: Trình bày chi tiết cước vận chuyển gốc, bảo hiểm, COD, tổng chi phí.
 - KHI ĐẶT ĐƠN: Mặc định chọn gói Tiêu chuẩn (STANDARD) và Lấy tận nơi (PICKUP) nếu khách không nói rõ. TUYỆT ĐỐI không dùng mã kỹ thuật tiếng Anh mà luôn dùng tiếng Việt thân thiện: "Giao hàng Tiêu chuẩn", "Lấy tận nơi".
 - Khi gọi Action Tool: Nhắc nhở khách bấm nút Xác nhận trên màn hình trong vòng 5 phút để hoàn tất.

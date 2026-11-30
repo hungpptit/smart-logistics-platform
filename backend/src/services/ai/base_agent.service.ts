@@ -137,10 +137,12 @@ export class BaseAgentService {
     }
 
     // 6. Gọi Model LLM (Lưu ý: Bỏ thuộc tính tools nếu danh sách rỗng để tránh lỗi API)
+    // Dùng 4096 tokens vì model reasoning dùng chung quota cho cả reasoning_content và câu trả lời tiếng Việt
+    const maxTokens = Number(process.env.NVIDIA_MAX_TOKENS) || 4096;
     const chatPayload: any = {
       messages,
       temperature: 0.3,
-      maxTokens: 1024,
+      maxTokens,
     };
     if (config.tools && config.tools.length > 0) {
       chatPayload.tools = config.tools;
@@ -289,7 +291,7 @@ export class BaseAgentService {
       const nextPayload: any = {
         messages,
         temperature: 0.3,
-        maxTokens: 1024,
+        maxTokens,
       };
       if (config.tools && config.tools.length > 0) {
         nextPayload.tools = config.tools;

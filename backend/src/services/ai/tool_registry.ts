@@ -389,7 +389,7 @@ export const DRIVER_TOOLS: ChatTool[] = [
     function: {
       name: 'get_cod_summary',
       description:
-        'Tổng hợp toàn bộ tiền COD cần thu, đã thu và còn phải nộp về thủ quỹ trong ca giao hàng hôm nay.',
+        'Tổng hợp toàn bộ số tiền COD cần thu, đã thu và còn phải nộp trong ca giao hàng hôm nay từ CSDL.',
       parameters: {
         type: 'object',
         properties: {
@@ -406,7 +406,7 @@ export const DRIVER_TOOLS: ChatTool[] = [
     function: {
       name: 'find_nearest_facility',
       description:
-        'Tìm bưu cục hoặc trạm trung chuyển gần vị trí GPS hiện tại của tài xế nhất (kèm khoảng cách, địa chỉ, hotline bưu cục 1900-6868 và giờ mở cửa).',
+        'Tìm bưu cục hoặc trạm trung chuyển gần vị trí GPS hiện tại của tài xế nhất (kèm khoảng cách và địa chỉ).',
       parameters: {
         type: 'object',
         properties: {

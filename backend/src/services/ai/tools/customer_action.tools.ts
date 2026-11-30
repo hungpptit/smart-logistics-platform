@@ -100,7 +100,7 @@ export async function requestCancelOrder(
         success: false,
         allowed: false,
         currentStatus: order.status,
-        message: `Đơn hàng ${order.orderCode} hiện đang ở trạng thái "${order.status}". Hàng đã được tài xế tiếp nhận hoặc đang luân chuyển trong mạng lưới, nên hệ thống không thể hủy trực tiếp qua chat. Quý khách có thể từ chối nhận hàng khi shipper liên hệ hoặc gọi Hotline 1900-6868 để được hỗ trợ chuyên sâu.`,
+        message: `Đơn hàng ${order.orderCode} hiện đang ở trạng thái "${order.status}". Hàng đã được tài xế tiếp nhận hoặc đang luân chuyển trong mạng lưới, nên hệ thống không thể hủy trực tiếp qua chat. Quý khách có thể từ chối nhận hàng khi shipper liên hệ hoặc liên hệ bộ phận CSKH qua kênh hỗ trợ chính thức để được hỗ trợ chuyên sâu.`,
       };
     }
 
@@ -190,7 +190,7 @@ export async function requestUpdateDeliveryInfo(
         success: false,
         allowed: false,
         currentStatus: order.status,
-        message: `Đơn hàng ${order.orderCode} hiện đang ở trạng thái "${order.status}" (hàng đã vào kho trung chuyển phân loại tự động hoặc đang xuất tuyến đi giao). Để tránh thất lạc và sai lệch mã barcode luồng phân tuyến, hệ thống đã khóa việc sửa đổi địa chỉ. Quý khách vui lòng liên hệ Tổng đài 1900-6868 nếu cần hỗ trợ đổi tuyến khẩn cấp.`,
+        message: `Đơn hàng ${order.orderCode} hiện đang ở trạng thái "${order.status}" (hàng đã vào kho trung chuyển phân loại tự động hoặc đang xuất tuyến đi giao). Để tránh thất lạc và sai lệch mã barcode luồng phân tuyến, hệ thống đã khóa việc sửa đổi địa chỉ. Quý khách vui lòng liên hệ bộ phận CSKH qua kênh hỗ trợ chính thức nếu cần hỗ trợ đổi tuyến khẩn cấp.`,
       };
     }
 

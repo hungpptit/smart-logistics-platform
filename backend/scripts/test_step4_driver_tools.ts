@@ -11,6 +11,7 @@ import {
 } from '../src/services/ai/tools/driver_read.tools';
 import { toolRegistry } from '../src/services/ai/tool_registry';
 import { securityAuditService } from '../src/services/ai/security_audit.service';
+import { ragService } from '../src/services/ai/rag.service';
 import { ToolContext } from '../src/services/ai/tools/customer_read.tools';
 import { ChatMessageInputSchema } from '../src/dtos/chat_validation.dto';
 
@@ -172,8 +173,8 @@ async function runTestSuite() {
   {
     const resCod = await getCodSummary({ includeOrders: true }, driverCtx);
     assert(
-      resCod.success === true && resCod.totalReceivable !== undefined && resCod.deadline.includes('18:30'),
-      '4.1 get_cod_summary trả về tổng COD và hạn nộp 18:30 chuẩn quy định',
+      resCod.success === true && resCod.totalReceivable !== undefined && resCod.deadline === undefined,
+      '4.1 get_cod_summary trả về số liệu COD thuần từ CSDL (không hardcode quy định hạn nộp trong tool)',
       `Tổng phải thu: ${resCod.totalReceivable} đ`
     );
 
@@ -239,8 +240,20 @@ async function runTestSuite() {
       `5.4 GPS tươi mới: Tính khoảng cách Haversine chính xác (bưu cục gần nhất: ${resFreshGps.facilities?.[0]?.facilityName} - ${resFreshGps.facilities?.[0]?.distanceKm} km)`
     );
     assert(
-      resFreshGps.facilities[0].hotline === '1900-6868 (Phím 1)',
-      '5.5 Bưu cục trả về Hotline chính thức 1900-6868, không lộ số cá nhân quản lý'
+      resFreshGps.facilities[0].hotline === undefined && !('managerPhone' in resFreshGps.facilities[0]),
+      '5.5 Bưu cục chỉ trả dữ liệu thực từ CSDL (không hardcode hotline trong tool, không lộ số cá nhân quản lý)'
+    );
+
+    const codRagResults = await ragService.search('SHIPPER', 'quy trình nộp tiền COD hạn nộp 18:30', 3);
+    assert(
+      codRagResults.some((r) => r.chunk.content.includes('18:30') && r.chunk.content.includes('QR định danh')),
+      '5.6 RagService lấy quy trình và hạn nộp COD trực tiếp từ tài liệu .md'
+    );
+
+    const hotlineRagResults = await ragService.search('CUSTOMER', 'hotline 1900-6868 giờ mở cửa bưu cục', 3);
+    assert(
+      hotlineRagResults.some((r) => r.chunk.content.includes('1900-6868') && r.chunk.content.includes('07:30 - 21:00')),
+      '5.7 RagService lấy thông tin hotline và giờ mở cửa bưu cục từ tài liệu common .md'
     );
   }
 
