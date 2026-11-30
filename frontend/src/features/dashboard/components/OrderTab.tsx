@@ -5,6 +5,7 @@ import { CONFIG } from '../../../config';
 import { CreateOrderModal } from './CreateOrderModal';
 import { BulkOrderUploadModal } from './BulkOrderUploadModal';
 import { RouteOptimizationModal } from './RouteOptimizationModal';
+import { OrderRouteChecklist, type RouteChecklistStep } from './OrderRouteChecklist';
 import { formatCurrency } from '../../../lib/utils';
 import {
   Search,
@@ -13,7 +14,6 @@ import {
   Eye,
   Package,
   MapPin,
-  Clock,
   ChevronLeft,
   ChevronRight,
   AlertTriangle,
@@ -57,6 +57,8 @@ interface OrderStatusHistory {
   changedBy?: {
     username: string;
     email: string;
+    staff?: { fullName?: string | null } | null;
+    customer?: { fullName?: string | null } | null;
   };
 }
 
@@ -103,6 +105,7 @@ interface Order {
   packages: PackageItem[];
   payment: OrderPayment;
   statusHistory?: OrderStatusHistory[];
+  routeChecklist?: RouteChecklistStep[];
   originFacility?: {
     id: string;
     facilityCode: string;
@@ -1029,46 +1032,13 @@ export const OrderTab: React.FC = () => {
                   </div>
                 </div>
 
-                {/* Status updates History Timeline */}
-                <div>
-                  <h4 className="font-bold text-[#161D25] uppercase tracking-wider border-b border-gray-100 pb-2 mb-3 flex items-center gap-1.5">
-                    <Clock size={14} className="text-[#bc0100]" />
-                    Lịch sử hành trình đơn hàng
-                  </h4>
-                  <div className="flex flex-col gap-4 pl-2 relative border-l border-gray-200 ml-1.5">
-                    {(selectedOrder.statusHistory
-                      ? [...selectedOrder.statusHistory]
-                          .reverse()
-                          .filter((hist, idx, arr) => {
-                            if (idx === 0) return true;
-                            const prev = arr[idx - 1];
-                            return !(prev.status === hist.status && prev.reason === hist.reason);
-                          })
-                      : []
-                    ).map((hist) => {
-                      const statusInfo = STATUS_MAP[hist.status] || { label: hist.status, color: '#374151', bg: '#f3f4f6' };
-                      return (
-                        <div key={hist.id} className="relative pl-4">
-                          {/* Timeline dot */}
-                          <div
-                            className="absolute w-2 h-2 rounded-full left-[-5px] top-1"
-                            style={{ backgroundColor: statusInfo.color }}
-                          ></div>
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="font-bold text-[#161D25]">{statusInfo.label}</span>
-                            <span className="text-[9px] text-gray-400">{formatDate(hist.createdAt)}</span>
-                          </div>
-                          {hist.reason && (
-                            <p className="text-gray-400 mt-1 italic leading-relaxed">"{hist.reason}"</p>
-                          )}
-                          <p className="text-[9px] text-gray-400 mt-0.5 font-medium uppercase">
-                            Thực hiện bởi: {hist.changedBy?.username || 'Hệ thống'}
-                          </p>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
+                {/* Route Checklist & History Timeline */}
+                <OrderRouteChecklist
+                  checklist={selectedOrder.routeChecklist}
+                  statusHistory={selectedOrder.statusHistory}
+                  statusMap={STATUS_MAP}
+                  formatDate={formatDate}
+                />
               </div>
 
               {/* Customer Sticky Footer Actions */}

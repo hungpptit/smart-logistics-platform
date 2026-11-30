@@ -6,6 +6,7 @@ import { BadRequestException, NotFoundException, ForbiddenException } from '../m
 import { OrderStatus, PaymentStatus, CustomerAddressType, RouteStopStatus, RouteStatus, DriverEmploymentStatus, Prisma } from '@prisma/client';
 import { resolveAddressDetails } from '../utils/address-resolver';
 import { getTrackingGateway } from '../gateways/tracking.gateway';
+import { buildOrderRouteChecklist } from './routing/order_route_checklist.service';
 import {
   evaluatePickupRouteHandover,
   PICKUP_WAITING_INITIAL_STATUSES,
@@ -599,9 +600,67 @@ export class OrderService {
         service: true,
         package: {
           include: {
+            currentFacility: {
+              include: {
+                facilityType: true,
+                address: {
+                  include: {
+                    wardRelation: {
+                      include: {
+                        province: {
+                          include: {
+                            administrativeRegion: true,
+                          },
+                        },
+                      },
+                    },
+                  },
+                },
+                parentFacility: {
+                  include: {
+                    facilityType: true,
+                    parentFacility: {
+                      include: {
+                        facilityType: true,
+                      },
+                    },
+                  },
+                },
+              },
+            },
             warehouseScans: {
               orderBy: { scannedAt: 'desc' },
               take: 10,
+              include: {
+                facility: {
+                  include: {
+                    facilityType: true,
+                    address: {
+                      include: {
+                        wardRelation: {
+                          include: {
+                            province: {
+                              include: {
+                                administrativeRegion: true,
+                              },
+                            },
+                          },
+                        },
+                      },
+                    },
+                    parentFacility: {
+                      include: {
+                        facilityType: true,
+                        parentFacility: {
+                          include: {
+                            facilityType: true,
+                          },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
             },
           },
         },
@@ -609,6 +668,16 @@ export class OrderService {
         originFacility: {
           include: {
             facilityType: true,
+            parentFacility: {
+              include: {
+                facilityType: true,
+                parentFacility: {
+                  include: {
+                    facilityType: true,
+                  },
+                },
+              },
+            },
             province: {
               include: {
                 administrativeRegion: true,
@@ -632,6 +701,16 @@ export class OrderService {
         destinationFacility: {
           include: {
             facilityType: true,
+            parentFacility: {
+              include: {
+                facilityType: true,
+                parentFacility: {
+                  include: {
+                    facilityType: true,
+                  },
+                },
+              },
+            },
             province: {
               include: {
                 administrativeRegion: true,
@@ -685,6 +764,34 @@ export class OrderService {
             changedBy: {
               select: {
                 username: true,
+                staff: {
+                  select: {
+                    fullName: true,
+                  },
+                },
+                customer: {
+                  select: {
+                    fullName: true,
+                  },
+                },
+              },
+            },
+          },
+        },
+        routeStops: {
+          select: {
+            stopType: true,
+            route: {
+              select: {
+                driverVehicleAssignment: {
+                  select: {
+                    driver: {
+                      select: {
+                        fullName: true,
+                      },
+                    },
+                  },
+                },
               },
             },
           },
@@ -748,7 +855,17 @@ export class OrderService {
       }
     }
 
-    return this.formatOrderWithSenderInfo(order);
+    let routeChecklist: any[] = [];
+    try {
+      routeChecklist = await buildOrderRouteChecklist(order);
+    } catch (err) {
+      console.warn('⚠️ [OrderService] Không thể dựng routeChecklist:', err);
+    }
+
+    return {
+      ...this.formatOrderWithSenderInfo(order),
+      routeChecklist,
+    };
   }
 
   /**

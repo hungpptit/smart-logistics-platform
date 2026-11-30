@@ -4,6 +4,7 @@ import '../../core/theme/app_typography.dart';
 import '../../core/theme/app_styles.dart';
 import '../../core/utils/currency_formatter.dart';
 import '../../services/order_service.dart';
+import 'widgets/order_route_checklist_card.dart';
 
 class OrderDetailScreen extends StatefulWidget {
   const OrderDetailScreen({super.key});
@@ -645,6 +646,15 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
 
   Widget _buildTimelineCard() {
     final historyList = _order!['statusHistory'] as List? ?? [];
+    final checklist = _order!['routeChecklist'] as List? ?? [];
+
+    if (checklist.isNotEmpty) {
+      return OrderRouteChecklistCard(
+        checklist: checklist,
+        statusHistory: historyList,
+        title: 'Lộ trình đơn hàng',
+      );
+    }
 
     return Container(
       width: double.infinity,

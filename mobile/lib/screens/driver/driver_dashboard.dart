@@ -720,7 +720,7 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
 
     final String nextStatus = isPickupStop ? 'PICKED_UP' : 'DELIVERED';
     final String reason = isPickupStop
-        ? 'Shipper đã quét mã bưu kiện và xác nhận lấy hàng từ người gửi thành công'
+        ? 'Shipper đã xác nhận lấy hàng từ người gửi thành công'
         : 'Shipper đã hoàn thành giao hàng cho người nhận';
 
     setState(() {

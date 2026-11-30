@@ -584,7 +584,9 @@ export class RoutingService {
             shipmentId: shipment.id,
             routeStopId: routeStop.id,
             eventType: 'DRIVER_ASSIGNED',
-            description: `Vận đơn ${shipmentCode} đã được hệ thống AI phân tuyến cho tài xế`,
+            description: isPickup
+              ? `Đơn hàng đã được bưu cục phân công tài xế đến lấy hàng`
+              : `Đơn hàng đã được bưu cục phân công tài xế giao hàng`,
             latitude: facilityLocation.lat,
             longitude: facilityLocation.lng,
             createdBy: creatorId || null,
@@ -608,7 +610,9 @@ export class RoutingService {
           orderId: order.id,
           status: nextStatus,
           changedByUserId: creatorId || null,
-          reason: `Đơn hàng được AI phân bổ vào sọt hàng ${routeCode} tại bưu cục (Trạng thái: Sẵn sàng giao hàng, chờ Tài xế quét QR mã Sọt để xuất kho)`,
+          reason: isPickup
+            ? `Đơn hàng đã được bưu cục tiếp nhận và phân công tài xế đến lấy hàng (Chuyến ${routeCode})`
+            : `Đơn hàng đã được bưu cục phân loại vào khu vực giao hàng, sẵn sàng xuất kho đi giao (Chuyến ${routeCode})`,
         });
       }
 
@@ -1070,6 +1074,8 @@ export class RoutingService {
             },
           },
           { reason: { contains: 'Đơn hàng được AI phân bổ' } },
+          { reason: { contains: 'bưu cục tiếp nhận và phân công tài xế' } },
+          { reason: { contains: 'bưu cục phân loại vào khu vực giao hàng' } },
           { reason: { contains: 'Tài xế' } },
         ],
       },
