@@ -4,6 +4,7 @@ import { OrderService } from '../../order.service';
 import { GeocodingService } from '../../geocoding.service';
 import { actionTokenService, ActionType } from '../action_token.service';
 import { ToolContext } from './customer_read.tools';
+import { BadRequestException } from '../../../middlewares/error.middleware';
 
 const pricingService = new PricingService();
 const orderService = new OrderService();

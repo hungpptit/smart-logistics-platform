@@ -1,7 +1,7 @@
 import React from 'react';
 import { Mail, Phone, Eye, Edit2, Trash2, ChevronLeft, ChevronRight, RefreshCw, AlertTriangle, User } from 'lucide-react';
 
-interface Customer {
+export interface Customer {
   id: string;
   userId?: string;
   fullName?: string;

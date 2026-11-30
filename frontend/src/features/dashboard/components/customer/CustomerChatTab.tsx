@@ -21,7 +21,6 @@ import {
   XCircle,
   Edit3,
   Headphones,
-  Check,
 } from 'lucide-react';
 import { CONFIG } from '../../../../config';
 import {

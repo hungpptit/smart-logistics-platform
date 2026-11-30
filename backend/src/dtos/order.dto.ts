@@ -157,4 +157,16 @@ export class UpdateOrderStatusDto {
   @IsString({ message: 'Lý do thay đổi trạng thái phải là một chuỗi ký tự' })
   @IsOptional()
   reason?: string;
+
+  @IsOptional()
+  @IsNumber({}, { message: 'Số tiền COD thực thu phải là số' })
+  actualCodCollected?: number;
+
+  @IsOptional()
+  @IsString({ message: 'Ghi chú thu tiền COD phải là một chuỗi ký tự' })
+  codCollectionNote?: string;
+
+  @IsOptional()
+  @IsString({ message: 'URL chứng từ POD phải là một chuỗi ký tự' })
+  fileUrl?: string;
 }

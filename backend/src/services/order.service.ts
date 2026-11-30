@@ -2,8 +2,8 @@ import { prisma } from '../config/prisma';
 import { GeocodingService } from './geocoding.service';
 import { PricingService } from './pricing/pricing.service';
 import { CreateOrderDto, UpdateOrderStatusDto } from '../dtos/order.dto';
-import { BadRequestException, NotFoundException, ForbiddenException } from '../middlewares/error.middleware';
-import { OrderStatus, PaymentStatus, CustomerAddressType, RouteStopStatus, RouteStatus, DriverEmploymentStatus, Prisma } from '@prisma/client';
+import { BadRequestException, NotFoundException, ForbiddenException, ConflictException } from '../middlewares/error.middleware';
+import { OrderStatus, PaymentStatus, CustomerAddressType, RouteStopStatus, RouteStatus, DriverEmploymentStatus, Prisma, CodCollectionStatus, DeliveryResult } from '@prisma/client';
 import { resolveAddressDetails } from '../utils/address-resolver';
 import { getTrackingGateway } from '../gateways/tracking.gateway';
 import { buildOrderRouteChecklist } from './routing/order_route_checklist.service';
@@ -877,6 +877,9 @@ export class OrderService {
       where: isUuid
         ? { id: idOrCode }
         : { orderCode: idOrCode },
+      include: {
+        payment: true,
+      },
     });
 
     if (!order) {
@@ -1017,6 +1020,66 @@ export class OrderService {
         },
       });
 
+      // Hook DELIVERED: Kiểm tra và cập nhật tiền COD (OrderPayment.actualCodCollected là nguồn chuẩn)
+      if (dto.status === 'DELIVERED' && order.payment) {
+        const finalCod = new Prisma.Decimal(order.payment.finalCodAmount);
+        if (finalCod.gt(0)) {
+          // Nếu đơn hàng đã được thanh toán COD trực tuyến qua ZaloPay (REMITTED)
+          if (order.payment.codCollectionStatus === CodCollectionStatus.REMITTED) {
+            console.log(
+              `ℹ️ [Order DELIVERED] Đơn hàng ${order.orderCode} đã hoàn tất thanh toán COD trực tuyến (Status: REMITTED - Ghi chú: ${order.payment.codCollectionNote}). Giữ nguyên thông tin thanh toán, không fallback hay ghi đè tiền COD.`
+            );
+          } else if (order.payment.codCollectionStatus !== CodCollectionStatus.COLLECTED) {
+            // Đơn hàng chưa thu COD: Xử lý thu tiền COD và fallback nếu mobile chưa truyền
+            // TODO [Phase 4 - Mobile UI]: Khi App Flutter cập nhật popup xác nhận số tiền COD thực thu & chụp ảnh POD,
+            // request PUT /orders/:id/status sẽ bắt buộc truyền actualCodCollected. Tạm thời nếu app Flutter chưa truyền,
+            // fallback mặc định bằng finalCodAmount, ghi nhận codCollectionNote = "AUTO_FALLBACK" và log cảnh báo.
+            let actualAmount: Prisma.Decimal;
+            let noteToSave: string | null = null;
+            if (dto.actualCodCollected === undefined || dto.actualCodCollected === null) {
+              console.warn(
+                `⚠️ [COD Warning] Đơn hàng ${order.orderCode} (ID: ${order.id}) cập nhật DELIVERED nhưng không có actualCodCollected từ Mobile client. Tạm thời fallback = finalCodAmount (${finalCod.toString()} đ), đánh dấu AUTO_FALLBACK. TODO Phase 4: Bắt buộc từ mobile app.`
+              );
+              actualAmount = finalCod;
+              noteToSave = 'AUTO_FALLBACK';
+            } else {
+              actualAmount = new Prisma.Decimal(dto.actualCodCollected);
+              noteToSave = dto.codCollectionNote?.trim() || dto.reason?.trim() || null;
+            }
+
+            if (actualAmount.lt(0)) {
+              throw new BadRequestException('Số tiền COD thực thu không được nhỏ hơn 0');
+            }
+
+            if (noteToSave !== 'AUTO_FALLBACK' && !actualAmount.equals(finalCod) && (!dto.codCollectionNote?.trim()) && (!dto.reason?.trim())) {
+              throw new BadRequestException(
+                `Số tiền thực thu (${actualAmount.toString()} đ) khác với giá trị COD trên đơn (${finalCod.toString()} đ), bắt buộc phải có ghi chú (codCollectionNote) giải trình.`
+              );
+            }
+
+            const updatePaymentRes = await tx.orderPayment.updateMany({
+              where: {
+                id: order.payment.id,
+                version: order.payment.version,
+              },
+              data: {
+                actualCodCollected: actualAmount,
+                codCollectedAt: new Date(),
+                codCollectionNote: noteToSave,
+                codCollectionStatus: CodCollectionStatus.COLLECTED,
+                version: { increment: 1 },
+              },
+            });
+
+            if (updatePaymentRes.count !== 1) {
+              throw new ConflictException(
+                'Xung đột dữ liệu khi cập nhật tiền COD (Concurrent update). Vui lòng thử lại.'
+              );
+            }
+          }
+        }
+      }
+
       // If order is completed/picked up/delivered, update linked RouteStops and check if Route is completed
       if (['PICKED_UP', 'DELIVERED', 'COMPLETED', 'ARRIVED_ORIGIN_FACILITY'].includes(dto.status)) {
         const linkedStops = await tx.routeStop.findMany({
@@ -1043,6 +1106,51 @@ export class OrderService {
               status: RouteStopStatus.DEPARTED,
             },
           });
+
+          // Đồng bộ DeliveryProof cho từng stop nếu DELIVERED
+          if (dto.status === 'DELIVERED') {
+            for (const stop of linkedStops) {
+              const ordersAtStop = await tx.order.findMany({
+                where: {
+                  OR: [
+                    { routeStops: { some: { id: stop.id } } },
+                    { id: order.id },
+                  ],
+                },
+                include: { payment: true },
+              });
+
+              let stopTotalCod = new Prisma.Decimal(0);
+              for (const ord of ordersAtStop) {
+                if (ord.id === order.id) {
+                  // Nếu đơn đã REMITTED (thu COD qua ZaloPay) thì giữ nguyên số tiền thực tế đã thu, không lấy dto.actualCodCollected của shipper
+                  const ordActual = ord.payment?.codCollectionStatus === CodCollectionStatus.REMITTED
+                    ? (ord.payment?.actualCodCollected || ord.payment?.finalCodAmount || new Prisma.Decimal(0))
+                    : ((dto.actualCodCollected !== undefined && dto.actualCodCollected !== null)
+                      ? new Prisma.Decimal(dto.actualCodCollected)
+                      : (ord.payment?.actualCodCollected || ord.payment?.finalCodAmount || new Prisma.Decimal(0)));
+                  stopTotalCod = stopTotalCod.add(ordActual);
+                } else if (ord.payment?.actualCodCollected) {
+                  stopTotalCod = stopTotalCod.add(ord.payment.actualCodCollected);
+                }
+              }
+
+              await tx.deliveryProof.upsert({
+                where: { routeStopId: stop.id },
+                update: {
+                  deliveryResult: DeliveryResult.SUCCESS,
+                  actualCodCollected: stopTotalCod,
+                  fileUrl: dto.fileUrl || undefined,
+                },
+                create: {
+                  routeStopId: stop.id,
+                  deliveryResult: DeliveryResult.SUCCESS,
+                  actualCodCollected: stopTotalCod,
+                  fileUrl: dto.fileUrl || null,
+                },
+              });
+            }
+          }
 
           const routeIds = Array.from(new Set(linkedStops.map((s) => s.routeId).filter(Boolean)));
           // Route status will be explicitly set to COMPLETED when the driver taps 'CHỐT HOÀN THÀNH CHUYẾN ĐI' via routing.service confirmRouteComplete

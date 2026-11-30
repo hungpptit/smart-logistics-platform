@@ -14,5 +14,6 @@
     "experimentalDecorators": true,
     "emitDecoratorMetadata": true
   },
-  "include": ["src/**/*", "scripts/**/*", "prisma/**/*"]
+  "include": ["src/**/*"],
+  "exclude": ["src/scripts/**/*", "node_modules", "dist"]
 }

@@ -25,6 +25,9 @@
     "db:clean-case5": "tsx scripts/clean_case5_test_orders.ts",
     "db:clean-totes": "tsx scripts/clean_totes.ts",
     "reset:demo": "tsx scripts/reset_route_demo_data.ts",
+    "db:seed-cod": "tsx scripts/seed_cod_test_data.ts",
+    "db:seed-zalopay": "tsx scripts/seed_zalopay_test_order.ts",
+    "zalopay:mock-callback": "tsx scripts/mock_zalopay_callback.ts",
     "test:vrp-parity": "tsx scripts/test_vrp_distance_parity.ts"
   },
   "prisma": {
@@ -44,6 +47,7 @@
     "nodemailer": "^9.0.3",
     "redis": "^4.6.13",
     "reflect-metadata": "^0.2.2",
+    "smart-logistics-platform": "file:..",
     "socket.io": "^4.7.5",
     "swagger-jsdoc": "^6.3.0",
     "swagger-ui-express": "^5.0.1",

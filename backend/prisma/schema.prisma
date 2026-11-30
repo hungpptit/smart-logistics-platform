@@ -106,6 +106,12 @@ enum CodCollectionStatus {
   REMITTED
 }
 
+enum RemittanceStatus {
+  PENDING
+  CONFIRMED
+  REJECTED
+}
+
 enum GatewayProvider {
   ZALOPAY
   VNPAY
@@ -475,6 +481,7 @@ model Facility {
   packages          Package[]         @relation("PackageCurrentFacility")
   originShipments   Shipment[]        @relation("ShipmentOriginFacility")
   destShipments     Shipment[]        @relation("ShipmentDestFacility")
+  remittances       CodRemittance[]   @relation("FacilityRemittances")
 
   @@index([parentFacilityId], name: "idx_facilities_parent")
   @@index([provinceCode], name: "idx_facilities_province")
@@ -619,6 +626,10 @@ model OrderPayment {
   finalShippingFee      Decimal              @map("final_shipping_fee") @db.Decimal(12, 2)
   finalInsuranceFee     Decimal              @map("final_insurance_fee") @db.Decimal(12, 2)
   finalCodAmount        Decimal              @map("final_cod_amount") @db.Decimal(12, 2)
+  actualCodCollected   Decimal?             @map("actual_cod_collected") @db.Decimal(12, 2)
+  codCollectedAt       DateTime?            @map("cod_collected_at") @db.Timestamptz
+  codCollectionNote    String?              @map("cod_collection_note") @db.Text
+  remittanceId         String?              @map("remittance_id") @db.Uuid
   feePayer              FeePayer             @map("fee_payer")
   paymentMethod         PaymentMethod        @map("payment_method")
   paymentStatus         PaymentStatus        @default(UNPAID) @map("payment_status")
@@ -629,14 +640,17 @@ model OrderPayment {
   updatedAt             DateTime             @updatedAt @map("updated_at") @db.Timestamptz
 
   order                 Order                @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  remittance           CodRemittance?       @relation(fields: [remittanceId], references: [id], onDelete: SetNull)
+  remittanceItems      CodRemittanceItem[]
   transactions          PaymentTransaction[]
 
+  @@index([codCollectionStatus, remittanceId], name: "idx_order_payments_cod_remittance")
   @@map("order_payments")
 }
 
 model PaymentTransaction {
   id                     String              @id @default(uuid()) @db.Uuid
-  orderPaymentId         String              @map("order_payment_id") @db.Uuid
+  orderPaymentId         String?             @map("order_payment_id") @db.Uuid
   gatewayProvider        GatewayProvider     @map("gateway_provider")
   merchantTransCode      String              @map("merchant_trans_code") @db.VarChar(100)
   gatewayTransCode       String?             @map("gateway_trans_code") @db.VarChar(100)
@@ -659,7 +673,7 @@ model PaymentTransaction {
   createdAt              DateTime            @default(now()) @map("created_at") @db.Timestamptz
   updatedAt              DateTime            @updatedAt @map("updated_at") @db.Timestamptz
 
-  orderPayment           OrderPayment        @relation(fields: [orderPaymentId], references: [id], onDelete: Restrict)
+  orderPayment           OrderPayment?       @relation(fields: [orderPaymentId], references: [id], onDelete: Restrict)
   collectedByDriver      Staff?              @relation("DriverCollectedPayments", fields: [collectedByDriverId], references: [id], onDelete: SetNull)
   refunds                RefundTransaction[]
 
@@ -695,6 +709,49 @@ model RefundTransaction {
   @@index([refundStatus, createdAt], name: "idx_refund_pending_cron")
   @@index([requestedByUserId], name: "idx_refund_requester")
   @@map("refund_transactions")
+}
+
+model CodRemittance {
+  id              String              @id @default(uuid()) @db.Uuid
+  code            String              @unique @map("code") @db.VarChar(50)
+  shipperId       String              @map("shipper_id") @db.Uuid
+  facilityId      String              @map("facility_id") @db.Uuid
+  expectedAmount  Decimal             @map("expected_amount") @db.Decimal(12, 2)
+  actualAmount    Decimal?            @map("actual_amount") @db.Decimal(12, 2)
+  difference      Decimal?            @map("difference") @db.Decimal(12, 2)
+  status          RemittanceStatus    @default(PENDING) @map("status")
+  confirmedById   String?             @map("confirmed_by_id") @db.Uuid
+  confirmedAt     DateTime?           @map("confirmed_at") @db.Timestamptz
+  note            String?             @db.Text
+  rejectReason    String?             @map("reject_reason") @db.Text
+  createdAt       DateTime            @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt       DateTime            @updatedAt @map("updated_at") @db.Timestamptz
+
+  shipper         Staff               @relation("ShipperRemittances", fields: [shipperId], references: [id], onDelete: Restrict)
+  facility        Facility            @relation("FacilityRemittances", fields: [facilityId], references: [id], onDelete: Restrict)
+  confirmedBy     Staff?              @relation("StaffConfirmedRemittances", fields: [confirmedById], references: [id], onDelete: SetNull)
+  orderPayments   OrderPayment[]
+  items           CodRemittanceItem[]
+
+  @@index([shipperId, status], name: "idx_remittance_shipper_status")
+  @@index([facilityId, status], name: "idx_remittance_facility_status")
+  @@index([createdAt], name: "idx_remittance_created_at")
+  @@map("cod_remittances")
+}
+
+model CodRemittanceItem {
+  id              String        @id @default(uuid()) @db.Uuid
+  remittanceId    String        @map("remittance_id") @db.Uuid
+  orderPaymentId  String        @map("order_payment_id") @db.Uuid
+  amount          Decimal       @db.Decimal(12, 2)
+  createdAt       DateTime      @default(now()) @map("created_at") @db.Timestamptz
+
+  remittance      CodRemittance @relation(fields: [remittanceId], references: [id], onDelete: Cascade)
+  orderPayment    OrderPayment  @relation(fields: [orderPaymentId], references: [id], onDelete: Restrict)
+
+  @@index([remittanceId], name: "idx_remit_items_remittance")
+  @@index([orderPaymentId], name: "idx_remit_items_payment")
+  @@map("cod_remittance_items")
 }
 
 model OrderStatusHistory {
@@ -811,6 +868,8 @@ model Staff {
   location             DriverLocation?
   dispatchTasks        DispatchTask[]
   collectedPayments    PaymentTransaction[] @relation("DriverCollectedPayments")
+  remittancesCreated   CodRemittance[]      @relation("ShipperRemittances")
+  remittancesConfirmed CodRemittance[]      @relation("StaffConfirmedRemittances")
 
   @@index([employmentStatus], name: "idx_staff_status")
   @@index([assignedFacilityId], name: "idx_staff_facility")
@@ -1074,7 +1133,7 @@ model ToteBag {
 
 model DeliveryProof {
   id                String                @id @default(uuid()) @db.Uuid
-  shipmentId        String                @map("shipment_id") @db.Uuid
+  shipmentId        String?               @map("shipment_id") @db.Uuid
   routeStopId       String                @unique @map("route_stop_id") @db.Uuid
   deliveryResult    DeliveryResult        @map("delivery_result")
   actualCodCollected Decimal?             @map("actual_cod_collected") @db.Decimal(12, 2)
@@ -1084,7 +1143,7 @@ model DeliveryProof {
   verifiedLongitude Float?                @map("verified_longitude") @db.DoublePrecision
   createdAt         DateTime              @default(now()) @map("created_at") @db.Timestamptz
 
-  shipment          Shipment              @relation(fields: [shipmentId], references: [id], onDelete: Cascade)
+  shipment          Shipment?             @relation(fields: [shipmentId], references: [id], onDelete: Cascade)
   routeStop         RouteStop             @relation(fields: [routeStopId], references: [id], onDelete: Restrict)
 
   @@map("delivery_proofs")

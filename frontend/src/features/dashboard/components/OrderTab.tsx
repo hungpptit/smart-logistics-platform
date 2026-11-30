@@ -6,7 +6,9 @@ import { CreateOrderModal } from './CreateOrderModal';
 import { BulkOrderUploadModal } from './BulkOrderUploadModal';
 import { RouteOptimizationModal } from './RouteOptimizationModal';
 import { OrderRouteChecklist, type RouteChecklistStep } from './OrderRouteChecklist';
-import { formatCurrency } from '../../../lib/utils';
+import { ZaloPayPaymentModal } from '../../../features/payment/components/ZaloPayPaymentModal';
+import { paymentService, type ZaloPayCreateOrderData } from '../../../services/payment.service';
+import { formatVND, formatCurrency } from '../../../lib/utils';
 import {
   Search,
   Filter,
@@ -21,7 +23,8 @@ import {
   Printer,
   FileSpreadsheet,
   CheckCircle,
-  AlertCircle
+  AlertCircle,
+  CreditCard
 } from 'lucide-react';
 
 interface PackageItem {
@@ -47,6 +50,8 @@ interface OrderPayment {
   feePayer: 'SENDER' | 'RECEIVER';
   paymentMethod: 'CASH' | 'BANK_TRANSFER' | 'E_WALLET' | 'COD';
   paymentStatus: 'UNPAID' | 'PAID' | 'REFUNDED';
+  shippingPaymentStatus?: 'UNPAID' | 'PAID' | 'REFUNDED';
+  codCollectionStatus?: string;
 }
 
 interface OrderStatusHistory {
@@ -174,6 +179,11 @@ export const OrderTab: React.FC = () => {
   const [actionLoading, setActionLoading] = useState<boolean>(false);
   const [optimizing] = useState<boolean>(false);
 
+  // ZaloPay Payment state
+  const [isZaloPayModalOpen, setIsZaloPayModalOpen] = useState<boolean>(false);
+  const [zaloPayCreateData, setZaloPayCreateData] = useState<ZaloPayCreateOrderData | null>(null);
+  const [payingOrder, setPayingOrder] = useState<Order | null>(null);
+
   // Custom Confirmation & Notification Popup State
   const [confirmDialog, setConfirmDialog] = useState<{
     isOpen: boolean;
@@ -187,7 +197,7 @@ export const OrderTab: React.FC = () => {
     isOpen: false,
     title: '',
     message: '',
-    onConfirm: () => {},
+    onConfirm: () => { },
   });
 
   const [popupAlert, setPopupAlert] = useState<{
@@ -359,6 +369,57 @@ export const OrderTab: React.FC = () => {
     }
   };
 
+  const isUnpaidShipping = (order: Order) => {
+    if (['CANCELLED', 'RETURNED'].includes(order.status)) return false;
+    if (order.payment?.shippingPaymentStatus) {
+      return order.payment.shippingPaymentStatus === 'UNPAID';
+    }
+    if (order.payment?.paymentStatus) {
+      return order.payment.paymentStatus === 'UNPAID';
+    }
+    return true;
+  };
+
+  const getShippingPayAmount = (order: Order) => {
+    if (order.payment?.finalShippingFee != null) {
+      return Number(order.payment.finalShippingFee || 0) + Number(order.payment.finalInsuranceFee || 0);
+    }
+    return Number(order.shippingFee || 0) + Number(order.insuranceFee || 0);
+  };
+
+  const handleOpenZaloPay = async (order: Order) => {
+    try {
+      setActionLoading(true);
+      const res = await paymentService.createZaloPayOrder({
+        orderId: order.id,
+        transactionType: 'PREPAY_SHIPPING',
+        description: `Thanh toán cước đơn ${order.orderCode}`,
+      });
+
+      if (res.data) {
+        setPayingOrder(order);
+        setZaloPayCreateData(res.data);
+        setIsZaloPayModalOpen(true);
+
+        if (res.data.orderUrl) {
+          window.open(res.data.orderUrl, '_blank');
+        }
+      }
+    } catch (err: any) {
+      showAlert('Lỗi thanh toán ZaloPay', err.message || 'Không thể tạo phiên thanh toán ZaloPay', 'error');
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
+  const handleZaloPaySuccess = () => {
+    showAlert('Thanh toán thành công', 'Cước đơn hàng đã được thanh toán thành công qua ZaloPay!', 'success');
+    fetchOrders(currentPage);
+    if (selectedOrder) {
+      fetchOrderDetail(selectedOrder.id);
+    }
+  };
+
   const handleCancelOrder = (orderId: string) => {
     if (!token) return;
     setConfirmDialog({
@@ -441,10 +502,7 @@ export const OrderTab: React.FC = () => {
   };
 
   const formatPrice = (value: any) => {
-    if (value === null || value === undefined || value === '') return '0 đ';
-    const num = typeof value === 'number' ? value : parseFloat(String(value));
-    if (isNaN(num)) return '0 đ';
-    return new Intl.NumberFormat('vi-VN', { style: 'currency', currency: 'VND' }).format(num);
+    return formatVND(value);
   };
 
   const getOrderTotalAmount = (ord: any) => {
@@ -754,7 +812,18 @@ export const OrderTab: React.FC = () => {
                                 {statusInfo.label}
                               </span>
                             </td>
-                            <td className="px-6 py-4 text-center flex justify-center gap-2">
+                            <td className="px-6 py-4 text-center flex items-center justify-center gap-2">
+                              {isUnpaidShipping(order) && (
+                                <button
+                                  onClick={() => handleOpenZaloPay(order)}
+                                  disabled={actionLoading}
+                                  className="bg-[#0068FF] hover:bg-[#0055d4] text-white px-2.5 py-1.5 rounded text-[11px] font-bold flex items-center gap-1 transition-colors shadow-xs cursor-pointer whitespace-nowrap disabled:opacity-50"
+                                  title="Thanh toán cước qua ZaloPay"
+                                >
+                                  <CreditCard size={12} />
+                                  <span>Thanh toán ZaloPay</span>
+                                </button>
+                              )}
                               <button
                                 onClick={() => fetchOrderDetail(order.id)}
                                 className="bg-[#161D25] hover:bg-gray-800 text-white p-1.5 rounded transition-colors cursor-pointer"
@@ -1003,9 +1072,29 @@ export const OrderTab: React.FC = () => {
                     <span>Tổng chi phí đơn</span>
                     <span>{formatPrice(getOrderTotalAmount(selectedOrder))}</span>
                   </div>
-                  <div className="text-[9px] text-gray-400 mt-1 uppercase font-bold tracking-wider">
-                    Thanh toán bởi: {selectedOrder.payment?.feePayer === 'SENDER' ? 'Người gửi' : 'Người nhận'} ({selectedOrder.payment?.paymentMethod})
+                  <div className="text-[9px] text-gray-400 mt-1 uppercase font-bold tracking-wider flex items-center justify-between flex-wrap gap-1">
+                    <span>Thanh toán bởi: {selectedOrder.payment?.feePayer === 'SENDER' ? 'Người gửi' : 'Người nhận'} ({selectedOrder.payment?.paymentMethod})</span>
+                    {selectedOrder.payment?.shippingPaymentStatus && (
+                      <span className={`px-1.5 py-0.5 rounded text-[9px] font-bold ${selectedOrder.payment.shippingPaymentStatus === 'PAID'
+                          ? 'bg-emerald-100 text-emerald-700'
+                          : 'bg-amber-100 text-amber-700'
+                        }`}>
+                        CƯỚC: {selectedOrder.payment.shippingPaymentStatus === 'PAID' ? 'ĐÃ THANH TOÁN' : 'CHƯA THANH TOÁN'}
+                      </span>
+                    )}
                   </div>
+                  {isUnpaidShipping(selectedOrder) && (
+                    <div className="mt-2 pt-2 border-t border-gray-200">
+                      <button
+                        onClick={() => handleOpenZaloPay(selectedOrder)}
+                        disabled={actionLoading}
+                        className="w-full bg-[#0068FF] hover:bg-[#0055d4] text-white py-2 px-3 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition-colors shadow-xs cursor-pointer uppercase tracking-wider disabled:opacity-50"
+                      >
+                        <CreditCard size={14} />
+                        <span>Thanh toán ZaloPay ({formatPrice(getShippingPayAmount(selectedOrder))})</span>
+                      </button>
+                    </div>
+                  )}
                 </div>
 
                 {/* Packages list */}
@@ -1184,7 +1273,7 @@ export const OrderTab: React.FC = () => {
                         Số lượng: <strong>{selectedOrder.packages?.length || 1} kiện</strong>
                       </span>
                       <span className="text-red-600 font-extrabold text-sm">
-                        COD: {formatCurrency(Number(codDisp))}
+                        COD: {formatVND(Number(codDisp))}
                       </span>
                     </div>
                   </div>
@@ -1251,16 +1340,15 @@ export const OrderTab: React.FC = () => {
         <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs z-50 flex items-center justify-center p-4 animate-fade-in">
           <div className="bg-white rounded-2xl shadow-2xl max-w-md w-full p-6 border border-slate-100 space-y-5 text-center">
             <div className="flex flex-col items-center">
-              <div className={`p-3 rounded-full mb-3 ${
-                confirmDialog.type === 'danger' ? 'bg-red-100 text-red-600' :
-                confirmDialog.type === 'warning' ? 'bg-amber-100 text-amber-600' :
-                confirmDialog.type === 'success' ? 'bg-emerald-100 text-emerald-600' :
-                'bg-blue-100 text-blue-600'
-              }`}>
+              <div className={`p-3 rounded-full mb-3 ${confirmDialog.type === 'danger' ? 'bg-red-100 text-red-600' :
+                  confirmDialog.type === 'warning' ? 'bg-amber-100 text-amber-600' :
+                    confirmDialog.type === 'success' ? 'bg-emerald-100 text-emerald-600' :
+                      'bg-blue-100 text-blue-600'
+                }`}>
                 {confirmDialog.type === 'danger' ? <AlertCircle size={28} /> :
-                 confirmDialog.type === 'warning' ? <AlertCircle size={28} /> :
-                 confirmDialog.type === 'success' ? <CheckCircle size={28} /> :
-                 <Package size={28} />}
+                  confirmDialog.type === 'warning' ? <AlertCircle size={28} /> :
+                    confirmDialog.type === 'success' ? <CheckCircle size={28} /> :
+                      <Package size={28} />}
               </div>
 
               <h3 className="text-base font-extrabold text-slate-800 uppercase tracking-wide">
@@ -1282,12 +1370,11 @@ export const OrderTab: React.FC = () => {
               <button
                 type="button"
                 onClick={confirmDialog.onConfirm}
-                className={`flex-1 px-4 py-2.5 rounded-xl text-white text-xs font-bold transition-colors shadow-sm cursor-pointer ${
-                  confirmDialog.type === 'danger' ? 'bg-red-600 hover:bg-red-700' :
-                  confirmDialog.type === 'warning' ? 'bg-amber-600 hover:bg-amber-700' :
-                  confirmDialog.type === 'success' ? 'bg-emerald-600 hover:bg-emerald-700' :
-                  'bg-indigo-600 hover:bg-indigo-700'
-                }`}
+                className={`flex-1 px-4 py-2.5 rounded-xl text-white text-xs font-bold transition-colors shadow-sm cursor-pointer ${confirmDialog.type === 'danger' ? 'bg-red-600 hover:bg-red-700' :
+                    confirmDialog.type === 'warning' ? 'bg-amber-600 hover:bg-amber-700' :
+                      confirmDialog.type === 'success' ? 'bg-emerald-600 hover:bg-emerald-700' :
+                        'bg-indigo-600 hover:bg-indigo-700'
+                  }`}
               >
                 {confirmDialog.confirmText || 'Xác nhận'}
               </button>
@@ -1301,14 +1388,13 @@ export const OrderTab: React.FC = () => {
         <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs z-50 flex items-center justify-center p-4 animate-fade-in">
           <div className="bg-white rounded-2xl shadow-2xl max-w-sm w-full p-6 border border-slate-100 space-y-4 text-center">
             <div className="flex flex-col items-center">
-              <div className={`p-3 rounded-full mb-2 ${
-                popupAlert.type === 'error' ? 'bg-red-100 text-red-600' :
-                popupAlert.type === 'success' ? 'bg-emerald-100 text-emerald-600' :
-                'bg-blue-100 text-blue-600'
-              }`}>
+              <div className={`p-3 rounded-full mb-2 ${popupAlert.type === 'error' ? 'bg-red-100 text-red-600' :
+                  popupAlert.type === 'success' ? 'bg-emerald-100 text-emerald-600' :
+                    'bg-blue-100 text-blue-600'
+                }`}>
                 {popupAlert.type === 'error' ? <AlertCircle size={28} /> :
-                 popupAlert.type === 'success' ? <CheckCircle size={28} /> :
-                 <Package size={28} />}
+                  popupAlert.type === 'success' ? <CheckCircle size={28} /> :
+                    <Package size={28} />}
               </div>
               <h3 className="text-sm font-extrabold text-slate-800 uppercase tracking-wide">
                 {popupAlert.title}
@@ -1327,6 +1413,20 @@ export const OrderTab: React.FC = () => {
             </button>
           </div>
         </div>
+      )}
+
+      {/* ZaloPay Payment Modal */}
+      {isZaloPayModalOpen && payingOrder && (
+        <ZaloPayPaymentModal
+          isOpen={isZaloPayModalOpen}
+          onClose={() => setIsZaloPayModalOpen(false)}
+          orderCode={payingOrder.orderCode}
+          orderId={payingOrder.id}
+          amount={getShippingPayAmount(payingOrder)}
+          createData={zaloPayCreateData}
+          onPaymentSuccess={handleZaloPaySuccess}
+          onRetryPayment={() => handleOpenZaloPay(payingOrder)}
+        />
       )}
     </div>
   );

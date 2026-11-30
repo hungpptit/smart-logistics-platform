@@ -222,7 +222,7 @@ export const ZoneSortingTab: React.FC = () => {
       });
     } catch (e) { }
 
-    setSelectedToteModal((prev) => (prev ? { ...prev, status: 'SEALED' } : null));
+    setSelectedToteModal((prev: any) => (prev ? { ...prev, status: 'SEALED' } : null));
 
     const nextCounter = (toteCounters[zoneCode] || 1) + 1;
     const nextCode = `TOTE-${zoneCode}-${String(nextCounter).padStart(3, '0')}`;

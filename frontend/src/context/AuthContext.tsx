@@ -123,6 +123,17 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return () => clearInterval(intervalId);
   }, [token]);
 
+  // Synchronize token if refreshed by services/api
+  useEffect(() => {
+    const handleTokenRefreshed = (e: any) => {
+      if (e.detail?.token) {
+        setToken(e.detail.token);
+      }
+    };
+    window.addEventListener('auth:token_refreshed', handleTokenRefreshed);
+    return () => window.removeEventListener('auth:token_refreshed', handleTokenRefreshed);
+  }, []);
+
   const handleLogin = async (username: string, password: string) => {
     try {
       const response = await fetch(`${CONFIG.API_BASE_URL}/auth/login`, {
