@@ -47,6 +47,7 @@ class AppColors {
   static const Color onError = Color(0xFFFFFFFF);
   static const Color errorContainer = Color(0xFFFFDAD6);
   static const Color onErrorContainer = Color(0xFF93000A);
+  static const Color emeraldSuccess = Color(0xFF059669);
 
   // Outlines
   static const Color outline = Color(0xFF956D67);

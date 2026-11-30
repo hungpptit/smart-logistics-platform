@@ -66,12 +66,28 @@ export const CustomerChatTab: React.FC = () => {
   const [conversationId, setConversationId] = useState<string | null>(null);
   const [isSessionClosed, setIsSessionClosed] = useState<boolean>(false);
   const [initialLoading, setInitialLoading] = useState<boolean>(true);
+  const [isResetting, setIsResetting] = useState<boolean>(false);
   const [isOrderPickerOpen, setIsOrderPickerOpen] = useState<boolean>(false);
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const reminderTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const closingTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const isMountedRef = useRef<boolean>(true);
+  const isSessionClosedRef = useRef<boolean>(false);
+  const activeConversationIdRef = useRef<string | null>(null);
+  const isResettingRef = useRef<boolean>(false);
+  const sessionGenerationRef = useRef<number>(0);
+
+  const syncClosedState = useCallback((closed: boolean) => {
+    isSessionClosedRef.current = closed;
+    setIsSessionClosed(closed);
+  }, []);
+
+  const syncConversationId = useCallback((convId: string | null) => {
+    activeConversationIdRef.current = convId;
+    setConversationId(convId);
+  }, []);
 
   const scrollToBottom = () => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -99,10 +115,19 @@ export const CustomerChatTab: React.FC = () => {
   const startInactivityTimers = useCallback(
     (convId: string) => {
       clearInactivityTimers();
-      if (!convId || isSessionClosed) return;
+      if (!convId || isSessionClosedRef.current) return;
+      const scheduledGen = sessionGenerationRef.current;
 
       // Mốc 3 phút (180.000ms)
       reminderTimeoutRef.current = setTimeout(async () => {
+        if (
+          !isMountedRef.current ||
+          sessionGenerationRef.current !== scheduledGen ||
+          activeConversationIdRef.current !== convId ||
+          isSessionClosedRef.current
+        ) {
+          return;
+        }
         try {
           const token = localStorage.getItem('token');
           const res = await fetch(`${CONFIG.API_BASE_URL}/chat/customer/timeout-check`, {
@@ -114,6 +139,13 @@ export const CustomerChatTab: React.FC = () => {
             body: JSON.stringify({ conversationId: convId, action: 'REMINDER_3M' }),
           });
           const data = await res.json();
+          if (
+            !isMountedRef.current ||
+            sessionGenerationRef.current !== scheduledGen ||
+            activeConversationIdRef.current !== convId
+          ) {
+            return;
+          }
           if (res.ok && data.success && data.action === 'REMINDED' && data.message) {
             setMessages((prev) => [...prev, data.message]);
           }
@@ -124,6 +156,14 @@ export const CustomerChatTab: React.FC = () => {
 
       // Mốc 5 phút (300.000ms)
       closingTimeoutRef.current = setTimeout(async () => {
+        if (
+          !isMountedRef.current ||
+          sessionGenerationRef.current !== scheduledGen ||
+          activeConversationIdRef.current !== convId ||
+          isSessionClosedRef.current
+        ) {
+          return;
+        }
         try {
           const token = localStorage.getItem('token');
           const res = await fetch(`${CONFIG.API_BASE_URL}/chat/customer/timeout-check`, {
@@ -135,29 +175,41 @@ export const CustomerChatTab: React.FC = () => {
             body: JSON.stringify({ conversationId: convId, action: 'CLOSE_5M' }),
           });
           const data = await res.json();
-          if (res.ok && data.success && data.action === 'CLOSED') {
+          if (
+            !isMountedRef.current ||
+            sessionGenerationRef.current !== scheduledGen ||
+            activeConversationIdRef.current !== convId
+          ) {
+            return;
+          }
+          if (res.ok && data.success && (data.action === 'CLOSED' || data.action === 'ALREADY_CLOSED')) {
             if (data.message) {
               setMessages((prev) => [...prev, data.message]);
             }
-            setIsSessionClosed(true);
+            syncClosedState(true);
           }
         } catch (err) {
           console.error('Lỗi khi kích hoạt timeout đóng phiên 5 phút:', err);
         }
       }, 5 * 60 * 1000);
     },
-    [clearInactivityTimers, isSessionClosed]
+    [clearInactivityTimers, syncClosedState]
   );
 
   /**
-   * Tự động tải lại lịch sử cuộc trò chuyện gần nhất từ Database khi mở tab (Phương án A)
+   * Tự động tải lại lịch sử cuộc trò chuyện gần nhất từ Database đúng 1 lần khi mở tab
    */
   useEffect(() => {
+    isMountedRef.current = true;
+    const fetchGen = sessionGenerationRef.current;
+
     const fetchActiveConversation = async () => {
       try {
         const token = localStorage.getItem('token');
         if (!token) {
-          setInitialLoading(false);
+          if (isMountedRef.current) {
+            setInitialLoading(false);
+          }
           return;
         }
 
@@ -168,17 +220,23 @@ export const CustomerChatTab: React.FC = () => {
         });
 
         const data = await res.json();
+        if (!isMountedRef.current || sessionGenerationRef.current !== fetchGen) {
+          return;
+        }
+
         if (res.ok && data.success && data.data) {
           if (data.data.conversationId) {
-            setConversationId(data.data.conversationId);
+            syncConversationId(data.data.conversationId);
+          } else {
+            syncConversationId(null);
           }
           if (Array.isArray(data.data.messages) && data.data.messages.length > 0) {
             setMessages(data.data.messages);
           }
           if (data.data.isClosed) {
-            setIsSessionClosed(true);
+            syncClosedState(true);
           } else {
-            setIsSessionClosed(false);
+            syncClosedState(false);
             if (data.data.conversationId && Array.isArray(data.data.messages) && data.data.messages.length > 0) {
               const last = data.data.messages[data.data.messages.length - 1];
               if (last && last.sender === 'ai') {
@@ -190,16 +248,19 @@ export const CustomerChatTab: React.FC = () => {
       } catch (err) {
         console.error('Lỗi khi tải lịch sử cuộc trò chuyện:', err);
       } finally {
-        setInitialLoading(false);
+        if (isMountedRef.current) {
+          setInitialLoading(false);
+        }
       }
     };
 
     fetchActiveConversation();
 
     return () => {
+      isMountedRef.current = false;
       clearInactivityTimers();
     };
-  }, [clearInactivityTimers, startInactivityTimers]);
+  }, [clearInactivityTimers, startInactivityTimers, syncClosedState, syncConversationId]);
 
   useEffect(() => {
     if (!initialLoading) {
@@ -259,10 +320,20 @@ export const CustomerChatTab: React.FC = () => {
   /**
    * Bắt đầu một phiên trò chuyện mới sạch sẽ
    */
-  const handleResetChat = async () => {
+  const handleResetChat = async (): Promise<string | null> => {
+    if (isResettingRef.current) {
+      return activeConversationIdRef.current;
+    }
+
+    isResettingRef.current = true;
+    setIsResetting(true);
+    sessionGenerationRef.current += 1;
+    const resetGen = sessionGenerationRef.current;
+
     clearInactivityTimers();
-    setIsSessionClosed(false);
+    syncClosedState(false);
     setSelectedImage(null);
+    syncConversationId(null);
 
     let newId: string | null = null;
     try {
@@ -277,15 +348,22 @@ export const CustomerChatTab: React.FC = () => {
       const data = await res.json();
       if (res.ok && data.success && data.data?.conversationId) {
         newId = data.data.conversationId;
-        setConversationId(newId);
-      } else {
-        setConversationId(null);
       }
     } catch (err) {
       console.error('Lỗi khi tạo phiên trò chuyện mới:', err);
-      setConversationId(null);
+      newId = null;
+    } finally {
+      isResettingRef.current = false;
+      if (isMountedRef.current) {
+        setIsResetting(false);
+      }
     }
 
+    if (!isMountedRef.current || sessionGenerationRef.current !== resetGen) {
+      return newId;
+    }
+
+    syncConversationId(newId);
     setMessages([
       {
         id: 'welcome',
@@ -299,11 +377,12 @@ export const CustomerChatTab: React.FC = () => {
   };
 
   /**
-   * Xác nhận thực hiện hành động ghi (Hủy đơn, Đổi thông tin giao hàng, Hẹn ngày giao)
+   * Xác nhận thực hiện hành động ghi (Hủy đơn, Đổi thông tin giao hàng, Hẹn ngày giao, Đặt đơn hàng)
    */
   const handleConfirmAction = async (
     token: string,
-    actionType: string
+    actionType: string,
+    customCoordinates?: { lat: number; lng: number }
   ): Promise<{ success: boolean; message: string }> => {
     try {
       const authToken = localStorage.getItem('token');
@@ -313,7 +392,7 @@ export const CustomerChatTab: React.FC = () => {
           'Content-Type': 'application/json',
           ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
         },
-        body: JSON.stringify({ token, actionType }),
+        body: JSON.stringify({ token, actionType, customCoordinates }),
       });
       const data = await res.json();
       return {
@@ -363,18 +442,21 @@ export const CustomerChatTab: React.FC = () => {
    */
   const handleSend = async (questionText?: string) => {
     const textToSend = (questionText || input).trim();
-    if ((!textToSend && !selectedImage) || loading) return;
+    if ((!textToSend && !selectedImage) || loading || isResettingRef.current) return;
 
     // Người dùng đã tương tác: hủy mọi timer timeout cũ ngay lập tức
     clearInactivityTimers();
 
-    let targetConvId = conversationId;
+    const wasClosed = isSessionClosedRef.current;
+    let targetConvId = activeConversationIdRef.current ?? conversationId;
 
     // Nếu phiên trước đó đã bị đóng, tự động tạo mới phiên chat trước khi gửi
-    if (isSessionClosed) {
+    if (wasClosed) {
       targetConvId = await handleResetChat();
+      if (!isMountedRef.current) return;
     }
 
+    const sendGen = sessionGenerationRef.current;
     const currentImage = selectedImage;
     const displayText =
       textToSend || 'Kiểm tra hình ảnh kiện hàng này giúp tôi và hướng dẫn quy trình bồi thường / khiếu nại.';
@@ -405,16 +487,19 @@ export const CustomerChatTab: React.FC = () => {
           message: displayText,
           image: currentImage || undefined,
           conversationId: targetConvId || undefined,
-          conversationHistory: messages.slice(-4),
+          conversationHistory: wasClosed ? [] : messages.slice(-4),
         }),
       });
 
       const data = await response.json();
+      if (!isMountedRef.current || sessionGenerationRef.current !== sendGen) {
+        return;
+      }
 
       if (response.ok && data.success) {
         const updatedConvId = data.data.conversationId || targetConvId;
         if (updatedConvId) {
-          setConversationId(updatedConvId);
+          syncConversationId(updatedConvId);
         }
 
         const aiMsg: ChatMessage = {
@@ -443,6 +528,9 @@ export const CustomerChatTab: React.FC = () => {
         setMessages((prev) => [...prev, errorMsg]);
       }
     } catch (err: any) {
+      if (!isMountedRef.current || sessionGenerationRef.current !== sendGen) {
+        return;
+      }
       console.error('Lỗi kết nối tới AI Service:', err);
       const errorMsg: ChatMessage = {
         id: `ai-err-${Date.now()}`,
@@ -452,7 +540,9 @@ export const CustomerChatTab: React.FC = () => {
       };
       setMessages((prev) => [...prev, errorMsg]);
     } finally {
-      setLoading(false);
+      if (isMountedRef.current) {
+        setLoading(false);
+      }
     }
   };
 
@@ -580,12 +670,15 @@ export const CustomerChatTab: React.FC = () => {
         </div>
 
         <button
-          onClick={handleResetChat}
-          className="flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold text-gray-300 hover:text-white hover:bg-gray-800 transition-colors border border-gray-700 cursor-pointer"
+          onClick={() => {
+            void handleResetChat();
+          }}
+          disabled={loading || isResetting}
+          className="flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold text-gray-300 hover:text-white hover:bg-gray-800 transition-colors border border-gray-700 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
           title="Bắt đầu cuộc trò chuyện mới"
         >
-          <RotateCcw size={14} />
-          <span className="hidden sm:inline">Làm mới</span>
+          <RotateCcw size={14} className={isResetting ? 'animate-spin' : ''} />
+          <span className="hidden sm:inline">{isResetting ? 'Đang làm mới...' : 'Làm mới'}</span>
         </button>
       </div>
 
@@ -599,7 +692,7 @@ export const CustomerChatTab: React.FC = () => {
           <button
             key={idx}
             onClick={() => handleSend(q)}
-            disabled={loading}
+            disabled={loading || isResetting}
             className="shrink-0 text-xs font-medium text-gray-700 bg-white hover:bg-[#bc0100] hover:text-white border border-gray-300 hover:border-[#bc0100] px-3 py-1 rounded-full transition-all cursor-pointer shadow-2xs disabled:opacity-50"
           >
             {q}
@@ -781,11 +874,14 @@ export const CustomerChatTab: React.FC = () => {
             </div>
             <button
               type="button"
-              onClick={handleResetChat}
-              className="w-full sm:w-auto px-5 py-2.5 bg-[#bc0100] hover:bg-[#a00100] text-white text-xs font-bold rounded-lg flex items-center justify-center gap-2 transition-all shadow-sm cursor-pointer shrink-0"
+              onClick={() => {
+                void handleResetChat();
+              }}
+              disabled={loading || isResetting}
+              className="w-full sm:w-auto px-5 py-2.5 bg-[#bc0100] hover:bg-[#a00100] disabled:bg-gray-400 text-white text-xs font-bold rounded-lg flex items-center justify-center gap-2 transition-all shadow-sm cursor-pointer disabled:cursor-not-allowed shrink-0"
             >
               <MessageSquarePlus size={15} />
-              <span>Bắt đầu cuộc trò chuyện mới</span>
+              <span>{isResetting ? 'Đang tạo phiên mới...' : 'Bắt đầu cuộc trò chuyện mới'}</span>
             </button>
           </div>
         ) : (

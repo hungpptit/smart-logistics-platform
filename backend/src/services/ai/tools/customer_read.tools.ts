@@ -5,6 +5,9 @@ export interface ToolContext {
   userId?: string;
   customerId?: string;
   customerName?: string;
+  staffId?: string;
+  driverName?: string;
+  role?: string;
 }
 
 const pricingService = new PricingService();
@@ -549,7 +552,7 @@ export async function findNearestStation(
         success: true,
         count: 0,
         message: provinceQuery
-          ? `Hiện chưa tìm thấy bưu cục nào tại khu vực "${provinceQuery}". Quý khách có thể liên hệ Tổng đài 1900-6868 để được hướng dẫn bưu cục gần nhất.`
+          ? `Hiện chưa tìm thấy bưu cục nào tại khu vực "${provinceQuery}". Quý khách có thể liên hệ bộ phận CSKH qua kênh hỗ trợ chính thức để được hướng dẫn bưu cục gần nhất.`
           : 'Không tìm thấy bưu cục phù hợp.',
         stations: [],
       };
@@ -560,8 +563,6 @@ export async function findNearestStation(
       stationName: f.facilityName,
       address: f.address?.addressLine1 || 'Chưa cập nhật địa chỉ',
       province: f.province?.name || 'Việt Nam',
-      operatingHours: '07:30 - 21:00 (Thứ 2 - Chủ Nhật, kể cả ngày lễ)',
-      hotline: '1900-6868 (Phím 1)',
     }));
 
     return {

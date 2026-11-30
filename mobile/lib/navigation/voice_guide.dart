@@ -1,9 +1,13 @@
+import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_tts/flutter_tts.dart';
+import '../services/alert_sound_service.dart';
 import 'nav_config.dart';
 import 'route_model.dart';
 
-/// Text-to-Speech (TTS) Voice Guidance for Turn-by-Turn navigation & Camera Alerts
+typedef TestSpeakHandler = Future<void> Function(String message);
+
+/// Text-to-Speech (TTS) Voice Guidance + Post-Alert Warning Sound Effects
 class VoiceGuide {
   static final VoiceGuide _instance = VoiceGuide._internal();
   factory VoiceGuide() => _instance;
@@ -14,6 +18,32 @@ class VoiceGuide {
   bool _isInitializing = false;
   bool isEnabled = true;
   bool _isVietnamese = true;
+
+  int _speechSequence = 0;
+  Completer<void>? _pendingSpeechCompletion;
+  TestSpeakHandler? _testSpeakHandler;
+
+  @visibleForTesting
+  void configureForTesting({
+    TestSpeakHandler? speakHandler,
+    bool vietnamese = true,
+    bool enabled = true,
+  }) {
+    _testSpeakHandler = speakHandler;
+    _isVietnamese = vietnamese;
+    isEnabled = enabled;
+    _isInitialized = true;
+    _completePendingSpeech();
+    _speechSequence++;
+  }
+
+  void _completePendingSpeech() {
+    final pending = _pendingSpeechCompletion;
+    _pendingSpeechCompletion = null;
+    if (pending != null && !pending.isCompleted) {
+      pending.complete();
+    }
+  }
 
   Future<void> init() async {
     if (_isInitialized) return;
@@ -60,6 +90,12 @@ class VoiceGuide {
         await _tts!.awaitSpeakCompletion(false);
       } catch (_) {}
 
+      try {
+        _tts!.setCompletionHandler(_completePendingSpeech);
+        _tts!.setCancelHandler(_completePendingSpeech);
+        _tts!.setErrorHandler((_) => _completePendingSpeech());
+      } catch (_) {}
+
       _isInitialized = true;
     } catch (e) {
       debugPrint('⚠️ [VoiceGuide] Lỗi khởi tạo TTS: $e');
@@ -72,46 +108,54 @@ class VoiceGuide {
   bool get isVietnamese => _isVietnamese;
 
   Future<void> stop() async {
+    _speechSequence++;
+    _completePendingSpeech();
     try {
       await _tts?.stop();
     } catch (_) {}
+    await AlertSoundService().stopAlert();
   }
 
-  /// Phát âm thanh kiểm tra (Test Speak)
+  /// Phát âm thanh kiểm tra (Test Speak): đọc xác nhận xong phát 1 nhịp sound
   Future<void> testSpeak() async {
     await init();
-    if (_isVietnamese) {
-      await _speak('Hệ thống cảnh báo camera phạt nguội và dẫn đường đã kích hoạt thành công.');
-    } else {
-      await _speak('Speed enforcement camera alert and navigation system is active.');
-    }
+    final msg = _isVietnamese
+        ? 'Hệ thống cảnh báo camera phạt nguội và dẫn đường đã kích hoạt thành công.'
+        : 'Speed enforcement camera alert and navigation system is active.';
+    await _speak(msg, trailingSound: NavAlertSoundType.turnCue);
   }
 
-  /// Cảnh báo camera phạt nguội (Hỗ trợ ưu tiên Tiếng Việt, tự động fallback Tiếng Anh)
+  /// Cảnh báo camera phạt nguội: đọc thông báo xong phát sound cảnh báo camera
   Future<void> speakCameraAlert({String cameraName = '', double? distanceMeters}) async {
     if (!isEnabled) return;
     final distVi = distanceMeters != null ? ', cách ${distanceMeters.round()} mét' : '';
     final distEn = distanceMeters != null ? ' in ${distanceMeters.round()} meters' : '';
     if (_isVietnamese) {
       final phrase = cameraName.isNotEmpty
-          ? 'Chú ý! Phía trước có camera phạt nguội, $cameraName$distVi'
-          : 'Chú ý! Phía trước có camera phạt nguội$distVi';
-      await _speak(phrase);
+          ? 'Phía trước có camera phạt nguội, $cameraName$distVi'
+          : 'Phía trước có camera phạt nguội$distVi';
+      await _speak(phrase, trailingSound: NavAlertSoundType.cameraAlert);
     } else {
       final phrase = cameraName.isNotEmpty
-          ? 'Warning! Traffic camera ahead at $cameraName$distEn'
-          : 'Warning! Speed enforcement camera ahead$distEn';
-      await _speak(phrase);
+          ? 'Traffic camera ahead at $cameraName$distEn'
+          : 'Speed enforcement camera ahead$distEn';
+      await _speak(phrase, trailingSound: NavAlertSoundType.cameraAlert);
     }
   }
 
-  /// Cảnh báo chạy quá tốc độ giới hạn (Task 3.1)
+  /// Cảnh báo chạy quá tốc độ giới hạn: đọc thông báo xong phát sound cảnh báo tốc độ
   Future<void> speakSpeedAlert({required int speedLimit, double? currentSpeed}) async {
     if (!isEnabled) return;
     if (_isVietnamese) {
-      await _speak('Cảnh báo! Bạn đang chạy quá tốc độ $speedLimit ki-lô-mét một giờ. Vui lòng giảm tốc độ.');
+      await _speak(
+        'Bạn đang chạy quá tốc độ $speedLimit ki-lô-mét một giờ. Vui lòng giảm tốc độ.',
+        trailingSound: NavAlertSoundType.speedAlert,
+      );
     } else {
-      await _speak('Warning! Speed limit $speedLimit kilometers per hour exceeded. Please slow down.');
+      await _speak(
+        'Speed limit $speedLimit kilometers per hour exceeded. Please slow down.',
+        trailingSound: NavAlertSoundType.speedAlert,
+      );
     }
   }
 
@@ -126,13 +170,19 @@ class VoiceGuide {
     }
   }
 
-  /// Cảnh báo xe máy đi vào đường cấm (Cao tốc)
+  /// Cảnh báo xe máy đi vào đường cấm (Cao tốc): đọc thông báo xong phát sound cảnh báo khẩn
   Future<void> speakMotorcycleForbidden() async {
     if (!isEnabled) return;
     if (_isVietnamese) {
-      await _speak('Nguy hiểm! Tuyến đường phía trước cấm xe máy, vui lòng chú ý.');
+      await _speak(
+        'Tuyến đường phía trước cấm xe máy, vui lòng chú ý.',
+        trailingSound: NavAlertSoundType.forbiddenAlert,
+      );
     } else {
-      await _speak('Danger! Road ahead prohibits motorcycles.');
+      await _speak(
+        'Road ahead prohibits motorcycles, please slow down.',
+        trailingSound: NavAlertSoundType.forbiddenAlert,
+      );
     }
   }
 
@@ -231,12 +281,42 @@ class VoiceGuide {
     await _speak(_isVietnamese ? 'Bạn đã đến điểm giao nhận' : 'You have arrived at your destination');
   }
 
-  Future<void> _speak(String message) async {
+  Future<void> _speak(
+    String message, {
+    NavAlertSoundType? trailingSound,
+  }) async {
+    final int token = ++_speechSequence;
     try {
       if (!_isInitialized) await init();
       debugPrint('🔊 [VoiceGuide] Phát âm thanh (${_isVietnamese ? "VI" : "EN"}): "$message"');
-      final result = await _tts?.speak(message);
-      debugPrint('🔊 [VoiceGuide] Kết quả gọi TTS speak: $result');
+
+      if (_testSpeakHandler != null) {
+        await _testSpeakHandler!(message);
+      } else if (_tts != null) {
+        if (trailingSound != null) {
+          _completePendingSpeech();
+          final completer = Completer<void>();
+          _pendingSpeechCompletion = completer;
+
+          final result = await _tts!.speak(message);
+          debugPrint('🔊 [VoiceGuide] Kết quả gọi TTS speak: $result');
+          if (result == 1 || result == true || result == '1') {
+            await completer.future.timeout(
+              const Duration(seconds: 5),
+              onTimeout: () {},
+            );
+          }
+        } else {
+          final result = await _tts!.speak(message);
+          debugPrint('🔊 [VoiceGuide] Kết quả gọi TTS speak: $result');
+        }
+      }
+
+      if (trailingSound != null &&
+          isEnabled &&
+          token == _speechSequence) {
+        await AlertSoundService().playAlert(trailingSound);
+      }
     } catch (e) {
       debugPrint('⚠️ [VoiceGuide] Lỗi phát âm: $e');
     }

@@ -7,10 +7,23 @@ import 'package:latlong2/latlong.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_typography.dart';
 import '../../core/theme/app_styles.dart';
+import '../../core/utils/app_snackbar.dart';
 import '../../core/constants/app_constants.dart';
 import '../../services/auth_service.dart';
+import '../../services/driver_chat_service.dart';
 import '../../services/driver_service.dart';
 import '../../services/socket_service.dart';
+import 'widgets/dashboard/ai_assistant_fab.dart';
+import 'widgets/dashboard/dashboard_app_bar.dart';
+import 'widgets/dashboard/delivery_scan_banner.dart';
+import 'widgets/dashboard/driver_drawer.dart';
+import 'widgets/dashboard/empty_routes_placeholder.dart';
+import 'widgets/dashboard/finish_route_success_dialog.dart';
+import 'widgets/dashboard/location_permission_dialog.dart';
+import 'widgets/dashboard/location_service_dialog.dart';
+import 'widgets/dashboard/pickup_assignment_banner.dart';
+import 'widgets/dashboard/route_scan_reminder_dialog.dart';
+import 'widgets/dashboard/tote_scan_button.dart';
 import 'widgets/duty_status_card.dart';
 import 'widgets/stats_bento_card.dart';
 import 'widgets/map_preview_card.dart';
@@ -27,6 +40,9 @@ import 'widgets/shipment_qr_modal.dart';
 import 'widgets/tote_detail_dialog.dart';
 import 'widgets/pickup_assignment_dialog.dart';
 import 'widgets/reject_route_dialog.dart';
+import 'widgets/route_handover_qr_dialog.dart';
+import 'driver_chat_screen.dart';
+import 'mappers/driver_route_mapper.dart';
 
 /// Driver Dashboard - Main screen for drivers.
 /// All UI widgets extracted to screens/driver/widgets/ directory.
@@ -38,7 +54,7 @@ class DriverDashboard extends StatefulWidget {
   State<DriverDashboard> createState() => _DriverDashboardState();
 }
 
-class _DriverDashboardState extends State<DriverDashboard> {
+class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingObserver {
   // ------ State ------
   bool _isDutyActive = true;
   bool _isDutyLoading = false;
@@ -47,6 +63,7 @@ class _DriverDashboardState extends State<DriverDashboard> {
   bool _isNavigating = false;
   Timer? _routeRefreshTimer;
   bool _isFetchingRoutes = false;
+  int _unreadChatCount = 0;
 
   bool _isLinehaulRoute = false;
   bool _isLinehaulDriverProfile = false;
@@ -59,7 +76,10 @@ class _DriverDashboardState extends State<DriverDashboard> {
   String _driverEmail = 'driver@velocity.vn';
   String? _activeRouteId;
   String? _activeRouteCode;
+  double? _plannedDistanceKm;
+  int? _plannedDurationMin;
   String? _lastShownPickupDialogRouteId;
+  String? _awaitingHandoverRouteId;
   List<LatLng> _roadPolylinePoints = [];
 
   // GPS
@@ -68,6 +88,33 @@ class _DriverDashboardState extends State<DriverDashboard> {
   final MapController _mapController = MapController();
   final MapController _navMapController = MapController();
   NavigationEngine? _navigationEngine;
+
+  void _handleRoutesUpdatedSocket() {
+    if (mounted) _initSocketAndFetchRoutes();
+  }
+
+  void _handleChatUnreadSocket(int count) {
+    if (!mounted) return;
+    setState(() {
+      _unreadChatCount = count < 0 ? 0 : count;
+    });
+  }
+
+  Future<void> _refreshUnreadChatCount() async {
+    final count = await DriverChatService.getUnreadCount();
+    if (!mounted) return;
+    setState(() {
+      _unreadChatCount = count;
+    });
+  }
+
+  Future<void> _openDriverChat() async {
+    await Navigator.push(
+      context,
+      MaterialPageRoute(builder: (_) => const DriverChatScreen()),
+    );
+    await _refreshUnreadChatCount();
+  }
 
   // ------ Helpers ------
   String _formatCurrency(num amount) {
@@ -82,22 +129,33 @@ class _DriverDashboardState extends State<DriverDashboard> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _loadDriverProfile();
     _initSocketAndFetchRoutes();
+    _refreshUnreadChatCount();
     _initLocationService();
-    SocketService().onRoutesUpdated(() {
-      if (mounted) _initSocketAndFetchRoutes();
-    });
+    SocketService().onRoutesUpdated(_handleRoutesUpdatedSocket);
+    SocketService().onChatUnreadUpdated(_handleChatUnreadSocket);
     _routeRefreshTimer = Timer.periodic(const Duration(seconds: 15), (_) {
       if (mounted && !_isDutyLoading) _initSocketAndFetchRoutes();
     });
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && mounted) {
+      _refreshUnreadChatCount();
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _routeRefreshTimer?.cancel();
     _positionSubscription?.cancel();
     _navigationEngine?.dispose();
+    SocketService().removeRoutesUpdatedListener(_handleRoutesUpdatedSocket);
+    SocketService().removeChatUnreadUpdatedListener(_handleChatUnreadSocket);
     SocketService().disconnect();
     super.dispose();
   }
@@ -118,11 +176,20 @@ class _DriverDashboardState extends State<DriverDashboard> {
           return st == 'IN_PROGRESS' || st == 'ASSIGNED' || st == 'PLANNED' || st == 'PENDING';
         }).toList();
 
+        final bool awaitingPickupRouteCompleted = _awaitingHandoverRouteId != null &&
+            !activeRoutes.any(
+              (r) => r['id']?.toString() == _awaitingHandoverRouteId,
+            );
+
         if (activeRoutes.isEmpty) {
           // Tài xế đã chốt xong toàn bộ chuyến đi và không còn chuyến nào đang chạy!
+          final bool showAutoCompletedDialog = awaitingPickupRouteCompleted;
           setState(() {
             _activeRouteId = null;
             _activeRouteCode = null;
+            _plannedDistanceKm = null;
+            _plannedDurationMin = null;
+            _awaitingHandoverRouteId = null;
             _driverStops.clear();
             _roadPolylinePoints.clear();
             _isRouteFinished = false;
@@ -131,7 +198,31 @@ class _DriverDashboardState extends State<DriverDashboard> {
             _totalPackageCount = 0;
             _loadedTotes.clear();
           });
+          if (showAutoCompletedDialog && mounted) {
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (mounted) {
+                FinishRouteSuccessDialog.show(
+                  context,
+                  success: true,
+                  onConfirm: () {},
+                );
+              }
+            });
+          }
           return;
+        }
+
+        if (awaitingPickupRouteCompleted && mounted) {
+          _awaitingHandoverRouteId = null;
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) {
+              FinishRouteSuccessDialog.show(
+                context,
+                success: true,
+                onConfirm: () {},
+              );
+            }
+          });
         }
 
         final firstRoute = activeRoutes.firstWhere(
@@ -143,6 +234,8 @@ class _DriverDashboardState extends State<DriverDashboard> {
         _isRouteStarted = (firstStatus == 'IN_PROGRESS');
         _activeRouteId = firstRoute['id']?.toString();
         _activeRouteCode = firstRoute['routeCode']?.toString() ?? _activeRouteId;
+        final parsedDistKm = num.tryParse(firstRoute['plannedDistanceKm']?.toString() ?? '')?.toDouble();
+        final parsedDurMin = num.tryParse(firstRoute['plannedDurationMin']?.toString() ?? '')?.round();
         if (_activeRouteId != null) {
           SocketService().joinRoute(_activeRouteId!);
           List stopsRaw = (firstRoute['stops'] ?? firstRoute['routeStops'] ?? []);
@@ -153,276 +246,47 @@ class _DriverDashboardState extends State<DriverDashboard> {
             }
           }
           if (stopsRaw.isNotEmpty) {
-            final Set<String> allToteCodes = {};
-            int totalPkgCount = 0;
-            bool isLinehaul = _isLinehaulDriverProfile;
-
-            // 1. Accumulate from firstRoute shipments
-            final routeShipments = firstRoute['shipments'] as List?;
-            if (routeShipments != null) {
-              for (final sh in routeShipments) {
-                final pkgs = sh['shipmentPackages'] as List?;
-                if (pkgs != null) totalPkgCount += pkgs.length;
-                final scans = sh['warehouseScans'] as List?;
-                if (scans != null) {
-                  for (final scan in scans) {
-                    final tote = scan['toteBag'];
-                    if (tote != null && tote['toteCode'] != null) {
-                      allToteCodes.add(tote['toteCode'].toString());
-                      isLinehaul = true;
-                    }
-                  }
-                }
-              }
-            }
-
-            // 2. Accumulate from stop shipments
-            for (final s in stopsRaw) {
-              final shipment = s['shipment'];
-              if (shipment != null) {
-                final pkgs = shipment['shipmentPackages'] as List?;
-                if (pkgs != null && pkgs.length > totalPkgCount) {
-                  totalPkgCount = pkgs.length;
-                }
-                final scans = shipment['warehouseScans'] as List?;
-                if (scans != null) {
-                  for (final scan in scans) {
-                    final tote = scan['toteBag'];
-                    if (tote != null && tote['toteCode'] != null) {
-                      allToteCodes.add(tote['toteCode'].toString());
-                      isLinehaul = true;
-                    }
-                  }
-                }
-              }
-            }
-
-            final int loadedTotesCount = allToteCodes.length;
-            final List<String> loadedToteCodes = allToteCodes.toList();
-
-            final List<Map<String, dynamic>> mappedStops = [];
-            bool foundActiveIncomplete = false;
-            for (int i = 0; i < stopsRaw.length; i++) {
-              try {
-                final stop = stopsRaw[i];
-                final stopType = stop['stopType'] ?? 'DELIVERY';
-                final facilityObj = stop['facility'];
-                final String address = (facilityObj != null && facilityObj['facilityName'] != null)
-                    ? '${facilityObj['facilityName']}${facilityObj['address'] != null && facilityObj['address']['addressLine1'] != null ? " - ${facilityObj['address']['addressLine1']}" : ""}'
-                    : (stop['addressSnapshot'] ??
-                        stop['addressLine1'] ??
-                        stop['address'] ??
-                        'Địa điểm giao nhận Việt Nam');
-                final shipmentId = stop['shipmentId'];
-                final double lat = double.tryParse(stop['latitude']?.toString() ?? facilityObj?['address']?['latitude']?.toString() ?? '') ?? (10.762 + i * 0.004);
-                final double lng = double.tryParse(stop['longitude']?.toString() ?? facilityObj?['address']?['longitude']?.toString() ?? '') ?? (106.682 + i * 0.004);
-
-                dynamic firstOrder;
-                try {
-                  final shipment = stop['shipment'];
-                  if (shipment != null) {
-                    final pkgs = shipment['shipmentPackages'];
-                    if (pkgs is List && pkgs.isNotEmpty) {
-                      final firstPkg = pkgs.first;
-                      if (firstPkg != null && firstPkg['package'] != null) {
-                        firstOrder = firstPkg['package']['order'];
-                      }
-                    }
-                    firstOrder ??= shipment['order'];
-                  }
-                  firstOrder ??= stop['order'];
-                } catch (_) {}
-
-                final String orderCode = firstOrder?['orderCode']?.toString() ??
-                    stop['shipment']?['trackingNumber']?.toString() ??
-                    stop['shipment']?['shipmentCode']?.toString() ??
-                    (shipmentId != null
-                        ? 'SHP-${shipmentId.toString().substring(0, 8).toUpperCase()}'
-                        : 'ORD-66266482-0${i + 1}');
-                final String receiverName = firstOrder?['receiverName']?.toString() ??
-                    stop['receiverName']?.toString() ??
-                    (facilityObj?['facilityName'] != null ? 'Bưu cục: ${facilityObj['facilityName']}' : 'Chuyến xe trung chuyển');
-                final String receiverPhone = firstOrder?['receiverPhone']?.toString() ?? stop['receiverPhone']?.toString() ?? '';
-                final paymentInfo = firstOrder?['payment'] ?? stop['payment'];
-                final String feePayer = (paymentInfo?['feePayer'] ?? firstOrder?['feePayer'] ?? stop['feePayer'] ?? 'SENDER').toString().toUpperCase();
-                final num codAmount = num.tryParse(paymentInfo?['finalCodAmount']?.toString() ?? firstOrder?['estimatedCodAmount']?.toString() ?? firstOrder?['codAmount']?.toString() ?? stop['estimatedCodAmount']?.toString() ?? stop['codAmount']?.toString() ?? '0') ?? 0;
-                final num baseFee = num.tryParse(paymentInfo?['finalShippingFee']?.toString() ?? firstOrder?['estimatedShippingFee']?.toString() ?? firstOrder?['estimatedTotalAmount']?.toString() ?? firstOrder?['shippingFee']?.toString() ?? stop['estimatedShippingFee']?.toString() ?? stop['shippingFee']?.toString() ?? '0') ?? 0;
-                final num insuranceFee = num.tryParse(paymentInfo?['finalInsuranceFee']?.toString() ?? firstOrder?['estimatedInsuranceFee']?.toString() ?? firstOrder?['insuranceFee']?.toString() ?? stop['estimatedInsuranceFee']?.toString() ?? stop['insuranceFee']?.toString() ?? '0') ?? 0;
-                final num shippingFee = (baseFee + insuranceFee) > 0 ? (baseFee + insuranceFee) : (baseFee > 0 ? baseFee : AppConstants.defaultShippingFee);
-                final bool isReceiverPayFee = (feePayer == 'RECEIVER');
-                final bool isSenderPayFee = (feePayer == 'SENDER');
-                final num totalToCollect = (stopType == 'PICKUP')
-                    ? (isSenderPayFee ? shippingFee : 0)
-                    : (codAmount + (isReceiverPayFee ? shippingFee : 0));
-                final String rawStopStatus = (stop['status']?.toString() ?? '').toUpperCase();
-                final String rawOrderStatus = (firstOrder?['status']?.toString() ?? '').toUpperCase();
-                final shipmentObj = stop['shipment'];
-                final String rawShipmentStatus = (shipmentObj?['status']?.toString() ?? '').toUpperCase();
-                final transfers = shipmentObj?['shipmentTransfers'] as List?;
-
-                bool isDispatched = false;
-                if (transfers != null && transfers.isNotEmpty) {
-                  if (transfers.any((t) => t['status'] == 'IN_TRANSIT' || t['status'] == 'ARRIVED' || t['status'] == 'COMPLETED')) {
-                    isDispatched = true;
-                  }
-                }
-                if (!isDispatched && (rawShipmentStatus == 'IN_TRANSIT' || rawShipmentStatus == 'AT_HUB' || rawShipmentStatus == 'ARRIVED_DEST_FACILITY' || rawShipmentStatus == 'DELIVERED')) {
-                  isDispatched = true;
-                }
-                if (!isDispatched && (rawStopStatus == 'DEPARTED' || rawStopStatus == 'COMPLETED')) {
-                  isDispatched = true;
-                }
-
-                final bool isFirstStop = (i == 0);
-                final bool isLastStop = (i == stopsRaw.length - 1);
-                final bool isIntermediateStop = !isFirstStop && !isLastStop;
-
-                bool isCompleted = false;
-                String displayStatus = 'CHỜ THỰC HIỆN';
-                bool isActive = false;
-
-                if (isLinehaul) {
-                  if (isFirstStop) {
-                    if (rawStopStatus == 'DEPARTED' || rawStopStatus == 'COMPLETED' || isDispatched) {
-                      isCompleted = true;
-                      displayStatus = 'ĐÃ XUẤT BƯU CỤC';
-                      isActive = false;
-                    } else {
-                      isCompleted = false;
-                      displayStatus = _loadedTotesCount > 0 ? 'ĐÃ BỐC $_loadedTotesCount THÙNG' : 'CHỜ BỐC HÀNG';
-                      isActive = true;
-                    }
-                  } else if (isIntermediateStop) {
-                    if (rawStopStatus == 'DEPARTED' || rawStopStatus == 'COMPLETED') {
-                      isCompleted = true;
-                      displayStatus = 'ĐÃ BỐC & RỜI TRẠM GHÉ';
-                      isActive = false;
-                    } else if (rawStopStatus == 'ARRIVED' || rawStopStatus == 'IN_PROGRESS') {
-                      isCompleted = false;
-                      displayStatus = 'ĐANG BỐC HÀNG TẠI TRẠM';
-                      isActive = true;
-                    } else if (isDispatched) {
-                      isCompleted = false;
-                      displayStatus = 'ĐANG THỰC HIỆN';
-                      isActive = true;
-                    } else {
-                      isCompleted = false;
-                      displayStatus = 'CHỜ THỰC HIỆN';
-                      isActive = false;
-                    }
-                  } else {
-                    // Last Destination Stop
-                    final bool isDestInbounded = rawShipmentStatus == 'AT_HUB' ||
-                        rawShipmentStatus == 'ARRIVED_DEST_FACILITY' ||
-                        rawShipmentStatus == 'DELIVERED' ||
-                        rawStopStatus == 'COMPLETED' ||
-                        rawStopStatus == 'DEPARTED' ||
-                        (transfers != null && transfers.any((t) => t['status'] == 'COMPLETED'));
-                    if (isDestInbounded) {
-                      isCompleted = true;
-                      displayStatus = 'ĐÃ TỚI KHO ĐÍCH';
-                      isActive = false;
-                    } else {
-                      final bool prevStopsDone = (stopsRaw.length > 2)
-                          ? (stopsRaw[1]['status'] == 'DEPARTED' || stopsRaw[1]['status'] == 'COMPLETED')
-                          : isDispatched;
-                      if (prevStopsDone && isDispatched) {
-                        isCompleted = false;
-                        displayStatus = 'ĐANG THỰC HIỆN';
-                        isActive = true;
-                      } else {
-                        isCompleted = false;
-                        displayStatus = 'CHỜ THỰC HIỆN';
-                        isActive = false;
-                      }
-                    }
-                  }
-                } else {
-                  // Last-mile Shipper logic
-                  if (stopType == 'PICKUP') {
-                    isCompleted = (rawStopStatus == 'COMPLETED' ||
-                        rawStopStatus == 'DEPARTED' ||
-                        rawOrderStatus == 'PICKED_UP' ||
-                        rawOrderStatus == 'ARRIVED_ORIGIN_FACILITY');
-                    if (isCompleted) {
-                      displayStatus = 'ĐÃ LẤY HÀNG';
-                      isActive = false;
-                    }
-                  } else {
-                    isCompleted = (rawStopStatus == 'COMPLETED' ||
-                        rawStopStatus == 'DEPARTED' ||
-                        rawOrderStatus == 'DELIVERED' ||
-                        rawOrderStatus == 'COMPLETED');
-                    if (isCompleted) {
-                      displayStatus = 'ĐÃ GIAO';
-                      isActive = false;
-                    }
-                  }
-
-                  if (!isCompleted) {
-                    if (!_isRouteStarted) {
-                      displayStatus = (stopType == 'PICKUP') ? 'CHỜ XÁC NHẬN' : 'CHỜ QUÉT NHẬN';
-                      isActive = false;
-                    } else if (!foundActiveIncomplete) {
-                      displayStatus = 'ĐANG THỰC HIỆN';
-                      isActive = true;
-                      foundActiveIncomplete = true;
-                    } else {
-                      displayStatus = 'TIẾP THEO';
-                      isActive = false;
-                    }
-                  }
-                }
-
-                final String stopTitle = isLinehaul
-                    ? (isFirstStop
-                        ? 'Điểm xuất thùng trung chuyển'
-                        : isIntermediateStop
-                            ? 'Điểm ghé trung chuyển (Bốc thêm hàng)'
-                            : 'Điểm giao thùng kho đích')
-                    : (stopType == 'PICKUP' ? 'Điểm lấy hàng' : 'Điểm giao hàng');
-
-                mappedStops.add({
-                  'index': i + 1,
-                  'id': stop['id'] ?? '$i',
-                  'shipmentId': shipmentId,
-                  'orderCode': orderCode,
-                  'receiverName': receiverPhone.isNotEmpty ? '$receiverName ($receiverPhone)' : receiverName,
-                  'codAmount': codAmount,
-                  'shippingFee': shippingFee,
-                  'feePayer': feePayer,
-                  'isReceiverPayFee': isReceiverPayFee,
-                  'totalToCollect': totalToCollect,
-                  'stopType': stopType,
-                  'isPickup': (stopType == 'PICKUP'),
-                  'isFirstStop': isFirstStop,
-                  'isLastStop': isLastStop,
-                  'isIntermediate': isIntermediateStop,
-                  'title': stopTitle,
-                  'address': address,
-                  'latitude': lat,
-                  'longitude': lng,
-                  'packages': totalPkgCount > 0 ? totalPkgCount : 1,
-                  'loadedTotesCount': loadedTotesCount,
-                  'loadedTotes': loadedToteCodes,
-                  'isLinehaul': isLinehaul,
-                  'isDispatched': isDispatched,
-                  'eta': 'Chờ giao',
-                  'distance': 'Theo tuyến',
-                  'status': displayStatus,
-                  'isActive': isActive,
-                  'isCheckedIn': isCompleted,
-                  'signature': null,
-                  'photo': null,
-                });
-              } catch (e) {
-                debugPrint('[DriverDashboard] Loi khi map diem dung $i: $e');
-              }
-            }
+            final result = mapRouteToStops(
+              firstRoute: firstRoute,
+              stopsRaw: stopsRaw,
+              isLinehaulDriverProfile: _isLinehaulDriverProfile,
+              isRouteStarted: _isRouteStarted,
+              prevLoadedTotesCount: _loadedTotesCount,
+            );
+            final mappedStops = result.mappedStops;
+            final isLinehaul = result.isLinehaul;
+            final loadedTotesCount = result.loadedTotesCount;
+            final loadedToteCodes = result.loadedToteCodes;
+            final totalPkgCount = result.totalPkgCount;
             if (mappedStops.isNotEmpty && mounted) {
+              final bool hasPickupStop = mappedStops.any(
+                (s) => s['stopType'] == 'PICKUP' || s['isPickup'] == true,
+              );
+              final bool isLastMilePickupStarted =
+                  !_isLinehaulDriverProfile &&
+                  !isLinehaul &&
+                  hasPickupStop &&
+                  _isRouteStarted;
+
+              if (isLastMilePickupStarted && _activeRouteId != null) {
+                final bool allStopsCheckedIn = mappedStops.every(
+                  (s) =>
+                      s['isCheckedIn'] == true ||
+                      s['status'] == 'ĐÃ LẤY HÀNG' ||
+                      s['status'] == 'LẤY THẤT BẠI' ||
+                      s['status'] == 'ĐÃ HỦY',
+                );
+                final progress = computePickupHandoverProgress(mappedStops);
+                if (allStopsCheckedIn && !progress.allHandedOver) {
+                  _awaitingHandoverRouteId = _activeRouteId;
+                }
+              }
+
               setState(() {
                 _driverStops.clear();
                 _driverStops.addAll(mappedStops);
+                _plannedDistanceKm = parsedDistKm;
+                _plannedDurationMin = parsedDurMin;
                 _isLinehaulRoute = isLinehaul;
                 _loadedTotesCount = loadedTotesCount;
                 _totalPackageCount = totalPkgCount;
@@ -432,10 +296,9 @@ class _DriverDashboardState extends State<DriverDashboard> {
               Future.microtask(() => _updateGoongPolyline(force: true));
 
               // Tự động bật Popup phân công lộ trình lấy hàng nếu ĐÚNG LÀ TÀI XẾ CHẶNG CUỐI và có điểm dừng PICKUP
-              final bool hasPickup = mappedStops.any((s) => s['stopType'] == 'PICKUP' || s['isPickup'] == true);
               if (!_isLinehaulDriverProfile &&
                   !isLinehaul &&
-                  hasPickup &&
+                  hasPickupStop &&
                   !_isRouteStarted &&
                   _activeRouteId != null &&
                   _lastShownPickupDialogRouteId != _activeRouteId) {
@@ -453,6 +316,8 @@ class _DriverDashboardState extends State<DriverDashboard> {
         setState(() {
           _activeRouteId = null;
           _activeRouteCode = null;
+          _plannedDistanceKm = null;
+          _plannedDurationMin = null;
           _driverStops.clear();
           _roadPolylinePoints.clear();
           _lastShownPickupDialogRouteId = null;
@@ -480,19 +345,19 @@ class _DriverDashboardState extends State<DriverDashboard> {
   Future<void> _initLocationService() async {
     bool serviceEnabled = await Geolocator.isLocationServiceEnabled();
     if (!serviceEnabled) {
-      if (mounted) _showLocationServiceDialog();
+      if (mounted) LocationServiceDialog.show(context, onRetryInit: _initLocationService);
       return;
     }
     LocationPermission permission = await Geolocator.checkPermission();
     if (permission == LocationPermission.denied) {
       permission = await Geolocator.requestPermission();
       if (permission == LocationPermission.denied) {
-        if (mounted) _showPermissionDeniedDialog(false);
+        if (mounted) LocationPermissionDialog.show(context, permanent: false, onRetryInit: _initLocationService);
         return;
       }
     }
     if (permission == LocationPermission.deniedForever) {
-      if (mounted) _showPermissionDeniedDialog(true);
+      if (mounted) LocationPermissionDialog.show(context, permanent: true, onRetryInit: _initLocationService);
       return;
     }
     try {
@@ -516,19 +381,23 @@ class _DriverDashboardState extends State<DriverDashboard> {
       ),
     ).listen((Position position) {
       if (mounted) {
-        setState(() => _currentLocation = LatLng(position.latitude, position.longitude));
-        if (_activeRouteId != null && _activeRouteId!.isNotEmpty) {
-          SocketService().emitLocation(
-            routeId: _activeRouteId!,
-            latitude: position.latitude,
-            longitude: position.longitude,
-            speedMps: position.speed,
-            headingDegrees: position.heading,
-            accuracyMeters: position.accuracy,
-          );
+        final bool isNavSimulating =
+            _isNavigating && (_navigationEngine?.isSimulationActive ?? false);
+        if (!isNavSimulating) {
+          setState(() => _currentLocation = LatLng(position.latitude, position.longitude));
+          if (_activeRouteId != null && _activeRouteId!.isNotEmpty) {
+            SocketService().emitLocation(
+              routeId: _activeRouteId!,
+              latitude: position.latitude,
+              longitude: position.longitude,
+              speedMps: position.speed,
+              headingDegrees: position.heading,
+              accuracyMeters: position.accuracy,
+            );
+          }
         }
         if (_isNavigating && _navigationEngine != null) {
-          _navigationEngine!.processPosition(position);
+          _navigationEngine!.processLiveGpsPosition(position);
         } else {
           _mapController.move(_currentLocation, 13.0);
         }
@@ -604,6 +473,9 @@ class _DriverDashboardState extends State<DriverDashboard> {
             return s['isCheckedIn'] == true ||
                 s['status'] == 'DA LAY HANG' ||
                 s['status'] == 'ĐÃ LẤY HÀNG' ||
+                s['status'] == 'LẤY THẤT BẠI' ||
+                s['status'] == 'ĐÃ HỦY' ||
+                s['status'] == 'THAT BAI' ||
                 s['status'] == 'COMPLETED';
           }
           return s['isCheckedIn'] == true ||
@@ -625,40 +497,9 @@ class _DriverDashboardState extends State<DriverDashboard> {
         return;
       }
 
-      showDialog(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          backgroundColor: AppColors.pureWhite,
-          shape: RoundedRectangleBorder(borderRadius: AppStyles.roundedXl),
-          title: const Row(
-            children: [
-              Icon(Icons.warning_amber_rounded, color: Color(0xFFD97706), size: 28),
-              SizedBox(width: 8),
-              Text('Chưa Quét Nhận Chuyến Xe',
-                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: Color(0xFFB45309))),
-            ],
-          ),
-          content: const Text(
-              'Tài xế chưa quét nhận chuyến xe tại bưu cục. Vui lòng quét mã QR Thùng hàng / Chuyến xe để nhận chuyến trước khi bật Dẫn đường!'),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: const Text('Để sau', style: TextStyle(color: AppColors.secondary)),
-            ),
-            ElevatedButton.icon(
-              onPressed: () {
-                Navigator.pop(ctx);
-                _showQRScanner(null, 'ROUTE');
-              },
-              icon: const Icon(Icons.qr_code_scanner, size: 18),
-              label: const Text('QUÉT NHẬN NGAY', style: TextStyle(fontWeight: FontWeight.bold)),
-              style: ElevatedButton.styleFrom(
-                backgroundColor: const Color(0xFFD97706),
-                foregroundColor: Colors.white,
-              ),
-            ),
-          ],
-        ),
+      RouteScanReminderDialog.show(
+        context,
+        onScanNow: () => _showQRScanner(null, 'ROUTE'),
       );
       return;
     }
@@ -749,8 +590,21 @@ class _DriverDashboardState extends State<DriverDashboard> {
       onShowQRScanner: () => _showQRScanner(stop),
       onShowShipmentQR: _showShipmentQRModal,
       onFailureConfirmed: () {
+        final bool isPickupStop =
+            stop['stopType'] == 'PICKUP' || stop['isPickup'] == true;
         setState(() {
-          stop['status'] = 'THAT BAI';
+          if (isPickupStop) {
+            stop['isCheckedIn'] = true;
+            stop['status'] = 'LẤY THẤT BẠI';
+            stop['orderStatus'] = 'PICK_FAILED';
+            if (!_isLinehaulDriverProfile &&
+                !_isLinehaulRoute &&
+                _activeRouteId != null) {
+              _awaitingHandoverRouteId = _activeRouteId;
+            }
+          } else {
+            stop['status'] = 'THAT BAI';
+          }
           stop['isActive'] = false;
           final currentIndex = stop['index'] as int;
           final nextStop = _driverStops.firstWhere(
@@ -870,13 +724,20 @@ class _DriverDashboardState extends State<DriverDashboard> {
 
     final String nextStatus = isPickupStop ? 'PICKED_UP' : 'DELIVERED';
     final String reason = isPickupStop
-        ? 'Shipper đã quét mã bưu kiện và xác nhận lấy hàng từ người gửi thành công'
+        ? 'Shipper đã xác nhận lấy hàng từ người gửi thành công'
         : 'Shipper đã hoàn thành giao hàng cho người nhận';
 
     setState(() {
       stop['isCheckedIn'] = true;
       stop['status'] = isPickupStop ? 'ĐÃ LẤY HÀNG' : 'ĐÃ GIAO';
+      stop['orderStatus'] = nextStatus;
       stop['isActive'] = false;
+      if (isPickupStop &&
+          !_isLinehaulDriverProfile &&
+          !_isLinehaulRoute &&
+          _activeRouteId != null) {
+        _awaitingHandoverRouteId = _activeRouteId;
+      }
       final currentIndex = stop['index'] as int;
       final nextStop = _driverStops.firstWhere(
         (s) => s['index'] == currentIndex + 1,
@@ -926,51 +787,53 @@ class _DriverDashboardState extends State<DriverDashboard> {
     if (_isRouteFinished) return;
     final routeIdToComplete = _activeRouteId ?? _activeRouteCode!;
     setState(() => _isDutyLoading = true);
-    final success = await DriverService.completeRoute(routeIdToComplete);
-    if (mounted) {
-      setState(() {
-        _isDutyLoading = false;
-        if (success) {
-          _activeRouteId = null;
-          _activeRouteCode = null;
-          _driverStops.clear();
-          _roadPolylinePoints.clear();
-          _loadedTotesCount = 0;
-          _totalPackageCount = 0;
-          _loadedTotes.clear();
-          _isRouteFinished = false;
-          _isRouteStarted = false;
-          _lastShownPickupDialogRouteId = null;
-        }
-      });
-    }
-    if (mounted) {
-      showDialog(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          backgroundColor: AppColors.pureWhite,
-          shape: RoundedRectangleBorder(borderRadius: AppStyles.roundedXl),
-          title: const Row(
+    final result = await DriverService.completeRouteWithDetail(routeIdToComplete);
+    if (!mounted) return;
+
+    setState(() {
+      _isDutyLoading = false;
+      if (result.success) {
+        _activeRouteId = null;
+        _activeRouteCode = null;
+        _awaitingHandoverRouteId = null;
+        _driverStops.clear();
+        _roadPolylinePoints.clear();
+        _loadedTotesCount = 0;
+        _totalPackageCount = 0;
+        _loadedTotes.clear();
+        _isRouteFinished = false;
+        _isRouteStarted = false;
+        _lastShownPickupDialogRouteId = null;
+      }
+    });
+
+    if (result.success) {
+      FinishRouteSuccessDialog.show(
+        context,
+        success: true,
+        onConfirm: () => _initSocketAndFetchRoutes(force: true),
+      );
+    } else {
+      ScaffoldMessenger.of(context).clearSnackBars();
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Row(
             children: [
-              Icon(Icons.stars, color: Color(0xFF166534), size: 28),
-              SizedBox(width: 8.0),
-              Text('Chốt Thành Công!',
-                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16, color: Color(0xFF166534))),
+              const Icon(Icons.error_outline, color: Colors.white, size: 22),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  result.message ?? 'Chưa thể chốt hoàn thành chuyến đi lúc này.',
+                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12.5),
+                ),
+              ),
             ],
           ),
-          content: Text(success
-              ? 'Bạn đã chốt hoàn thành 100% chuyến đi trên hệ thống! Tài xế chuyển sang Sẵn sàng nhận chuyến tiếp theo.'
-              : 'Đã gửi yêu cầu chốt chuyến đi thành công đến máy chủ.'),
-          actions: [
-            ElevatedButton(
-              onPressed: () {
-                Navigator.pop(ctx);
-                _initSocketAndFetchRoutes(force: true);
-              },
-              style: ElevatedButton.styleFrom(backgroundColor: const Color(0xFF166534), foregroundColor: AppColors.pureWhite),
-              child: const Text('Đồng ý'),
-            ),
-          ],
+          backgroundColor: AppColors.error,
+          behavior: SnackBarBehavior.floating,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+          margin: const EdgeInsets.all(16),
+          duration: const Duration(seconds: 4),
         ),
       );
     }
@@ -1007,27 +870,22 @@ class _DriverDashboardState extends State<DriverDashboard> {
       });
       _initSocketAndFetchRoutes(force: true);
 
-      ScaffoldMessenger.of(context).clearSnackBars();
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Row(
-            children: [
-              const Icon(Icons.check_circle, color: Colors.white, size: 22),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Text(
-                  'Đã nhận Lộ trình gom hàng [$routeIdToStart] thành công! Đang bắt đầu chuyến...',
-                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
-                ),
+      AppSnackBar.show(
+        context,
+        immediateClear: true,
+        content: Row(
+          children: [
+            const Icon(Icons.check_circle, color: Colors.white, size: 22),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                'Đã nhận Lộ trình gom hàng [$routeIdToStart] thành công! Đang bắt đầu chuyến...',
+                style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
               ),
-            ],
-          ),
-          backgroundColor: const Color(0xFF15803D),
-          behavior: SnackBarBehavior.floating,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-          margin: const EdgeInsets.all(16),
-          duration: const Duration(seconds: 3),
+            ),
+          ],
         ),
+        backgroundColor: const Color(0xFF15803D),
       );
     }
   }
@@ -1057,96 +915,27 @@ class _DriverDashboardState extends State<DriverDashboard> {
           });
           _initSocketAndFetchRoutes(force: true);
 
-          ScaffoldMessenger.of(context).clearSnackBars();
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Row(
-                children: [
-                  const Icon(Icons.info_outline, color: Colors.white, size: 22),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: Text(
-                      success
-                          ? 'Đã từ chối lộ trình [$routeId] và gửi báo cáo về bưu cục điều phối.'
-                          : 'Không thể gửi yêu cầu từ chối lộ trình. Vui lòng thử lại.',
-                      style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
-                    ),
+          AppSnackBar.show(
+            context,
+            immediateClear: true,
+            content: Row(
+              children: [
+                const Icon(Icons.info_outline, color: Colors.white, size: 22),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    success
+                        ? 'Đã từ chối lộ trình [$routeId] và gửi báo cáo về bưu cục điều phối.'
+                        : 'Không thể gửi yêu cầu từ chối lộ trình. Vui lòng thử lại.',
+                    style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
                   ),
-                ],
-              ),
-              backgroundColor: success ? AppColors.deepOnyx : AppColors.error,
-              behavior: SnackBarBehavior.floating,
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-              margin: const EdgeInsets.all(16),
-              duration: const Duration(seconds: 3),
+                ),
+              ],
             ),
+            backgroundColor: success ? AppColors.deepOnyx : AppColors.error,
           );
         }
       },
-    );
-  }
-
-  // ------ Location Permission Dialogs ------
-  void _showLocationServiceDialog() {
-    showDialog(
-      context: context,
-      barrierDismissible: false,
-      builder: (ctx) => AlertDialog(
-        title: const Row(
-          children: [
-            Icon(Icons.location_off, color: AppColors.logisticsRed),
-            SizedBox(width: 8),
-            Text('Chưa bật định vị'),
-          ],
-        ),
-        content: const Text('Dịch vụ định vị GPS trên thiết bị của bạn đang tắt. Vui lòng bật định vị để ứng dụng có thể hiển thị bản đồ và dẫn đường chính xác.'),
-        actions: [
-          TextButton(onPressed: () => Navigator.of(ctx).pop(), child: const Text('Hủy', style: TextStyle(color: AppColors.secondary))),
-          ElevatedButton(
-            onPressed: () async {
-              Navigator.of(ctx).pop();
-              await Geolocator.openLocationSettings();
-              Future.delayed(const Duration(seconds: 2), _initLocationService);
-            },
-            style: ElevatedButton.styleFrom(backgroundColor: AppColors.deepOnyx, foregroundColor: AppColors.pureWhite),
-            child: const Text('Mở Cài đặt'),
-          ),
-        ],
-      ),
-    );
-  }
-
-  void _showPermissionDeniedDialog(bool permanent) {
-    showDialog(
-      context: context,
-      barrierDismissible: false,
-      builder: (ctx) => AlertDialog(
-        title: Row(
-          children: [
-            Icon(Icons.security, color: permanent ? AppColors.logisticsRed : AppColors.secondary),
-            const SizedBox(width: 8),
-            const Text('Quyền định vị'),
-          ],
-        ),
-        content: Text(permanent
-            ? 'Bạn đã từ chối vĩnh viễn quyền định vị. Vui lòng mở Cài đặt ứng dụng để cấp quyền thủ công.'
-            : 'Ứng dụng cần quyền định vị để hiển thị vị trí của bạn trên bản đồ.'),
-        actions: [
-          TextButton(onPressed: () => Navigator.of(ctx).pop(), child: const Text('Hủy', style: TextStyle(color: AppColors.secondary))),
-          ElevatedButton(
-            onPressed: () async {
-              Navigator.of(ctx).pop();
-              if (permanent) {
-                await Geolocator.openAppSettings();
-              } else {
-                _initLocationService();
-              }
-            },
-            style: ElevatedButton.styleFrom(backgroundColor: AppColors.deepOnyx, foregroundColor: AppColors.pureWhite),
-            child: Text(permanent ? 'Mở Cài đặt' : 'Cấp quyền'),
-          ),
-        ],
-      ),
     );
   }
 
@@ -1173,6 +962,9 @@ class _DriverDashboardState extends State<DriverDashboard> {
             return s['isCheckedIn'] == true ||
                 s['status'] == 'DA LAY HANG' ||
                 s['status'] == 'ĐÃ LẤY HÀNG' ||
+                s['status'] == 'LẤY THẤT BẠI' ||
+                s['status'] == 'ĐÃ HỦY' ||
+                s['status'] == 'THAT BAI' ||
                 s['status'] == 'COMPLETED';
           }
           return s['isCheckedIn'] == true ||
@@ -1193,6 +985,14 @@ class _DriverDashboardState extends State<DriverDashboard> {
 
     final bool isPickupRoute = _driverStops.isNotEmpty &&
         _driverStops.any((s) => s['stopType'] == 'PICKUP' || s['isPickup'] == true);
+
+    final bool isLastMilePickupRoute =
+        isPickupRoute && !_isLinehaulRoute && !_isLinehaulDriverProfile;
+
+    final PickupHandoverProgress? pickupHandoverProgress =
+        (isLastMilePickupRoute && allCompleted)
+            ? computePickupHandoverProgress(_driverStops)
+            : null;
 
     final bool showPickupAssignmentBanner = !effectiveRouteStarted &&
         _activeRouteCode != null &&
@@ -1216,56 +1016,19 @@ class _DriverDashboardState extends State<DriverDashboard> {
 
     return Scaffold(
       backgroundColor: AppColors.cloudGray,
-      appBar: AppBar(
-        backgroundColor: AppColors.pureWhite,
-        elevation: 0.5,
-        title: Text(
-          'Velocity Logistics',
-          style: AppTypography.headlineMd.copyWith(color: AppColors.logisticsRed, fontWeight: FontWeight.bold),
-        ),
-        actions: [
-          IconButton(icon: const Icon(Icons.notifications_none, color: AppColors.deepOnyx), onPressed: () {}),
-          Padding(
-            padding: const EdgeInsets.only(right: 16.0, left: 4.0),
-            child: CircleAvatar(
-              radius: 18.0,
-              backgroundImage: const NetworkImage(AppConstants.defaultAvatarUrl),
-              backgroundColor: AppColors.surfaceContainerHighest,
-            ),
-          ),
-        ],
-      ),
-      drawer: Drawer(
-        backgroundColor: AppColors.pureWhite,
-        child: Column(
-          children: [
-            UserAccountsDrawerHeader(
-              decoration: const BoxDecoration(color: AppColors.deepOnyx),
-              currentAccountPicture: const CircleAvatar(
-                backgroundImage: NetworkImage(AppConstants.drawerHeaderAvatarUrl),
-              ),
-              accountName: Text(_driverName, style: AppTypography.labelLg.copyWith(color: AppColors.pureWhite, fontWeight: FontWeight.bold)),
-              accountEmail: Text(_driverEmail, style: AppTypography.labelMd.copyWith(color: Colors.white70)),
-            ),
-            ListTile(leading: const Icon(Icons.home, color: AppColors.logisticsRed), title: const Text('Trang chủ'), onTap: () => Navigator.pop(context)),
-            ListTile(leading: const Icon(Icons.inventory_2, color: AppColors.secondary), title: const Text('Đơn hàng đang giao'), onTap: () {}),
-            ListTile(leading: const Icon(Icons.history, color: AppColors.secondary), title: const Text('Lịch sử lộ trình'), onTap: () {}),
-            ListTile(leading: const Icon(Icons.query_stats, color: AppColors.secondary), title: const Text('Hiệu suất'), onTap: () {}),
-            const Divider(),
-            ListTile(leading: const Icon(Icons.settings, color: AppColors.secondary), title: const Text('Cài đặt'), onTap: () {}),
-            const Spacer(),
-            ListTile(
-              leading: const Icon(Icons.logout, color: AppColors.error),
-              title: const Text('Đăng xuất'),
-              onTap: () async {
-                SpeedLimitService().clearCache();
-                await AuthService.clearAuthData();
-                if (context.mounted) Navigator.pushReplacementNamed(context, '/');
-              },
-            ),
-            const SizedBox(height: 20.0),
-          ],
-        ),
+      appBar: const DashboardAppBar(),
+      drawer: DriverDrawer(
+        name: _driverName,
+        email: _driverEmail,
+        onOpenChat: () {
+          Navigator.pop(context);
+          _openDriverChat();
+        },
+        onLogout: () async {
+          SpeedLimitService().clearCache();
+          await AuthService.clearAuthData();
+          if (context.mounted) Navigator.pushReplacementNamed(context, '/');
+        },
       ),
       body: RefreshIndicator(
         onRefresh: () async => _initSocketAndFetchRoutes(),
@@ -1283,149 +1046,32 @@ class _DriverDashboardState extends State<DriverDashboard> {
               ),
               // 2. Quick Action ("Quét Nhận Thùng Hàng") - Only for Linehaul Driver
               if (showToteActions) ...[
-                SizedBox(
-                  width: double.infinity,
-                  child: ElevatedButton.icon(
-                    onPressed: () {
-                      final activeStop = _driverStops.firstWhere(
-                        (s) => s['isCheckedIn'] != true,
-                        orElse: () => _driverStops.isNotEmpty ? _driverStops.first : <String, dynamic>{},
-                      );
-                      _showQRScanner(activeStop, 'TOTE');
-                    },
-                    icon: const Icon(Icons.inventory_2, size: 20.0),
-                    label: const Text(
-                      'Quét Nhận Thùng Hàng Lên Xe Tải',
-                      style: TextStyle(fontSize: 14, fontWeight: FontWeight.bold),
-                    ),
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: AppColors.logisticsRed,
-                      foregroundColor: AppColors.pureWhite,
-                      padding: const EdgeInsets.symmetric(vertical: 14.0),
-                      elevation: 2,
-                      shape: RoundedRectangleBorder(borderRadius: AppStyles.roundedLg),
-                    ),
-                  ),
+                ToteScanButton(
+                  onPressed: () {
+                    final activeStop = _driverStops.firstWhere(
+                      (s) => s['isCheckedIn'] != true,
+                      orElse: () => _driverStops.isNotEmpty ? _driverStops.first : <String, dynamic>{},
+                    );
+                    _showQRScanner(activeStop, 'TOTE');
+                  },
                 ),
                 const SizedBox(height: 20.0),
               ],
 
               // 3A. Pickup Assignment Banner (when a Pickup route is assigned to Last-mile driver)
               if (showPickupAssignmentBanner)
-                Container(
-                  margin: const EdgeInsets.only(bottom: 20.0),
-                  padding: const EdgeInsets.all(14.0),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFFEFF6FF),
-                    borderRadius: BorderRadius.circular(12.0),
-                    border: Border.all(color: const Color(0xFF3B82F6), width: 1.5),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          const Icon(Icons.electric_moped, color: Color(0xFF1D4ED8), size: 24),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Text(
-                              'Bưu cục điều phối Lộ Trình Gom Hàng [$_activeRouteCode]',
-                              style: const TextStyle(
-                                  fontWeight: FontWeight.bold, fontSize: 13, color: Color(0xFF1E40AF)),
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 6),
-                      Text(
-                        'Có ${_driverStops.length} điểm lấy hàng cần gom từ nhà khách/shop. Vui lòng bấm bên dưới để xem chi tiết và xác nhận nhận chuyến hoặc từ chối.',
-                        style: const TextStyle(fontSize: 11, color: Color(0xFF1E3A8A), height: 1.3),
-                      ),
-                      const SizedBox(height: 12),
-                      Row(
-                        children: [
-                          Expanded(
-                            flex: 2,
-                            child: OutlinedButton(
-                              onPressed: _showRejectPickupRouteDialog,
-                              style: OutlinedButton.styleFrom(
-                                side: const BorderSide(color: Color(0xFFEF4444), width: 1.2),
-                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                                padding: const EdgeInsets.symmetric(vertical: 10),
-                              ),
-                              child: const Text('TỪ CHỐI', style: TextStyle(color: Color(0xFFDC2626), fontWeight: FontWeight.bold, fontSize: 12)),
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            flex: 3,
-                            child: ElevatedButton.icon(
-                              onPressed: _showPickupAssignmentDialog,
-                              icon: const Icon(Icons.assignment_turned_in, size: 16),
-                              label: const Text('XEM & NHẬN LỘ TRÌNH', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12)),
-                              style: ElevatedButton.styleFrom(
-                                backgroundColor: const Color(0xFF16A34A),
-                                foregroundColor: Colors.white,
-                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                                padding: const EdgeInsets.symmetric(vertical: 10),
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ],
-                  ),
+                PickupAssignmentBanner(
+                  routeCode: _activeRouteCode ?? '',
+                  stopCount: _driverStops.length,
+                  onReject: _showRejectPickupRouteDialog,
+                  onView: _showPickupAssignmentDialog,
                 ),
 
               // 3B. Delivery Scan Banner (when a Hub Delivery route is assigned with Hub Tote)
               if (showDeliveryScanBanner)
-                Container(
-                  margin: const EdgeInsets.only(bottom: 20.0),
-                  padding: const EdgeInsets.all(14.0),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFFFFFBEB),
-                    borderRadius: BorderRadius.circular(12.0),
-                    border: Border.all(color: const Color(0xFFF59E0B), width: 1.5),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          const Icon(Icons.qr_code_scanner, color: Color(0xFFB45309), size: 22),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Text(
-                              'Bưu cục đã phân công Chuyến Xe [$_activeRouteCode]',
-                              style: const TextStyle(
-                                  fontWeight: FontWeight.bold, fontSize: 13, color: Color(0xFFB45309)),
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 6),
-                      const Text(
-                        'Tài xế chưa quét nhận chuyến xe. Vui lòng bấm nút bên dưới để quét mã QR Thùng hàng / Chuyến xe tại bưu cục trước khi bắt đầu lộ trình!',
-                        style: TextStyle(fontSize: 11, color: Color(0xFF92400E)),
-                      ),
-                      const SizedBox(height: 10),
-                      SizedBox(
-                        width: double.infinity,
-                        child: ElevatedButton.icon(
-                          onPressed: () {
-                            _showQRScanner(null, 'ROUTE');
-                          },
-                          icon: const Icon(Icons.qr_code_scanner, size: 18),
-                          label: const Text('QUÉT NHẬN CHUYẾN XE NGAY', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12)),
-                          style: ElevatedButton.styleFrom(
-                            backgroundColor: const Color(0xFFD97706),
-                            foregroundColor: Colors.white,
-                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
+                DeliveryScanBanner(
+                  routeCode: _activeRouteCode ?? '',
+                  onScan: () => _showQRScanner(null, 'ROUTE'),
                 ),
 
               // 4. Stats Bento Card
@@ -1436,6 +1082,8 @@ class _DriverDashboardState extends State<DriverDashboard> {
                 isLinehaul: _isLinehaulDriverProfile || _isLinehaulRoute,
                 loadedTotesCount: _loadedTotesCount,
                 totalPackageCount: _totalPackageCount,
+                plannedDistanceKm: _plannedDistanceKm,
+                plannedDurationMin: _plannedDurationMin,
               ),
               const SizedBox(height: 16.0),
 
@@ -1445,6 +1093,33 @@ class _DriverDashboardState extends State<DriverDashboard> {
                   isDutyLoading: _isDutyLoading,
                   isFinished: _isRouteFinished,
                   onFinish: _handleFinishRouteAndShift,
+                  isPickupHandover: isLastMilePickupRoute,
+                  handedOverCount: pickupHandoverProgress?.handedOverCount ?? 0,
+                  requiredHandoverCount: pickupHandoverProgress?.requiredCount ?? 0,
+                  pendingOrderCodes: pickupHandoverProgress?.pendingOrderCodes ?? const [],
+                  onShowRouteQr: isLastMilePickupRoute
+                      ? () {
+                          final routeCodeDisplay =
+                              _activeRouteCode ?? _activeRouteId ?? '';
+                          if (routeCodeDisplay.isEmpty) return;
+                          RouteHandoverQrDialog.show(
+                            context,
+                            routeCode: routeCodeDisplay,
+                            handedOverCount:
+                                pickupHandoverProgress?.handedOverCount ?? 0,
+                            requiredHandoverCount:
+                                pickupHandoverProgress?.requiredCount ?? 0,
+                            pendingOrderCodes:
+                                pickupHandoverProgress?.pendingOrderCodes ??
+                                    const [],
+                            onRefresh: () =>
+                                _initSocketAndFetchRoutes(force: true),
+                          );
+                        }
+                      : null,
+                  onRefreshStatus: isLastMilePickupRoute
+                      ? () => _initSocketAndFetchRoutes(force: true)
+                      : null,
                 ),
 
               // 5. Live Map Preview Card
@@ -1466,45 +1141,7 @@ class _DriverDashboardState extends State<DriverDashboard> {
               ),
               const SizedBox(height: 12.0),
               if (_driverStops.isEmpty)
-                Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.symmetric(vertical: 32.0, horizontal: 20.0),
-                  margin: const EdgeInsets.only(bottom: 20.0),
-                  decoration: BoxDecoration(
-                    color: AppColors.pureWhite,
-                    borderRadius: BorderRadius.circular(16.0),
-                    border: Border.all(color: const Color(0xFFE2E8F0), width: 1.2),
-                    boxShadow: AppStyles.ambientShadow,
-                  ),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Container(
-                        padding: const EdgeInsets.all(16.0),
-                        decoration: const BoxDecoration(
-                          color: Color(0xFFF1F5F9),
-                          shape: BoxShape.circle,
-                        ),
-                        child: const Icon(Icons.assignment_outlined, size: 36, color: Color(0xFF64748B)),
-                      ),
-                      const SizedBox(height: 14),
-                      const Text(
-                        'Chưa Có Chuyến Xe Nào',
-                        style: TextStyle(
-                          fontSize: 15,
-                          fontWeight: FontWeight.bold,
-                          color: AppColors.deepOnyx,
-                        ),
-                      ),
-                      const SizedBox(height: 6),
-                      const Text(
-                        'Hiện tại bạn chưa có chuyến xe nào được điều phối. Hãy duy trì trạng thái Trực tuyến để sẵn sàng nhận chuyến mới từ Bưu cục!',
-                        textAlign: TextAlign.center,
-                        style: TextStyle(fontSize: 12, color: AppColors.secondary, height: 1.4),
-                      ),
-                    ],
-                  ),
-                )
+                const EmptyRoutesPlaceholder()
               else
                 Column(
                   children: _driverStops.map((stop) {
@@ -1523,6 +1160,10 @@ class _DriverDashboardState extends State<DriverDashboard> {
             ],
           ),
         ),
+      ),
+      floatingActionButton: AiAssistantFab(
+        unreadCount: _unreadChatCount,
+        onPressed: _openDriverChat,
       ),
     );
   }

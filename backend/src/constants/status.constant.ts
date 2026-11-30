@@ -65,23 +65,31 @@ export const PUBLIC_ORDER_STATUS_MAP: Record<string, PublicStatusInfo> = {
   [OrderStatus.CANCELLED]: { label: 'ĐÃ HỦY ĐƠN HÀNG', chipClass: 'cancelled' },
 };
 
-export function sanitizePublicDescription(text: string): string {
+export function sanitizePublicDescription(text: string, status?: string): string {
   if (!text) return '';
   let sanitized = text;
+  const upperStatus = String(status || '').toUpperCase();
 
   // 1. Loại bỏ các mã phân khu kỹ thuật dạng (ZONE-xxx)
   sanitized = sanitized.replace(/\s*\([A-Z0-9_-]*(?:ZONE|DISPATCH|INTER|INTRA|PROV|HUB|STATION)[A-Z0-9_-]*\)/gi, '');
 
-  // 2. Chuyển đổi thông báo phân bổ sọt hàng AI kỹ thuật sang văn phong thân thiện với khách hàng
-  if (sanitized.includes('phân bổ vào sọt hàng') || sanitized.includes('sẵn sàng giao hàng')) {
-    sanitized = sanitized.replace(/vào sọt hàng\s+[A-Z0-9_-]+/gi, 'vào sọt giao hàng');
-    sanitized = sanitized.replace(/\s*\(Trạng thái:\s*Sẵn sàng giao hàng,\s*chờ Tài xế quét QR mã Sọt để xuất kho\)/gi, '');
-    sanitized = sanitized.replace(/\s*\(chờ Tài xế quét QR mã Sọt để xuất kho\)/gi, '');
-    sanitized = sanitized.replace(/\s*\(Trạng thái:\s*Sẵn sàng giao hàng\)/gi, '');
-    sanitized = 'Đơn hàng đã được chia chọn vào sọt giao hàng tại bưu cục (Sẵn sàng xuất kho đi giao)';
+  // 2. Chuyển đổi thông báo phân bổ sọt hàng nội bộ sang văn phong thân thiện, đúng ngữ cảnh lấy/giao cho khách
+  if (
+    sanitized.includes('phân bổ vào sọt hàng') ||
+    sanitized.includes('quét QR mã Sọt') ||
+    sanitized.includes('sẵn sàng giao hàng') ||
+    sanitized.includes('hệ thống AI phân tuyến')
+  ) {
+    if (upperStatus === OrderStatus.PICKUP_ASSIGNED || upperStatus === OrderStatus.PICKING) {
+      return 'Đơn hàng đã được bưu cục tiếp nhận và phân công Shipper đến lấy hàng';
+    }
+    return 'Đơn hàng đã được phân loại xong tại bưu cục và sẵn sàng xuất kho đi giao';
   }
 
-  // 3. Xóa các mã sọt / mã chuyến xe kỹ thuật RT-xxxx, TOTE-xxxx thừa
+  // 3. Xóa các mã sọt / mã chuyến xe kỹ thuật RT-xxxx, TOTE-xxxx & từ khóa AI thừa
+  sanitized = sanitized.replace(/đã quét mã bưu kiện và xác nhận lấy hàng/gi, 'đã xác nhận lấy hàng');
+  sanitized = sanitized.replace(/hệ thống AI/gi, 'hệ thống bưu cục');
+  sanitized = sanitized.replace(/được AI/gi, 'được bưu cục');
   sanitized = sanitized.replace(/\b(?:RT|TOTE|TOT|ST|TB|BAG)-\d+\b/gi, '');
   sanitized = sanitized.replace(/\b(?:RT|TOTE|TOT|ST|TB|BAG)-[A-Z0-9_-]+\b/gi, '');
 
@@ -96,7 +104,7 @@ export function getOrderStatusSubtitle(
   context: { senderName?: string; facilityName?: string; originFacilityName?: string; driverName?: string; driverPhone?: string; vehiclePlate?: string; receiverName?: string; defaultReason?: string }
 ): string {
   if (context.defaultReason && context.defaultReason.trim().length > 0) {
-    return sanitizePublicDescription(context.defaultReason);
+    return sanitizePublicDescription(context.defaultReason, status);
   }
   const driverPhoneStr = context.driverPhone ? ` (${context.driverPhone})` : '';
   const vehicleStr = context.vehiclePlate ? ` [${context.vehiclePlate}]` : '';

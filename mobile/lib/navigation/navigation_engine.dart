@@ -144,6 +144,19 @@ class NavigationEngine extends ChangeNotifier {
   bool _isFirstPosition = true;
   bool _isStarted = false;
 
+  // Strictly opt-in Simulation State (only active after user triggers inside NavigationScreen)
+  bool _isSimulationActive = false;
+  Timer? _simulationTimer;
+  LatLng? _simulatedCoord;
+  double? _simulatedSpeedTargetKmh;
+  int? _simulatedSpeedLimitFallbackKmh;
+
+  bool get isSimulationActive => _isSimulationActive;
+  double? get simulatedSpeedTargetKmh => _simulatedSpeedTargetKmh;
+  int? get simulatedSpeedLimitFallbackKmh => _simulatedSpeedLimitFallbackKmh;
+  bool get isSimulatingSpeed =>
+      _isSimulationActive && _simulatedSpeedTargetKmh != null;
+
   Future<void> start() async {
     if (_isStarted) return;
     _isStarted = true;
@@ -244,6 +257,7 @@ class NavigationEngine extends ChangeNotifier {
   }
 
   void _initFromRoute() {
+    stopSimulation(notify: false);
     _isFirstPosition = true;
     _snapper.reset();
     _offRouteDetector.reset();
@@ -279,6 +293,14 @@ class NavigationEngine extends ChangeNotifier {
     _initFromRoute();
     _prefetchSpeedLimits();
     _voiceGuide.speakRerouting();
+  }
+
+  /// Entry point for live hardware GPS stream from DriverDashboard.
+  /// Automatically ignored when opt-in Simulation Mode is active so real GPS
+  /// cannot overwrite simulated test speed/position.
+  void processLiveGpsPosition(Position position) {
+    if (_isSimulationActive) return;
+    processPosition(position);
   }
 
   /// Main processing entry point: processes each incoming GPS position
@@ -318,7 +340,7 @@ class NavigationEngine extends ChangeNotifier {
       timestamp: position.timestamp,
     );
 
-    if (isOffRouteNow && !_offRouteDetector.isRerouting) {
+    if (!_isSimulationActive && isOffRouteNow && !_offRouteDetector.isRerouting) {
       _triggerReroute(rawGps);
     }
 
@@ -357,8 +379,13 @@ class NavigationEngine extends ChangeNotifier {
       );
 
       // 7.1 Xử lý cảnh báo vượt tốc độ (SpeedAlert với Hysteresis & Debounce)
-      final speedLimit = currentStep.speedLimitKmh;
-      final shouldAlert = _speedAlert.update(smoothedSpeedKmh, speedLimit);
+      final speedLimit = currentStep.speedLimitKmh ??
+          (_isSimulationActive ? _simulatedSpeedLimitFallbackKmh : null);
+      final shouldAlert = _speedAlert.update(
+        smoothedSpeedKmh,
+        speedLimit,
+        now: position.timestamp,
+      );
       if (shouldAlert && speedLimit != null) {
         _voiceGuide.speakSpeedAlert(
           speedLimit: speedLimit,
@@ -421,13 +448,17 @@ class NavigationEngine extends ChangeNotifier {
     }
 
     // 9. Emit State
+    final LatLng displaySnapped =
+        (_isSimulationActive && snap.offRouteMeters > NavConfig.maxSnapDistanceMeters)
+            ? rawGps
+            : snap.point;
     _updateState(
-      snapped: snap.point,
+      snapped: displaySnapped,
       raw: rawGps,
       bearing: _currentBearing,
       progress: snap.progressMeters,
       speedKmh: smoothedSpeedKmh,
-      isOffRoute: snap.offRouteMeters > NavConfig.offRouteMinDistanceMeters,
+      isOffRoute: !_isSimulationActive && snap.offRouteMeters > NavConfig.offRouteMinDistanceMeters,
     );
   }
 
@@ -533,8 +564,14 @@ class NavigationEngine extends ChangeNotifier {
       remainingPoly = [pSnapped, ..._route.points.skip(segIdx + 1)];
     }
 
-    final curLimit = curStep?.speedLimitKmh;
-    final curRoad = curStep?.speedLimitInfo?.roadName;
+    final curLimit = curStep?.speedLimitKmh ??
+        (_isSimulationActive ? _simulatedSpeedLimitFallbackKmh : null);
+    final curRoad = curStep?.speedLimitInfo?.roadName ??
+        (_isSimulationActive &&
+                curStep?.speedLimitKmh == null &&
+                _simulatedSpeedLimitFallbackKmh != null
+            ? 'Đoạn đường mô phỏng'
+            : null);
     // Vượt tốc độ giới hạn chuẩn xác có Hysteresis từ SpeedAlert
     final isOver = _speedAlert.isActive;
     final isMotoForbidden = (_vehicleType == 'MOTORCYCLE' && curStep?.speedLimitInfo?.motorcycleForbidden == true);
@@ -569,8 +606,244 @@ class NavigationEngine extends ChangeNotifier {
     notifyListeners();
   }
 
+  // ------ Opt-in Navigation Simulation Controls (No impact when inactive) ------
+
+  Position _buildSyntheticPosition(
+    LatLng coord,
+    double speedKmh, {
+    DateTime? timestamp,
+  }) {
+    return Position(
+      longitude: coord.longitude,
+      latitude: coord.latitude,
+      timestamp: timestamp ?? DateTime.now(),
+      accuracy: 5.0,
+      altitude: 0.0,
+      altitudeAccuracy: 1.0,
+      heading: _currentBearing,
+      headingAccuracy: 1.0,
+      speed: speedKmh / 3.6,
+      speedAccuracy: 0.5,
+    );
+  }
+
+  int _findSegmentIndexForDistance(double distanceMeters) {
+    if (_route.cumDist.length < 2) return 0;
+    int low = 0;
+    int high = _route.cumDist.length - 1;
+    while (low < high - 1) {
+      final mid = (low + high) ~/ 2;
+      if (_route.cumDist[mid] <= distanceMeters) {
+        low = mid;
+      } else {
+        high = mid;
+      }
+    }
+    return low;
+  }
+
+  void _ensureSimulationTimer() {
+    _simulationTimer?.cancel();
+    _simulationTimer = Timer.periodic(
+      const Duration(milliseconds: 700),
+      (_) => simulateStepTick(),
+    );
+  }
+
+  /// Emits one synthetic navigation position tick while simulation mode is active.
+  void simulateStepTick({DateTime? now}) {
+    if (!_isSimulationActive) return;
+    final coord = _simulatedCoord ?? _currentState.snappedPosition;
+    final speed = _simulatedSpeedTargetKmh ?? 0.0;
+    processPosition(_buildSyntheticPosition(coord, speed, timestamp: now));
+  }
+
+  /// Activates opt-in speed simulation (30 / 50 / 70 / 90 km/h).
+  /// Uses a fallback speed limit only if the current road lacks OSM maxspeed metadata.
+  void startSpeedSimulation(
+    double targetKmh, {
+    int fallbackLimitKmh = 50,
+    bool enableTimer = true,
+    DateTime? now,
+  }) {
+    _isSimulationActive = true;
+    _simulatedCoord ??= _currentState.snappedPosition;
+    _simulatedSpeedTargetKmh = targetKmh;
+    _simulatedSpeedLimitFallbackKmh = fallbackLimitKmh;
+    _speedFilter.reset();
+    _speedAlert.reset();
+
+    simulateStepTick(now: now);
+    if (enableTimer) {
+      _ensureSimulationTimer();
+    }
+  }
+
+  /// Jumps the simulated driver position into the warning zone (~160m) of the nearest
+  /// active traffic camera so HUD banner and voice alert can be verified in place.
+  Future<TrafficCamera?> simulateMoveToNearestCamera({
+    bool enableTimer = true,
+    DateTime? now,
+  }) async {
+    if (_cameraService.cameras.isEmpty) {
+      await _cameraService.loadCameras();
+    }
+    final activeCameras = _cameraService.cameras.where((c) => c.isActive).toList();
+    if (activeCameras.isEmpty) return null;
+
+    final LatLng refPos = _currentState.snappedPosition;
+    TrafficCamera? bestCam;
+    double bestScore = double.infinity;
+    int? bestRouteIdx;
+
+    for (final cam in activeCameras) {
+      double distToRoute = Geolocator.distanceBetween(
+        refPos.latitude,
+        refPos.longitude,
+        cam.latitude,
+        cam.longitude,
+      );
+      int? closestIdx;
+      if (_route.points.isNotEmpty) {
+        for (int i = 0; i < _route.points.length; i += 3) {
+          final d = PolylineCodec.fastDistanceMeters(
+            _route.points[i],
+            LatLng(cam.latitude, cam.longitude),
+          );
+          if (d < distToRoute) {
+            distToRoute = d;
+            closestIdx = i;
+          }
+        }
+      }
+      if (distToRoute < bestScore) {
+        bestScore = distToRoute;
+        bestCam = cam;
+        bestRouteIdx = closestIdx;
+      }
+    }
+
+    if (bestCam == null) return null;
+
+    // Position ~160m (or inside 60% warningDistance) away from camera
+    final double offsetMeters = math.min(180.0, bestCam.warningDistance * 0.6);
+    const double metersPerDegLat = 111320.0;
+    final double dLat = -offsetMeters / metersPerDegLat;
+    LatLng camApproachPos = LatLng(
+      bestCam.latitude + dLat,
+      bestCam.longitude,
+    );
+    double? routeApproachDist;
+
+    if (bestRouteIdx != null &&
+        _route.cumDist.length > bestRouteIdx &&
+        bestScore <= bestCam.warningDistance * 0.8) {
+      final double camDistOnRoute = _route.cumDist[bestRouteIdx];
+      final double candidateDist =
+          (camDistOnRoute - 120.0).clamp(0.0, _route.totalMeters);
+      final LatLng candidatePt = _route.getCoordinateAtDistance(candidateDist);
+      final double distToCam = Geolocator.distanceBetween(
+        candidatePt.latitude,
+        candidatePt.longitude,
+        bestCam.latitude,
+        bestCam.longitude,
+      );
+      if (distToCam <= bestCam.warningDistance * 0.9) {
+        camApproachPos = candidatePt;
+        routeApproachDist = candidateDist;
+      }
+    }
+
+    bestCam.isAnnounced = false;
+    _isSimulationActive = true;
+    _simulatedCoord = camApproachPos;
+    _simulatedSpeedTargetKmh ??= 40.0;
+    _simulatedSpeedLimitFallbackKmh ??= 50;
+    _offRouteDetector.reset();
+    _speedFilter.reset();
+
+    if (routeApproachDist != null) {
+      _snapper.reset(
+        initialProgress: routeApproachDist,
+        initialSegment: _findSegmentIndexForDistance(routeApproachDist),
+      );
+    } else if (_route.points.isNotEmpty) {
+      _snapper.reset(initialProgress: _currentState.progressMeters, initialSegment: 0);
+    }
+
+    simulateStepTick(now: now);
+    if (enableTimer) {
+      _ensureSimulationTimer();
+    }
+    return bestCam;
+  }
+
+  /// Advances simulated position to the next navigation step (or arrival on final step)
+  /// so turn-by-turn banner, remaining distance, map bearing, and TTS instructions update.
+  bool simulateAdvanceToNextStep({
+    bool enableTimer = true,
+    DateTime? now,
+  }) {
+    if (_route.isEmpty) return false;
+
+    double targetDist;
+    if (_route.steps.isNotEmpty && _currentStepIndex < _route.steps.length - 1) {
+      final nextStep = _route.steps[_currentStepIndex + 1];
+      final double offsetInsideStep =
+          math.min(15.0, math.max(2.0, nextStep.stepLengthMeters * 0.25));
+      targetDist = (nextStep.startDist + offsetInsideStep)
+          .clamp(0.0, math.max(0.0, _route.totalMeters - 2.0));
+    } else {
+      targetDist = math.max(0.0, _route.totalMeters - 5.0);
+    }
+
+    final int segIdx = _findSegmentIndexForDistance(targetDist);
+    final LatLng targetCoord = _route.getCoordinateAtDistance(targetDist);
+
+    _isSimulationActive = true;
+    _simulatedCoord = targetCoord;
+    _simulatedSpeedTargetKmh ??= 35.0;
+    _simulatedSpeedLimitFallbackKmh ??= 50;
+    _offRouteDetector.reset();
+    _speedFilter.reset();
+    _snapper.reset(initialProgress: targetDist, initialSegment: segIdx);
+
+    simulateStepTick(now: now);
+    if (enableTimer) {
+      _ensureSimulationTimer();
+    }
+
+    if (!_isArrived && _currentStepIndex < _route.steps.length && _voiceGuide.isEnabled) {
+      speakCurrentInstruction();
+    }
+    return true;
+  }
+
+  /// Turns off simulation mode completely and restores normal live GPS operation.
+  void stopSimulation({bool notify = true}) {
+    _simulationTimer?.cancel();
+    _simulationTimer = null;
+    final bool wasActive = _isSimulationActive;
+    _isSimulationActive = false;
+    _simulatedCoord = null;
+    _simulatedSpeedTargetKmh = null;
+    _simulatedSpeedLimitFallbackKmh = null;
+
+    if (wasActive) {
+      _speedFilter.reset();
+      _speedSmoother.reset();
+      _speedAlert.reset();
+      _activeAlertCamera = null;
+      _updateState(speedKmh: 0.0);
+    } else if (notify) {
+      notifyListeners();
+    }
+  }
+
   @override
   void dispose() {
+    _simulationTimer?.cancel();
+    _simulationTimer = null;
     _voiceGuide.stop();
     super.dispose();
   }

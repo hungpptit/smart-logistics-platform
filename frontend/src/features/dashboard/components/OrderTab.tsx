@@ -5,9 +5,10 @@ import { CONFIG } from '../../../config';
 import { CreateOrderModal } from './CreateOrderModal';
 import { BulkOrderUploadModal } from './BulkOrderUploadModal';
 import { RouteOptimizationModal } from './RouteOptimizationModal';
+import { OrderRouteChecklist, type RouteChecklistStep } from './OrderRouteChecklist';
 import { ZaloPayPaymentModal } from '../../../features/payment/components/ZaloPayPaymentModal';
 import { paymentService, type ZaloPayCreateOrderData } from '../../../services/payment.service';
-import { formatVND } from '../../../lib/utils';
+import { formatVND, formatCurrency } from '../../../lib/utils';
 import {
   Search,
   Filter,
@@ -15,7 +16,6 @@ import {
   Eye,
   Package,
   MapPin,
-  Clock,
   ChevronLeft,
   ChevronRight,
   AlertTriangle,
@@ -62,6 +62,8 @@ interface OrderStatusHistory {
   changedBy?: {
     username: string;
     email: string;
+    staff?: { fullName?: string | null } | null;
+    customer?: { fullName?: string | null } | null;
   };
 }
 
@@ -108,6 +110,7 @@ interface Order {
   packages: PackageItem[];
   payment: OrderPayment;
   statusHistory?: OrderStatusHistory[];
+  routeChecklist?: RouteChecklistStep[];
   originFacility?: {
     id: string;
     facilityCode: string;
@@ -194,7 +197,7 @@ export const OrderTab: React.FC = () => {
     isOpen: false,
     title: '',
     message: '',
-    onConfirm: () => {},
+    onConfirm: () => { },
   });
 
   const [popupAlert, setPopupAlert] = useState<{
@@ -1072,11 +1075,10 @@ export const OrderTab: React.FC = () => {
                   <div className="text-[9px] text-gray-400 mt-1 uppercase font-bold tracking-wider flex items-center justify-between flex-wrap gap-1">
                     <span>Thanh toán bởi: {selectedOrder.payment?.feePayer === 'SENDER' ? 'Người gửi' : 'Người nhận'} ({selectedOrder.payment?.paymentMethod})</span>
                     {selectedOrder.payment?.shippingPaymentStatus && (
-                      <span className={`px-1.5 py-0.5 rounded text-[9px] font-bold ${
-                        selectedOrder.payment.shippingPaymentStatus === 'PAID'
+                      <span className={`px-1.5 py-0.5 rounded text-[9px] font-bold ${selectedOrder.payment.shippingPaymentStatus === 'PAID'
                           ? 'bg-emerald-100 text-emerald-700'
                           : 'bg-amber-100 text-amber-700'
-                      }`}>
+                        }`}>
                         CƯỚC: {selectedOrder.payment.shippingPaymentStatus === 'PAID' ? 'ĐÃ THANH TOÁN' : 'CHƯA THANH TOÁN'}
                       </span>
                     )}
@@ -1119,46 +1121,13 @@ export const OrderTab: React.FC = () => {
                   </div>
                 </div>
 
-                {/* Status updates History Timeline */}
-                <div>
-                  <h4 className="font-bold text-[#161D25] uppercase tracking-wider border-b border-gray-100 pb-2 mb-3 flex items-center gap-1.5">
-                    <Clock size={14} className="text-[#bc0100]" />
-                    Lịch sử hành trình đơn hàng
-                  </h4>
-                  <div className="flex flex-col gap-4 pl-2 relative border-l border-gray-200 ml-1.5">
-                    {(selectedOrder.statusHistory
-                      ? [...selectedOrder.statusHistory]
-                          .reverse()
-                          .filter((hist, idx, arr) => {
-                            if (idx === 0) return true;
-                            const prev = arr[idx - 1];
-                            return !(prev.status === hist.status && prev.reason === hist.reason);
-                          })
-                      : []
-                    ).map((hist) => {
-                      const statusInfo = STATUS_MAP[hist.status] || { label: hist.status, color: '#374151', bg: '#f3f4f6' };
-                      return (
-                        <div key={hist.id} className="relative pl-4">
-                          {/* Timeline dot */}
-                          <div
-                            className="absolute w-2 h-2 rounded-full left-[-5px] top-1"
-                            style={{ backgroundColor: statusInfo.color }}
-                          ></div>
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="font-bold text-[#161D25]">{statusInfo.label}</span>
-                            <span className="text-[9px] text-gray-400">{formatDate(hist.createdAt)}</span>
-                          </div>
-                          {hist.reason && (
-                            <p className="text-gray-400 mt-1 italic leading-relaxed">"{hist.reason}"</p>
-                          )}
-                          <p className="text-[9px] text-gray-400 mt-0.5 font-medium uppercase">
-                            Thực hiện bởi: {hist.changedBy?.username || 'Hệ thống'}
-                          </p>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
+                {/* Route Checklist & History Timeline */}
+                <OrderRouteChecklist
+                  checklist={selectedOrder.routeChecklist}
+                  statusHistory={selectedOrder.statusHistory}
+                  statusMap={STATUS_MAP}
+                  formatDate={formatDate}
+                />
               </div>
 
               {/* Customer Sticky Footer Actions */}
@@ -1189,7 +1158,7 @@ export const OrderTab: React.FC = () => {
       {/* Waybill Print Label Modal (Barcode 1D Code 128 + 2D QR Code) */}
       {showPrintLabel && selectedOrder && (
         <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-          <div className="bg-white rounded-xl shadow-2xl max-w-md w-full p-6 border border-slate-200 space-y-4">
+          <div className="bg-white rounded-xl shadow-2xl max-w-lg w-full max-h-[90vh] overflow-y-auto p-6 border border-slate-200 space-y-4">
             <div className="flex justify-between items-center border-b border-slate-100 pb-3">
               <div>
                 <h3 className="font-extrabold text-slate-800 text-sm flex items-center gap-2">
@@ -1261,21 +1230,21 @@ export const OrderTab: React.FC = () => {
                         </p>
 
                         <div className="border-t border-slate-100 pt-1">
-                          <p className="truncate">
+                          <p className="break-words leading-snug">
                             <strong className="text-slate-900">Từ (Người gửi):</strong>{' '}
                             <span className="font-semibold text-slate-900">{senderNameDisp}</span> ({senderPhoneDisp})
                           </p>
-                          <p className="text-[9.5px] text-slate-500 truncate leading-tight" title={selectedOrder.pickupAddressText}>
+                          <p className="text-[9.5px] text-slate-500 leading-snug break-words mt-0.5">
                             📍 {selectedOrder.pickupAddressText || 'Địa chỉ lấy hàng'}
                           </p>
                         </div>
 
                         <div className="border-t border-slate-100 pt-1">
-                          <p className="truncate">
+                          <p className="break-words leading-snug">
                             <strong className="text-slate-900">Đến (Người nhận):</strong>{' '}
                             <span className="font-semibold text-slate-900">{selectedOrder.receiverName || 'N/A'}</span> ({selectedOrder.receiverPhone || 'N/A'})
                           </p>
-                          <p className="text-[9.5px] text-slate-500 truncate leading-tight" title={selectedOrder.deliveryAddressText}>
+                          <p className="text-[9.5px] text-slate-500 leading-snug break-words mt-0.5">
                             📍 {selectedOrder.deliveryAddressText || 'Địa chỉ giao hàng'}
                           </p>
                         </div>
@@ -1286,14 +1255,14 @@ export const OrderTab: React.FC = () => {
                     <div className="grid grid-cols-2 gap-2 text-[9.5px] bg-slate-50 p-2 rounded border border-slate-100">
                       <div>
                         <span className="text-slate-400 font-bold block text-[8.5px] uppercase">Kho xử lý gửi</span>
-                        <span className="font-bold text-blue-700 truncate block">
+                        <span className="font-bold text-blue-700 leading-snug break-words block">
                           {selectedOrder.originFacility?.facilityName || selectedOrder.originFacility?.facilityCode || 'Bưu cục gửi'}
                         </span>
                       </div>
 
                       <div>
                         <span className="text-slate-400 font-bold block text-[8.5px] uppercase">Kho xử lý nhận</span>
-                        <span className="font-bold text-emerald-700 truncate block">
+                        <span className="font-bold text-emerald-700 leading-snug break-words block">
                           {selectedOrder.destinationFacility?.facilityName || selectedOrder.destinationFacility?.facilityCode || 'Bưu cục nhận'}
                         </span>
                       </div>
@@ -1371,16 +1340,15 @@ export const OrderTab: React.FC = () => {
         <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs z-50 flex items-center justify-center p-4 animate-fade-in">
           <div className="bg-white rounded-2xl shadow-2xl max-w-md w-full p-6 border border-slate-100 space-y-5 text-center">
             <div className="flex flex-col items-center">
-              <div className={`p-3 rounded-full mb-3 ${
-                confirmDialog.type === 'danger' ? 'bg-red-100 text-red-600' :
-                confirmDialog.type === 'warning' ? 'bg-amber-100 text-amber-600' :
-                confirmDialog.type === 'success' ? 'bg-emerald-100 text-emerald-600' :
-                'bg-blue-100 text-blue-600'
-              }`}>
+              <div className={`p-3 rounded-full mb-3 ${confirmDialog.type === 'danger' ? 'bg-red-100 text-red-600' :
+                  confirmDialog.type === 'warning' ? 'bg-amber-100 text-amber-600' :
+                    confirmDialog.type === 'success' ? 'bg-emerald-100 text-emerald-600' :
+                      'bg-blue-100 text-blue-600'
+                }`}>
                 {confirmDialog.type === 'danger' ? <AlertCircle size={28} /> :
-                 confirmDialog.type === 'warning' ? <AlertCircle size={28} /> :
-                 confirmDialog.type === 'success' ? <CheckCircle size={28} /> :
-                 <Package size={28} />}
+                  confirmDialog.type === 'warning' ? <AlertCircle size={28} /> :
+                    confirmDialog.type === 'success' ? <CheckCircle size={28} /> :
+                      <Package size={28} />}
               </div>
 
               <h3 className="text-base font-extrabold text-slate-800 uppercase tracking-wide">
@@ -1402,12 +1370,11 @@ export const OrderTab: React.FC = () => {
               <button
                 type="button"
                 onClick={confirmDialog.onConfirm}
-                className={`flex-1 px-4 py-2.5 rounded-xl text-white text-xs font-bold transition-colors shadow-sm cursor-pointer ${
-                  confirmDialog.type === 'danger' ? 'bg-red-600 hover:bg-red-700' :
-                  confirmDialog.type === 'warning' ? 'bg-amber-600 hover:bg-amber-700' :
-                  confirmDialog.type === 'success' ? 'bg-emerald-600 hover:bg-emerald-700' :
-                  'bg-indigo-600 hover:bg-indigo-700'
-                }`}
+                className={`flex-1 px-4 py-2.5 rounded-xl text-white text-xs font-bold transition-colors shadow-sm cursor-pointer ${confirmDialog.type === 'danger' ? 'bg-red-600 hover:bg-red-700' :
+                    confirmDialog.type === 'warning' ? 'bg-amber-600 hover:bg-amber-700' :
+                      confirmDialog.type === 'success' ? 'bg-emerald-600 hover:bg-emerald-700' :
+                        'bg-indigo-600 hover:bg-indigo-700'
+                  }`}
               >
                 {confirmDialog.confirmText || 'Xác nhận'}
               </button>
@@ -1421,14 +1388,13 @@ export const OrderTab: React.FC = () => {
         <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs z-50 flex items-center justify-center p-4 animate-fade-in">
           <div className="bg-white rounded-2xl shadow-2xl max-w-sm w-full p-6 border border-slate-100 space-y-4 text-center">
             <div className="flex flex-col items-center">
-              <div className={`p-3 rounded-full mb-2 ${
-                popupAlert.type === 'error' ? 'bg-red-100 text-red-600' :
-                popupAlert.type === 'success' ? 'bg-emerald-100 text-emerald-600' :
-                'bg-blue-100 text-blue-600'
-              }`}>
+              <div className={`p-3 rounded-full mb-2 ${popupAlert.type === 'error' ? 'bg-red-100 text-red-600' :
+                  popupAlert.type === 'success' ? 'bg-emerald-100 text-emerald-600' :
+                    'bg-blue-100 text-blue-600'
+                }`}>
                 {popupAlert.type === 'error' ? <AlertCircle size={28} /> :
-                 popupAlert.type === 'success' ? <CheckCircle size={28} /> :
-                 <Package size={28} />}
+                  popupAlert.type === 'success' ? <CheckCircle size={28} /> :
+                    <Package size={28} />}
               </div>
               <h3 className="text-sm font-extrabold text-slate-800 uppercase tracking-wide">
                 {popupAlert.title}
