@@ -298,7 +298,8 @@ export const CUSTOMER_TOOLS: ChatTool[] = [
           },
           pickupAddressText: {
             type: 'string',
-            description: 'Địa chỉ lấy hàng nếu khách muốn đổi điểm lấy khác địa chỉ mặc định',
+            description:
+              'Địa chỉ lấy hàng (truyền vào nếu khách muốn đổi điểm lấy khác địa chỉ mặc định, hoặc khi tool yêu cầu bổ sung do tài khoản chưa có địa chỉ)',
           },
         },
         required: ['receiverName', 'receiverPhone', 'deliveryAddress'],

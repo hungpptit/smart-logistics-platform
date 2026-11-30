@@ -416,15 +416,55 @@ export async function createDraftOrder(
       },
     });
 
+    const customPickupText = args?.pickupAddressText?.trim();
     const defaultCustAddr = customer?.addresses?.[0]?.address;
     const defaultAddressText = defaultCustAddr
-      ? `${defaultCustAddr.addressLine1}, ${defaultCustAddr.wardRelation?.fullName || ''}, ${defaultCustAddr.wardRelation?.province?.fullName || ''}`
-      : 'Bưu cục Thủ Đức (mặc định)';
+      ? [
+          defaultCustAddr.addressLine1,
+          defaultCustAddr.wardRelation?.fullName || defaultCustAddr.wardRelation?.name,
+          defaultCustAddr.wardRelation?.province?.fullName || defaultCustAddr.wardRelation?.province?.name,
+        ]
+          .filter(Boolean)
+          .join(', ')
+      : '';
+
+    let pickupAddressText = '';
+    let pickupAddressId: string | undefined = undefined;
+
+    if (customPickupText) {
+      // Nếu khách chủ động nhập địa chỉ lấy hàng khác trong chat -> ưu tiên địa chỉ mới, KHÔNG ghi đè bằng ID mặc định cũ
+      pickupAddressText = customPickupText;
+      pickupAddressId = undefined;
+    } else if (defaultCustAddr && defaultAddressText) {
+      pickupAddressText = defaultAddressText;
+      pickupAddressId = defaultCustAddr.id;
+    } else if (pickupType === 'DROP_OFF') {
+      const activeFacility = await prisma.facility.findFirst({
+        where: { operatingStatus: 'ACTIVE', addressId: { not: null } },
+        include: { address: true },
+        orderBy: { createdAt: 'asc' },
+      });
+      if (activeFacility?.address) {
+        pickupAddressId = activeFacility.address.id;
+        pickupAddressText = `${activeFacility.facilityName} (${activeFacility.address.addressLine1})`;
+      } else {
+        return {
+          success: false,
+          missingField: 'pickupAddressText',
+          message: 'Quý khách vui lòng cung cấp địa chỉ bưu cục hoặc địa chỉ gửi hàng để hệ thống tạo đơn.',
+        };
+      }
+    } else {
+      return {
+        success: false,
+        missingField: 'pickupAddressText',
+        message:
+          'Tài khoản của Quý khách chưa có địa chỉ lấy hàng mặc định trong hồ sơ. Quý khách vui lòng cung cấp địa chỉ lấy hàng (số nhà, tên đường, phường/xã, tỉnh/thành) hoặc báo em nếu muốn chuyển sang hình thức Gửi tại bưu cục nhé!',
+      };
+    }
 
     const senderName = args?.senderName?.trim() || customer?.fullName || customer?.user?.username || 'Khách hàng Velocity';
     const senderPhone = args?.senderPhone?.trim() || customer?.phone || '0900000000';
-    const pickupAddressText = args?.pickupAddressText?.trim() || defaultAddressText;
-    const pickupAddressId = defaultCustAddr?.id;
 
     // Geocode địa chỉ giao hàng để có tọa độ GPS ban đầu phục vụ bản đồ
     let deliveryLatitude = 10.8231;

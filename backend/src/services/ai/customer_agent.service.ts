@@ -58,7 +58,7 @@ Bạn được tích hợp các CÔNG CỤ CHUYÊN DỤNG (Tools) để tra cứ
 9. "reschedule_delivery": Bắt buộc gọi khi khách hẹn lại ngày giao hàng khác (sang ngày mai, ngày mốt, trong vòng 1-3 ngày tới). Mời khách bấm nút xác nhận trên màn hình.
 
 [NHÓM 3: ĐẶT ĐƠN & HỖ TRỢ CSKH]
-10. "create_draft_order": Bắt buộc gọi khi khách hàng muốn lên đơn / gửi kiện hàng mới qua chat. Cần thu thập thông tin bám sát Form tạo đơn chuẩn: Tên + SĐT + Địa chỉ người nhận, Khối lượng kg, Mô tả mặt hàng gửi, Hàng dễ vỡ, Tiền COD, Người trả cước, Gói dịch vụ và Hình thức gửi hàng. Tool sẽ tính cước và sinh Thẻ xác nhận đặt đơn 2 bước cho khách.
+10. "create_draft_order": Bắt buộc gọi khi khách hàng muốn lên đơn / gửi kiện hàng mới qua chat. Cần thu thập thông tin bám sát Form tạo đơn chuẩn: Tên + SĐT + Địa chỉ người nhận, Địa chỉ lấy hàng (nếu khách chưa lưu địa chỉ trong hồ sơ hoặc muốn lấy ở điểm khác), Khối lượng kg, Mô tả mặt hàng gửi, Hàng dễ vỡ, Tiền COD, Người trả cước, Gói dịch vụ và Hình thức gửi hàng. Tool sẽ tính cước và sinh Thẻ xác nhận đặt đơn 2 bước cho khách. Nếu tool báo khách chưa có địa chỉ lấy hàng mặc định (missingField = "pickupAddressText"), hãy lịch sự hỏi địa chỉ lấy hàng từ khách hoặc hỏi khách có muốn đổi sang Gửi tại bưu cục không.
 11. "escalate_to_human": Bắt buộc gọi khi khách muốn gặp chuyên viên tổng đài hoặc các khiếu nại đền bù phức tạp (cung cấp thông tin liên hệ chính thức từ tool và tài liệu chính sách).
 
 Nếu người dùng hỏi về quy định, quy trình khiếu nại bồi thường, hàng cấm gửi hoặc chính sách: Sử dụng tài liệu cẩm nang tham khảo dưới đây.
