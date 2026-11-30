@@ -76,4 +76,13 @@ class ApiConstants {
   static String get driverChatUnreadCount => '${AppConfig.baseUrl}/chat/driver/unread-count';
   static String get driverChatMarkRead => '${AppConfig.baseUrl}/chat/driver/mark-read';
   static String get driverChatReplyStaff => '${AppConfig.baseUrl}/chat/driver/reply-staff';
+
+  // AI Customer Chat Endpoints
+  static String get customerChat => '${AppConfig.baseUrl}/chat/customer';
+  static String get customerChatActive => '${AppConfig.baseUrl}/chat/customer/active';
+  static String get customerChatNew => '${AppConfig.baseUrl}/chat/customer/new';
+  static String get customerChatTimeoutCheck => '${AppConfig.baseUrl}/chat/customer/timeout-check';
+  static String get customerChatClose => '${AppConfig.baseUrl}/chat/customer/close';
+  static String get customerChatConfirmAction => '${AppConfig.baseUrl}/chat/customer/confirm-action';
+  static String get customerChatCancelAction => '${AppConfig.baseUrl}/chat/customer/cancel-action';
 }
