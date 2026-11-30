@@ -381,19 +381,23 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
       ),
     ).listen((Position position) {
       if (mounted) {
-        setState(() => _currentLocation = LatLng(position.latitude, position.longitude));
-        if (_activeRouteId != null && _activeRouteId!.isNotEmpty) {
-          SocketService().emitLocation(
-            routeId: _activeRouteId!,
-            latitude: position.latitude,
-            longitude: position.longitude,
-            speedMps: position.speed,
-            headingDegrees: position.heading,
-            accuracyMeters: position.accuracy,
-          );
+        final bool isNavSimulating =
+            _isNavigating && (_navigationEngine?.isSimulationActive ?? false);
+        if (!isNavSimulating) {
+          setState(() => _currentLocation = LatLng(position.latitude, position.longitude));
+          if (_activeRouteId != null && _activeRouteId!.isNotEmpty) {
+            SocketService().emitLocation(
+              routeId: _activeRouteId!,
+              latitude: position.latitude,
+              longitude: position.longitude,
+              speedMps: position.speed,
+              headingDegrees: position.heading,
+              accuracyMeters: position.accuracy,
+            );
+          }
         }
         if (_isNavigating && _navigationEngine != null) {
-          _navigationEngine!.processPosition(position);
+          _navigationEngine!.processLiveGpsPosition(position);
         } else {
           _mapController.move(_currentLocation, 13.0);
         }

@@ -16,6 +16,7 @@ import '../../../../services/camera_service.dart';
 import '../mappers/driver_stop_cluster_helper.dart';
 import 'map_stop_pin.dart';
 import 'floating_nav_btn.dart';
+import 'nav_simulation_sheet.dart';
 import 'nav_stat_item.dart';
 import 'report_incident_dialog.dart';
 import 'speed_limit_badge.dart';
@@ -524,6 +525,27 @@ class _NavigationScreenState extends State<NavigationScreen> {
                 ),
                 const SizedBox(height: 12.0),
 
+                // Opt-in Navigation Simulation Trigger Button
+                FloatingNavBtn(
+                  icon: Icons.science_outlined,
+                  onPressed: () {
+                    NavSimulationSheet.show(
+                      context,
+                      engine: widget.engine,
+                      onSimulatedStepMoved: () {
+                        if (mounted) {
+                          setState(() => _previewStepIndex = null);
+                          _recenter();
+                        }
+                      },
+                    );
+                  },
+                  color: widget.engine.isSimulationActive
+                      ? Colors.green.shade700
+                      : AppColors.deepOnyx,
+                ),
+                const SizedBox(height: 12.0),
+
                 // Recenter Button (when user drags map away)
                 if (!_isFollowing)
                   FloatingNavBtn(
@@ -676,6 +698,40 @@ class _NavigationScreenState extends State<NavigationScreen> {
                         ),
                       ),
                     ],
+                  ),
+                ),
+              ),
+            ),
+
+          // Subtle active simulation badge (only visible when opt-in simulation is active)
+          if (widget.engine.isSimulationActive)
+            Positioned(
+              bottom: 215.0,
+              right: 16.0,
+              child: Material(
+                color: Colors.green.shade800,
+                borderRadius: BorderRadius.circular(20.0),
+                elevation: 4,
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(20.0),
+                  onTap: () => widget.engine.stopSimulation(),
+                  child: const Padding(
+                    padding: EdgeInsets.symmetric(horizontal: 10.0, vertical: 6.0),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(Icons.science_outlined, size: 14.0, color: Colors.white),
+                        SizedBox(width: 4.0),
+                        Text(
+                          'Mô phỏng • Tắt',
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontSize: 11.0,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
                 ),
               ),
