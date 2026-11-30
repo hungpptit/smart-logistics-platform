@@ -21,6 +21,21 @@ export const DRIVER_CLOSING_MESSAGE =
 
 export class ChatConversationService {
   /**
+   * Xác định nhanh tài khoản thuộc luồng Tài xế (SHIPPER / DRIVER) hay Khách hàng.
+   */
+  private async isDriverAccount(userId: string): Promise<boolean> {
+    const user = await prisma.user.findUnique({
+      where: { id: userId },
+      select: {
+        role: { select: { roleCode: true } },
+        staff: { select: { position: true } },
+      },
+    });
+
+    return user?.role?.roleCode === 'SHIPPER' || user?.staff?.position === 'DRIVER';
+  }
+
+  /**
    * Lấy cuộc hội thoại đang mở (ACTIVE) gần nhất của khách hàng (kèm tự động xử lý timeout)
    */
   public async getActiveConversation(userId?: string) {
@@ -28,30 +43,35 @@ export class ChatConversationService {
       return { conversationId: null, status: 'NEW', isClosed: false, hasUnread: false, messages: [] };
     }
 
-    // Ưu tiên mở phiên gần nhất đang có tin ASSISTANT chưa đọc (kể cả ACTIVE hay CLOSED)
-    let activeConv = await prisma.chatConversation.findFirst({
-      where: {
-        userId,
-        messages: {
-          some: {
-            role: 'ASSISTANT',
-            content: { not: null },
-            OR: [{ status: null }, { status: { not: 'READ' } }],
+    const isDriverByAccount = await this.isDriverAccount(userId);
+
+    // Chỉ ưu tiên tìm phiên còn tin ASSISTANT chưa READ cho Tài xế (vì app Tài xế có cơ chế mark-read).
+    // Với Khách hàng, luôn lấy phiên mới nhất để bấm Làm mới không bị kéo ngược về phiên CLOSED cũ.
+    let activeConv = isDriverByAccount
+      ? await prisma.chatConversation.findFirst({
+          where: {
+            userId,
+            messages: {
+              some: {
+                role: 'ASSISTANT',
+                content: { not: null },
+                OR: [{ status: null }, { status: { not: 'READ' } }],
+              },
+            },
           },
-        },
-      },
-      orderBy: { updatedAt: 'desc' },
-      include: {
-        messages: {
-          orderBy: { createdAt: 'asc' },
-        },
-      },
-    });
+          orderBy: [{ updatedAt: 'desc' }, { createdAt: 'desc' }],
+          include: {
+            messages: {
+              orderBy: { createdAt: 'asc' },
+            },
+          },
+        })
+      : null;
 
     if (!activeConv) {
       activeConv = await prisma.chatConversation.findFirst({
         where: { userId },
-        orderBy: { updatedAt: 'desc' },
+        orderBy: [{ updatedAt: 'desc' }, { createdAt: 'desc' }],
         include: {
           messages: {
             orderBy: { createdAt: 'asc' },
@@ -67,14 +87,9 @@ export class ChatConversationService {
     let isClosed = activeConv.status === 'CLOSED';
 
     // Xác định vai trò (Tài xế hay Khách hàng) để xưng hô chuẩn xác
-    const user = await prisma.user.findUnique({
-      where: { id: userId },
-      include: { role: true, staff: true },
-    });
     const isDriver =
-      user?.role?.roleCode === 'SHIPPER' ||
-      user?.staff?.position === 'DRIVER' ||
-      activeConv.title?.toLowerCase().includes('tài xế');
+      isDriverByAccount ||
+      Boolean(activeConv.title?.toLowerCase().includes('tài xế'));
 
     const expectedReminder = isDriver ? DRIVER_REMINDER_MESSAGE : REMINDER_MESSAGE;
     const expectedClosing = isDriver ? DRIVER_CLOSING_MESSAGE : CLOSING_MESSAGE;
@@ -217,11 +232,28 @@ export class ChatConversationService {
       return { conversationId: null };
     }
 
+    const isDriverByAccount = await this.isDriverAccount(userId);
+    const now = new Date();
+
+    if (!isDriverByAccount) {
+      // Đóng các phiên ACTIVE cũ còn tồn đọng của Khách hàng trước khi tạo phiên mới
+      await prisma.chatConversation.updateMany({
+        where: { userId, status: 'ACTIVE' },
+        data: {
+          status: 'CLOSED',
+          closedAt: now,
+        },
+      });
+    }
+
+    const nextTimestamp = new Date(now.getTime() + 1);
     const newConv = await prisma.chatConversation.create({
       data: {
         userId,
         title: 'Cuộc trò chuyện mới',
         status: 'ACTIVE',
+        createdAt: nextTimestamp,
+        updatedAt: nextTimestamp,
       },
     });
 
