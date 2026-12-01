@@ -1,5 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
 
+import { Prisma } from '@prisma/client';
+
 export class HttpException extends Error {
   public status: number;
   public errors?: any[];
@@ -36,25 +38,67 @@ export class NotFoundException extends HttpException {
   }
 }
 
+export class ConflictException extends HttpException {
+  constructor(message: string = 'Xung đột dữ liệu (Conflict)', errors?: any[]) {
+    super(409, message, errors);
+  }
+}
+
+export class BadGatewayException extends HttpException {
+  constructor(message: string = 'Lỗi kết nối cổng thanh toán đối tác (Bad Gateway)', errors?: any[]) {
+    super(502, message, errors);
+  }
+}
+
 export const errorMiddleware = (
-  error: HttpException,
+  error: any,
   req: Request,
   res: Response,
   next: NextFunction
 ) => {
-  const status = error.status || 500;
-  const message = error.message || 'Có lỗi xảy ra trên hệ thống';
-  const errors = error.errors || [];
+  const isDev = process.env.NODE_ENV === 'development';
+  const isHttp = error instanceof HttpException;
+  const isPrismaError =
+    error instanceof Prisma.PrismaClientKnownRequestError ||
+    error instanceof Prisma.PrismaClientValidationError ||
+    error instanceof Prisma.PrismaClientInitializationError ||
+    error instanceof Prisma.PrismaClientUnknownRequestError ||
+    error instanceof Prisma.PrismaClientRustPanicError ||
+    (typeof error?.name === 'string' && error.name.startsWith('Prisma'));
 
-  console.error(`[Error] ${req.method} ${req.url} - Status: ${status} - Message: ${message}`);
-  if (errors.length > 0) {
-    console.error('[Validation Errors]', JSON.stringify(errors, null, 2));
+  // Luôn log chi tiết lỗi vào log server console
+  const status = isHttp ? error.status : (error.status || 500);
+  console.error(`[Error] ${req.method} ${req.url} - Status: ${status} - ErrorName: ${error?.name || 'Error'}`);
+  console.error('[Error Details]', error);
+
+  if (isHttp && !isPrismaError) {
+    if (error.errors && error.errors.length > 0) {
+      console.error('[Validation Errors]', JSON.stringify(error.errors, null, 2));
+    }
+    return res.status(status).json({
+      success: false,
+      message: error.message || 'Yêu cầu không hợp lệ',
+      data: null,
+      errors: error.errors || [],
+    });
   }
 
-  res.status(status).json({
+  // Xử lý lỗi Prisma hoặc lỗi hệ thống không xác định:
+  // Trả về thông điệp chung "Lỗi hệ thống, vui lòng thử lại" kèm errorCode.
+  // Chi tiết lỗi chỉ được trả ra khi NODE_ENV === 'development'.
+  const errorCode = error?.code || (error?.name ? error.name : 'INTERNAL_SERVER_ERROR');
+  const responsePayload: any = {
     success: false,
-    message,
+    message: 'Lỗi hệ thống, vui lòng thử lại',
+    errorCode,
     data: null,
-    errors,
-  });
+    errors: isDev ? [error?.message || 'Unknown error'] : [],
+  };
+
+  if (isDev) {
+    responsePayload.detail = error?.message;
+    responsePayload.stack = error?.stack;
+  }
+
+  return res.status(status >= 400 && status < 600 ? status : 500).json(responsePayload);
 };

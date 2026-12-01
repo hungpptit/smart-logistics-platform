@@ -252,10 +252,6 @@ export const BulkOrderUploadModal: React.FC<BulkOrderUploadModalProps> = ({
     setShowSuccessModal(true);
   };
 
-  const handleDownloadTemplate = () => {
-    window.open('/MAU_FILE_TAO_DON_HANG_LOAT_SLP.xlsx', '_blank');
-  };
-
   const totalWeight = parsedRows.reduce((acc, r) => acc + r.weight, 0);
   const totalCOD = parsedRows.reduce((acc, r) => acc + r.codAmount, 0);
 

@@ -157,4 +157,32 @@ export class UpdateOrderStatusDto {
   @IsString({ message: 'Lý do thay đổi trạng thái phải là một chuỗi ký tự' })
   @IsOptional()
   reason?: string;
+
+  @IsOptional()
+  @IsNumber({}, { message: 'Số tiền COD thực thu phải là số' })
+  actualCodCollected?: number;
+
+  @IsOptional()
+  @IsString({ message: 'Ghi chú thu tiền COD phải là một chuỗi ký tự' })
+  codCollectionNote?: string;
+
+  @IsOptional()
+  @IsString({ message: 'URL chứng từ POD phải là một chuỗi ký tự' })
+  fileUrl?: string;
+
+  @IsOptional()
+  @IsNumber({}, { message: 'Vĩ độ xác thực phải là số thực' })
+  @Type(() => Number)
+  verifiedLatitude?: number;
+
+  @IsOptional()
+  @IsNumber({}, { message: 'Kinh độ xác thực phải là số thực' })
+  @Type(() => Number)
+  verifiedLongitude?: number;
+}
+
+export class UploadProofPhotoDto {
+  @IsString({ message: 'Dữ liệu ảnh phải là chuỗi base64 hợp lệ' })
+  @IsNotEmpty({ message: 'Vui lòng cung cấp ảnh chụp bằng chứng' })
+  imageBase64!: string;
 }

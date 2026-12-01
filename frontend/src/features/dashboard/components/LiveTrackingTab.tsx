@@ -1,14 +1,19 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { useAuth } from '../../../context/AuthContext';
 import { CONFIG } from '../../../config';
 import { io, Socket } from 'socket.io-client';
 import {
   Navigation, Earth, Truck, MapPin, Search, RefreshCw,
-  Play, Square, Clock, Loader2, AlertCircle, Bot, Building2, QrCode, X
+  Play, Square, Clock, Loader2, AlertCircle, Bot, Building2, QrCode, X,
+  ChevronDown, ChevronUp, Radio, Flag, Package
 } from 'lucide-react';
-import { Map, MapControls, MapMarker, MarkerContent, MapRoute, MarkerPopup } from '../../../components/ui/map';
+import { Map, MapControls, MapMarker, MarkerContent, MarkerLabel, MapRoute, MarkerPopup } from '../../../components/ui/map';
 import MapLibreGL from 'maplibre-gl';
 import { RouteOptimizationModal } from './RouteOptimizationModal';
+import {
+  buildRoutePathPlan,
+  groupRouteStopsByLocation,
+} from './routeMapUtils';
 
 interface Facility {
   id: string;
@@ -34,8 +39,14 @@ interface RouteData {
   plannedDurationMin: number;
   totalStops: number;
   startFacility: {
+    id?: string;
     facilityCode: string;
     facilityName: string;
+    address?: {
+      latitude?: number;
+      longitude?: number;
+      addressLine1?: string;
+    };
     facilityAddresses?: Array<{
       isPrimary?: boolean;
       address?: {
@@ -45,6 +56,16 @@ interface RouteData {
       };
     }>;
   };
+  endFacility?: {
+    id?: string;
+    facilityCode: string;
+    facilityName: string;
+    address?: {
+      latitude?: number;
+      longitude?: number;
+      addressLine1?: string;
+    };
+  } | null;
   driver?: {
     id: string;
     employeeCode?: string;
@@ -93,10 +114,43 @@ export const LiveTrackingTab: React.FC = () => {
   const [routes, setRoutes] = useState<RouteData[]>([]);
   const [facilities, setFacilities] = useState<Facility[]>([]);
   const [selectedRouteId, setSelectedRouteId] = useState<string | null>(null);
+  const selectedRouteIdRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    selectedRouteIdRef.current = selectedRouteId;
+  }, [selectedRouteId]);
+
   const [selectedRoute, setSelectedRoute] = useState<RouteData | null>(null);
   const [isOptimizationModalOpen, setIsOptimizationModalOpen] = useState(false);
   const [routeGeometry, setRouteGeometry] = useState<[number, number][]>([]);
+  const [returnGeometry, setReturnGeometry] = useState<[number, number][]>([]);
   const [qrModalRoute, setQrModalRoute] = useState<RouteData | null>(null);
+
+  const groupedStops = useMemo(
+    () => groupRouteStopsByLocation(selectedRoute?.stops || []),
+    [selectedRoute?.stops]
+  );
+
+  const routePathPlan = useMemo(
+    () =>
+      selectedRouteId
+        ? buildRoutePathPlan(
+            {
+              startFacility: selectedRoute?.startFacility,
+              endFacility: selectedRoute?.endFacility,
+              stops: selectedRoute?.stops,
+            },
+            groupedStops
+          )
+        : null,
+    [
+      selectedRouteId,
+      selectedRoute?.startFacility,
+      selectedRoute?.endFacility,
+      selectedRoute?.stops,
+      groupedStops,
+    ]
+  );
 
   // Filters
   const [facilityFilter, setFacilityFilter] = useState<string>(user?.staffProfile?.assignedFacilityId || '');
@@ -129,6 +183,7 @@ export const LiveTrackingTab: React.FC = () => {
   // Simulation State
   const [isSimulating, setIsSimulating] = useState<boolean>(false);
   const [simulationIndex, setSimulationIndex] = useState<number>(0);
+  const [isSimCardCollapsed, setIsSimCardCollapsed] = useState<boolean>(false);
   const simIntervalRef = useRef<any>(null);
 
   // Parse Socket Host
@@ -156,7 +211,10 @@ export const LiveTrackingTab: React.FC = () => {
   // Fetch routes
   const fetchRoutes = async (selectedIdToKeep?: string) => {
     if (!token) return;
-    setLoading(true);
+    setRoutes(prev => {
+      if (prev.length === 0) setLoading(true);
+      return prev;
+    });
     setError(null);
     try {
       const queryParams = new URLSearchParams();
@@ -179,14 +237,18 @@ export const LiveTrackingTab: React.FC = () => {
           });
         });
 
-        // Auto-select first route if none selected
-        if (fetchedRoutes.length > 0 && !selectedIdToKeep) {
-          handleSelectRoute(fetchedRoutes[0].id);
-        } else if (selectedIdToKeep) {
-          // Refresh details of the currently selected route
-          const stillExists = fetchedRoutes.find((r: any) => r.id === selectedIdToKeep);
-          if (stillExists) {
-            handleSelectRoute(selectedIdToKeep);
+        // Maintain the active route selection and prevent auto-resetting
+        const activeTargetId = selectedIdToKeep || selectedRouteIdRef.current;
+        if (fetchedRoutes.length > 0) {
+          const activeStillExists = activeTargetId && fetchedRoutes.some((r: any) => r.id === activeTargetId);
+          if (activeStillExists) {
+            // Keep current route selected! If state is not set yet, select it:
+            if (!selectedRouteIdRef.current) {
+              handleSelectRoute(activeTargetId);
+            }
+          } else {
+            // Only auto-select first route if no route has been selected yet
+            handleSelectRoute(fetchedRoutes[0].id);
           }
         }
       } else {
@@ -204,6 +266,7 @@ export const LiveTrackingTab: React.FC = () => {
   const handleSelectRoute = async (routeId: string) => {
     if (!token) return;
     setSelectedRouteId(routeId);
+    selectedRouteIdRef.current = routeId;
     try {
       const response = await fetch(`${CONFIG.API_BASE_URL}/routes/${routeId}`, {
         headers: { 'Authorization': `Bearer ${token}` }
@@ -343,94 +406,77 @@ export const LiveTrackingTab: React.FC = () => {
     };
   }, []);
 
-  // Fetch OSRM Route Geometry and Autofit bounds when selected route changes
+  // Fetch OSRM Route Geometry (starting from startFacility -> grouped stops -> optional return leg) and autofit bounds
   useEffect(() => {
     const map = mapRef.current;
-    if (!selectedRoute) {
+    if (!selectedRouteId || !routePathPlan) {
       setRouteGeometry([]);
+      setReturnGeometry([]);
       return;
     }
 
-    const coords: [number, number][] = [];
-    const startLat = selectedRoute.stops?.[0]?.latitude || 10.762622;
-    const startLng = selectedRoute.stops?.[0]?.longitude || 106.660172;
-    coords.push([startLng, startLat]);
-
-    selectedRoute.stops?.forEach(stop => {
-      coords.push([stop.longitude, stop.latitude]);
-    });
-
-    const fetchOSRMRoute = async () => {
-      try {
-        /*
-        // --- GOONG MAPS DIRECTION INTEGRATION (UNCOMMENT TO SWITCH FROM OSRM TO GOONG) ---
-        // const goongApiKey = import.meta.env.VITE_GOONG_API_KEY || import.meta.env.VITE_GOONG_MAP_KEY;
-        // const origin = `${coords[0][1]},${coords[0][0]}`;
-        // const destination = `${coords[coords.length - 1][1]},${coords[coords.length - 1][0]}`;
-        // const waypoints = coords.slice(1, -1).map(c => `${c[1]},${c[0]}`).join('|');
-        // const url = `https://rsapi.goong.io/Direction?origin=${origin}&destination=${destination}&waypoints=${waypoints}&api_key=${goongApiKey}`;
-        // const res = await fetch(url);
-        // const data = await res.json();
-        // if (data.routes && data.routes.length > 0) {
-        //   // Decode Google Polyline format returned by Goong API
-        //   // Note: You can implement a simple decode function or install @mapbox/polyline
-        //   // const decodePolyline = (str: string) => { ... };
-        //   // const routeCoords = decodePolyline(data.routes[0].overview_polyline.points);
-        //   // setRouteGeometry(routeCoords);
-        //   // return;
-        // }
-        // ---------------------------------------------------------------------------------
-        */
-
-        const coordsString = coords.map(c => `${c[0]},${c[1]}`).join(';');
-        const url = `https://router.project-osrm.org/route/v1/driving/${coordsString}?overview=full&geometries=geojson`;
-        const res = await fetch(url);
-        const data = await res.json();
-        if (data.code === 'Ok' && data.routes && data.routes.length > 0) {
-          const routeCoords = data.routes[0].geometry.coordinates as [number, number][];
-          setRouteGeometry(routeCoords);
-
-          // Fit bounds to OSRM geometry coordinates
-          if (map && routeCoords.length > 0) {
-            const lons = routeCoords.map(c => c[0]);
-            const lats = routeCoords.map(c => c[1]);
-            const minLon = Math.min(...lons);
-            const maxLon = Math.max(...lons);
-            const minLat = Math.min(...lats);
-            const maxLat = Math.max(...lats);
-            map.fitBounds([minLon, minLat, maxLon, maxLat], {
-              padding: { top: 80, bottom: 80, left: 80, right: 80 },
-              duration: 1000,
-            });
-          }
-        } else {
-          // Fallback to straight lines
-          setRouteGeometry(coords);
-          fitCoords(coords);
-        }
-      } catch (err) {
-        console.error('Failed to fetch OSRM route:', err);
-        setRouteGeometry(coords); // Fallback
-        fitCoords(coords);
-      }
-    };
+    let cancelled = false;
 
     const fitCoords = (cList: [number, number][]) => {
       if (!map || cList.length === 0) return;
-      const lons = cList.map(c => c[0]);
-      const lats = cList.map(c => c[1]);
+      const lons = cList.map((c) => c[0]);
+      const lats = cList.map((c) => c[1]);
       const minLon = Math.min(...lons);
       const maxLon = Math.max(...lons);
       const minLat = Math.min(...lats);
       const maxLat = Math.max(...lats);
+      if (minLon === maxLon && minLat === maxLat) {
+        map.flyTo({ center: [minLon, minLat], zoom: 14, duration: 800 });
+        return;
+      }
       map.fitBounds([minLon, minLat, maxLon, maxLat], {
-        padding: { top: 80, bottom: 80, left: 80, right: 80 },
-        duration: 1000,
+        padding: { top: 90, bottom: 90, left: 90, right: 90 },
+        duration: 900,
       });
     };
 
-    fetchOSRMRoute();
-  }, [selectedRoute?.id]);
+    const fetchOsrmLeg = async (
+      waypoints: [number, number][]
+    ): Promise<[number, number][]> => {
+      if (waypoints.length < 2) return waypoints;
+      try {
+        const coordsString = waypoints.map((c) => `${c[0]},${c[1]}`).join(';');
+        const url = `https://router.project-osrm.org/route/v1/driving/${coordsString}?overview=full&geometries=geojson`;
+        const res = await fetch(url);
+        const data = await res.json();
+        if (data.code === 'Ok' && data.routes && data.routes.length > 0) {
+          return data.routes[0].geometry.coordinates as [number, number][];
+        }
+      } catch (err) {
+        console.error('Failed to fetch OSRM route:', err);
+      }
+      return waypoints;
+    };
+
+    const loadRouteGeometry = async () => {
+      const [outboundCoords, returnCoords] = await Promise.all([
+        fetchOsrmLeg(routePathPlan.outboundWaypoints),
+        fetchOsrmLeg(routePathPlan.returnWaypoints),
+      ]);
+      if (cancelled) return;
+
+      setRouteGeometry(outboundCoords);
+      setReturnGeometry(returnCoords);
+
+      const allBoundsCoords: [number, number][] = [
+        routePathPlan.depotCoords,
+        ...outboundCoords,
+        ...returnCoords,
+      ];
+      fitCoords(allBoundsCoords);
+    };
+
+    loadRouteGeometry();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedRouteId, routePathPlan]);
 
   // Simulation implementation
   const handleToggleSimulation = () => {
@@ -620,7 +666,7 @@ export const LiveTrackingTab: React.FC = () => {
             <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
             <input
               type="text"
-              placeholder="Tìm mã lộ trình, tài xế, bưu cục..."
+              placeholder="Tìm mã lộ trình, tài xế..."
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
               className="w-full pl-8 pr-4 py-2 border border-[#e2e8f0] rounded text-xs focus:border-[#bc0100] outline-none transition-colors"
@@ -731,6 +777,12 @@ export const LiveTrackingTab: React.FC = () => {
                     </span>
                   </div>
 
+                  {Array.isArray(route.stops) && route.stops.length > 0 && route.stops.every((s) => s.stopType === 'PICKUP') && (
+                    <p className="mt-1.5 text-[9px] text-slate-400">
+                      Lấy hàng: tính từ điểm #1 → quay về Bưu cục (chưa gồm Kho → #1)
+                    </p>
+                  )}
+
                   <button
                     onClick={(e) => {
                       e.stopPropagation();
@@ -754,9 +806,11 @@ export const LiveTrackingTab: React.FC = () => {
         {/* Map Container */}
         <div className="flex-1 relative">
           {(() => {
-            const primaryDepotAddr = selectedRoute?.startFacility?.facilityAddresses?.find((fa) => fa.isPrimary)?.address || selectedRoute?.startFacility?.facilityAddresses?.[0]?.address;
-            const depotLat = primaryDepotAddr?.latitude || (selectedRoute?.stops?.[0] ? selectedRoute.stops[0].latitude - 0.003 : 10.762622);
-            const depotLng = primaryDepotAddr?.longitude || (selectedRoute?.stops?.[0] ? selectedRoute.stops[0].longitude - 0.003 : 106.660172);
+            const depotAddress = (selectedRoute?.startFacility as any)?.address
+              || selectedRoute?.startFacility?.facilityAddresses?.find((fa) => fa.isPrimary)?.address
+              || selectedRoute?.startFacility?.facilityAddresses?.[0]?.address;
+            const depotLat = depotAddress?.latitude ?? 10.8495;
+            const depotLng = depotAddress?.longitude ?? 106.7625;
 
             return (
               <Map
@@ -767,14 +821,26 @@ export const LiveTrackingTab: React.FC = () => {
                 zoom={12}
                 className="w-full h-full"
               >
-                {/* Draw Route Polyline */}
-                {routeGeometry.length > 0 && (
+                {/* Draw Outbound Route Polyline (Kho -> Điểm 1 -> ...) */}
+                {routeGeometry.length >= 2 && (
                   <MapRoute
+                    id="outbound-route"
                     coordinates={routeGeometry}
                     color="#bc0100"
-                    width={4}
-                    opacity={0.8}
-                    dashArray={[2, 2]}
+                    width={4.5}
+                    opacity={0.9}
+                  />
+                )}
+
+                {/* Draw Return/Destination Leg (Chiều về Kho hoặc tới Kho đích) */}
+                {returnGeometry.length >= 2 && (
+                  <MapRoute
+                    id="return-route"
+                    coordinates={returnGeometry}
+                    color="#0284c7"
+                    width={3.5}
+                    opacity={0.85}
+                    dashArray={[3, 3]}
                   />
                 )}
 
@@ -790,7 +856,7 @@ export const LiveTrackingTab: React.FC = () => {
                     </div>
                   </MarkerContent>
                   <MarkerPopup closeButton={false}>
-                    <div className="p-2 text-[11px] max-w-[200px]">
+                    <div className="p-2 text-[11px] max-w-[220px]">
                       <div className="font-extrabold text-indigo-700 flex items-center gap-1 mb-1">
                         <Building2 size={14} />
                         <span>{selectedRoute?.startFacility?.facilityName || 'Kho trung tâm chính'}</span>
@@ -799,33 +865,113 @@ export const LiveTrackingTab: React.FC = () => {
                         Mã bưu cục: <span className="font-bold text-slate-800">{selectedRoute?.startFacility?.facilityCode || 'N/A'}</span>
                       </p>
                       <p className="text-slate-500 text-[9px] mt-1 italic border-t border-slate-100 pt-1">
-                        📍 {primaryDepotAddr?.addressLine1 || 'Điểm xuất phát & điểm kết thúc của lộ trình (VRP)'}
+                        📍 {depotAddress?.addressLine1 || '180 Đặng Văn Bi, Phường Bình Thọ, TP. Thủ Đức'}
                       </p>
                     </div>
                   </MarkerPopup>
                 </MapMarker>
 
-                {/* Stops Markers */}
-                {selectedRoute?.stops?.map((stop) => (
-                  <MapMarker key={stop.id} longitude={stop.longitude} latitude={stop.latitude}>
-                    <MarkerContent>
-                      <div className={`flex h-6 w-6 items-center justify-center rounded-full border-2 border-white text-[10px] font-bold text-white shadow-md ${stop.status === 'COMPLETED' ? 'bg-green-600' : 'bg-red-600'
-                        }`}>
-                        {stop.sequence}
-                      </div>
-                    </MarkerContent>
-                    <MarkerPopup closeButton={false}>
-                      <div className="p-1 text-[10px] max-w-[180px]">
-                        <div className="flex justify-between items-center mb-1">
-                          <span className="font-bold text-slate-800">Điểm dừng {stop.sequence}</span>
-                          <span className={`px-1 rounded text-[8px] ${stop.status === 'COMPLETED' ? 'bg-green-100 text-green-700' : 'bg-amber-100 text-amber-700'
-                            }`}>{stop.status}</span>
+                {/* Grouped Route Stop Flags (Gom đơn trùng tọa độ để không bị số đè lên nhau) */}
+                {groupedStops.map((group) => {
+                  const hasMultipleOrders = group.stops.length > 1;
+                  const pinBg =
+                    group.clusterStatus === 'COMPLETED'
+                      ? 'bg-emerald-600 border-emerald-100'
+                      : group.clusterStatus === 'PARTIAL'
+                        ? 'bg-amber-600 border-amber-100'
+                        : 'bg-[#bc0100] border-white';
+                  const stemBg =
+                    group.clusterStatus === 'COMPLETED'
+                      ? 'bg-emerald-700'
+                      : group.clusterStatus === 'PARTIAL'
+                        ? 'bg-amber-700'
+                        : 'bg-[#bc0100]';
+
+                  return (
+                    <MapMarker key={group.key} longitude={group.longitude} latitude={group.latitude}>
+                      <MarkerContent>
+                        <div className="flex flex-col items-center cursor-pointer group">
+                          <div
+                            className={`flex items-center gap-1 rounded-full border-2 px-2 py-0.5 text-[10px] font-extrabold text-white shadow-lg transition-transform group-hover:scale-110 ${pinBg}`}
+                          >
+                            <Flag size={10} className="shrink-0 fill-current" />
+                            <span>Điểm {group.pointIndex}</span>
+                            {hasMultipleOrders && (
+                              <span className="ml-0.5 rounded-full bg-slate-900/85 px-1.5 py-px text-[9px] font-black text-amber-300">
+                                {group.stops.length} đơn
+                              </span>
+                            )}
+                          </div>
+                          <div className={`h-2 w-0.5 ${stemBg}`} />
                         </div>
-                        <p className="text-slate-500 truncate">{stop.addressSnapshot}</p>
-                      </div>
-                    </MarkerPopup>
-                  </MapMarker>
-                ))}
+                        <MarkerLabel
+                          position="bottom"
+                          className="bg-white/95 text-slate-700 border border-slate-200 px-1.5 py-0.5 rounded shadow-xs text-[9px] font-bold max-w-[140px] truncate"
+                        >
+                          {group.shortAddress}
+                        </MarkerLabel>
+                      </MarkerContent>
+                      <MarkerPopup closeButton={false}>
+                        <div className="p-1.5 text-[10px] w-[240px] max-w-[260px] space-y-1.5 font-sans">
+                          <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-1">
+                            <span className="font-extrabold text-slate-800 flex items-center gap-1">
+                              <Flag size={12} className="text-[#bc0100]" />
+                              <span>Điểm dừng #{group.pointIndex}</span>
+                            </span>
+                            <span className={`px-1.5 py-0.5 rounded font-bold text-[9px] ${
+                              hasMultipleOrders
+                                ? 'bg-red-50 text-[#bc0100] border border-red-200'
+                                : 'bg-slate-100 text-slate-700'
+                            }`}>
+                              {group.stops.length} đơn ({group.completedCount}/{group.stops.length} xong)
+                            </span>
+                          </div>
+
+                          <p className="text-slate-600 text-[10px] leading-snug">
+                            📍 {group.address}
+                          </p>
+
+                          <div className="max-h-40 overflow-y-auto space-y-1 pt-0.5">
+                            {group.stops.map((item) => (
+                              <div
+                                key={item.stopId}
+                                className={`flex items-center justify-between gap-1.5 rounded border px-1.5 py-1 ${
+                                  item.isCompleted
+                                    ? 'bg-emerald-50/70 border-emerald-200'
+                                    : 'bg-slate-50 border-slate-200'
+                                }`}
+                              >
+                                <div className="min-w-0 flex-1">
+                                  <div className="flex items-center gap-1 font-bold text-slate-800">
+                                    <Package size={10} className="text-[#bc0100] shrink-0" />
+                                    <span className="truncate font-mono">{item.orderCode}</span>
+                                    <span className="text-[9px] font-semibold text-slate-500 shrink-0">
+                                      ({item.stopTypeLabel})
+                                    </span>
+                                  </div>
+                                  {item.customerName && (
+                                    <p className="text-[9px] text-slate-500 truncate pl-3.5">
+                                      {item.customerName}
+                                    </p>
+                                  )}
+                                </div>
+                                <span
+                                  className={`px-1 py-0.5 rounded text-[8px] font-bold shrink-0 ${
+                                    item.isCompleted
+                                      ? 'bg-emerald-600 text-white'
+                                      : 'bg-amber-100 text-amber-800'
+                                  }`}
+                                >
+                                  {item.isCompleted ? 'Xong' : `Đơn #${item.sequence}`}
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      </MarkerPopup>
+                    </MapMarker>
+                  );
+                })}
 
                 {/* Live Driver Markers (Nổi bật vị trí xe tài xế đang phát GPS thời gian thực) */}
                 {routes.filter(r => r.currentGpsLocation).map(r => (
@@ -865,44 +1011,86 @@ export const LiveTrackingTab: React.FC = () => {
 
           {/* Quick Simulation Controller overlay */}
           {selectedRoute && selectedRoute.status !== 'COMPLETED' && (
-            <div className="absolute top-4 left-4 bg-white/95 backdrop-blur-md p-4 rounded-lg border border-[#e2e8f0] shadow-md z-10 max-w-xs space-y-3">
-              <div>
-                <span className="text-[9px] font-bold text-gray-400 uppercase tracking-widest">Trình mô phỏng GPS</span>
-                <h4 className="text-xs font-bold text-gray-800">{selectedRoute.routeCode}</h4>
-              </div>
+            <div
+              className={`absolute top-4 left-4 bg-white/95 backdrop-blur-md rounded-lg border border-[#e2e8f0] shadow-md z-10 transition-all duration-200 ${isSimCardCollapsed ? 'p-2' : 'p-4 max-w-xs space-y-3'
+                }`}
+            >
+              {isSimCardCollapsed ? (
+                /* Giao diện thu gọn: 1 thanh capsule nhỏ gọn ở góc bản đồ */
+                <div className="flex items-center gap-2">
+                  <button
+                    onClick={() => setIsSimCardCollapsed(false)}
+                    className="flex items-center gap-1.5 px-2 py-1 bg-slate-50 hover:bg-slate-100 rounded text-gray-700 text-xs font-bold transition-colors cursor-pointer border border-gray-200/60"
+                    title="Mở rộng trình mô phỏng GPS"
+                  >
+                    <Radio size={13} className={isSimulating ? "text-green-600 animate-pulse" : "text-gray-400"} />
+                    <span className="text-[11px] font-bold">{selectedRoute.routeCode}</span>
+                    <ChevronDown size={14} className="text-gray-400 ml-0.5" />
+                  </button>
 
-              <p className="text-[10px] text-gray-500">
-                Mô phỏng tín hiệu phát tọa độ GPS từ điện thoại di động tài xế lên hệ thống Socket.io & Redis.
-              </p>
-
-              <button
-                onClick={handleToggleSimulation}
-                className={`w-full py-2 px-4 rounded text-xs font-bold uppercase tracking-wider transition-colors flex items-center justify-center gap-2 cursor-pointer ${isSimulating
-                  ? 'bg-slate-900 hover:bg-slate-800 text-white'
-                  : 'bg-[#bc0100] hover:bg-[#a00100] text-white shadow-sm'
-                  }`}
-              >
-                {isSimulating ? (
-                  <>
-                    <Square size={12} fill="white" />
-                    <span>Dừng mô phỏng</span>
-                  </>
-                ) : (
-                  <>
-                    <Play size={12} fill="white" />
-                    <span>Bắt đầu mô phỏng</span>
-                  </>
-                )}
-              </button>
-
-              {isSimulating && (
-                <div className="flex flex-col gap-1">
-                  <div className="flex items-center gap-2 text-[10px] text-green-600 font-semibold animate-pulse">
-                    <span className="h-1.5 w-1.5 rounded-full bg-green-500"></span>
-                    <span>Đang truyền tín hiệu định vị...</span>
-                  </div>
-                  <span className="text-[9px] text-gray-400">Bước mô phỏng: {simulationIndex}</span>
+                  {/* Nút hành động nhanh ngay trên thanh thu gọn */}
+                  <button
+                    onClick={handleToggleSimulation}
+                    className={`p-1.5 rounded transition-colors cursor-pointer ${isSimulating
+                        ? 'bg-slate-900 hover:bg-slate-800 text-white'
+                        : 'bg-[#bc0100] hover:bg-[#a00100] text-white'
+                      }`}
+                    title={isSimulating ? "Dừng mô phỏng" : "Bắt đầu mô phỏng"}
+                  >
+                    {isSimulating ? <Square size={12} fill="white" /> : <Play size={12} fill="white" />}
+                  </button>
                 </div>
+              ) : (
+                /* Giao diện mở rộng đầy đủ */
+                <>
+                  <div className="flex items-start justify-between gap-3">
+                    <div>
+                      <span className="text-[9px] font-bold text-gray-400 uppercase tracking-widest">Trình mô phỏng GPS</span>
+                      <h4 className="text-xs font-bold text-gray-800">{selectedRoute.routeCode}</h4>
+                    </div>
+                    <button
+                      onClick={() => setIsSimCardCollapsed(true)}
+                      className="p-1 hover:bg-gray-100 rounded text-gray-400 hover:text-gray-600 transition-colors cursor-pointer"
+                      title="Thu gọn vào góc"
+                    >
+                      <ChevronUp size={16} />
+                    </button>
+                  </div>
+
+                  <p className="text-[10px] text-gray-500">
+                    Mô phỏng tín hiệu phát tọa độ GPS từ điện thoại di động tài xế lên hệ thống Socket.io & Redis.
+                  </p>
+
+                  <button
+                    onClick={handleToggleSimulation}
+                    className={`w-full py-2 px-4 rounded text-xs font-bold uppercase tracking-wider transition-colors flex items-center justify-center gap-2 cursor-pointer ${isSimulating
+                      ? 'bg-slate-900 hover:bg-slate-800 text-white'
+                      : 'bg-[#bc0100] hover:bg-[#a00100] text-white shadow-sm'
+                      }`}
+                  >
+                    {isSimulating ? (
+                      <>
+                        <Square size={12} fill="white" />
+                        <span>Dừng mô phỏng</span>
+                      </>
+                    ) : (
+                      <>
+                        <Play size={12} fill="white" />
+                        <span>Bắt đầu mô phỏng</span>
+                      </>
+                    )}
+                  </button>
+
+                  {isSimulating && (
+                    <div className="flex flex-col gap-1">
+                      <div className="flex items-center gap-2 text-[10px] text-green-600 font-semibold animate-pulse">
+                        <span className="h-1.5 w-1.5 rounded-full bg-green-500"></span>
+                        <span>Đang truyền tín hiệu định vị...</span>
+                      </div>
+                      <span className="text-[9px] text-gray-400">Bước mô phỏng: {simulationIndex}</span>
+                    </div>
+                  )}
+                </>
               )}
             </div>
           )}

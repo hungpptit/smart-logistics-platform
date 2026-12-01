@@ -1,12 +1,27 @@
 import dotenv from 'dotenv';
 dotenv.config();
 
+const DEFAULT_CALLBACK_URL = 'http://localhost:5000/api/v1/payments/zalopay/callback';
+
 export const zalopayConfig = {
-  appId: process.env.ZALOPAY_APP_ID || '',
-  key1: process.env.ZALOPAY_KEY1 || '',
-  key2: process.env.ZALOPAY_KEY2 || '',
-  endpoint: (process.env.ZALOPAY_ENDPOINT || 'https://sb-openapi.zalopay.vn').replace(/\/$/, ''),
-  callbackUrl: process.env.ZALOPAY_CALLBACK_URL || 'http://localhost:5000/api/payments/zalopay/callback',
+  get appId(): string {
+    return process.env.ZALOPAY_APP_ID || '';
+  },
+  get key1(): string {
+    return process.env.ZALOPAY_KEY1 || '';
+  },
+  get key2(): string {
+    return process.env.ZALOPAY_KEY2 || '';
+  },
+  get endpoint(): string {
+    return (process.env.ZALOPAY_ENDPOINT || 'https://sb-openapi.zalopay.vn').replace(/\/$/, '');
+  },
+  get callbackUrl(): string {
+    return process.env.ZALOPAY_CALLBACK_URL?.trim() || DEFAULT_CALLBACK_URL;
+  },
+  get frontendUrl(): string {
+    return (process.env.FRONTEND_URL || 'http://localhost:5173').replace(/\/$/, '');
+  },
 };
 
 if (!zalopayConfig.appId || !zalopayConfig.key1 || !zalopayConfig.key2) {

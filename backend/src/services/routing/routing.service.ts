@@ -1,15 +1,128 @@
 import { prisma } from '../../config/prisma';
 import { KMeansService } from './kmeans.service';
 import { AssignmentService } from './assignment.service';
-import { VRPService } from './vrp.service';
+import {
+  DISTANCE_RULE_VERSION,
+  resolveClusterRouteFlags,
+  STOP_SERVICE_MINUTES,
+  URBAN_AVG_SPEED_KMH,
+  URBAN_ROAD_TORTUOSITY_FACTOR,
+  VRPService,
+} from './vrp.service';
 import { BadRequestException, NotFoundException } from '../../middlewares/error.middleware';
 import { getTrackingGateway } from '../../gateways/tracking.gateway';
-import { OrderStatus, RouteStatus, RouteStopStatus, DriverEmploymentStatus, TransferStatus, DispatchTaskStatus } from '@prisma/client';
+import { OrderStatus, RouteStatus, RouteStopStatus, RouteStopType, DriverEmploymentStatus, TransferStatus, DispatchTaskStatus } from '@prisma/client';
+import { selectBatchDrivers, DriverRole } from './express_insertion';
+import { evaluatePickupRouteHandover, isLastMilePickupStop } from '../../utils/pickup-handover.util';
 
 export class RoutingService {
   private kmeansService = new KMeansService();
   private assignmentService = new AssignmentService();
   private vrpService = new VRPService();
+
+  private computeFallbackRouteMetrics(
+    sortedOrders: any[],
+    facilityLocation: { lat: number; lng: number },
+    routeType: string
+  ): { plannedDistanceKm: number; plannedDurationMin: number; distanceRule: string } {
+    const flags = resolveClusterRouteFlags(sortedOrders, routeType);
+    if (sortedOrders.length === 0) {
+      return { plannedDistanceKm: 0, plannedDurationMin: 0, distanceRule: flags.distanceRule };
+    }
+
+    const orderCoords = sortedOrders.map((order: any) => {
+      const isPickup =
+        order.status !== OrderStatus.AT_HUB &&
+        order.status !== OrderStatus.OUT_FOR_DELIVERY &&
+        order.status !== OrderStatus.DELIVERED;
+      const rawLat = isPickup ? order.pickupLatitude : order.deliveryLatitude;
+      const rawLng = isPickup ? order.pickupLongitude : order.deliveryLongitude;
+      if (rawLat == null || rawLng == null) {
+        console.warn(
+          `[RoutingService] Đơn ${order.orderCode || order.id} thiếu tọa độ ${isPickup ? 'pickup' : 'delivery'}, fallback về Bưu cục.`
+        );
+      }
+      return {
+        lat: Number(rawLat ?? facilityLocation.lat),
+        lng: Number(rawLng ?? facilityLocation.lng),
+      };
+    });
+
+    let plannedDistanceMeters = 0;
+    if (flags.includeStartFromHub) {
+      plannedDistanceMeters +=
+        this.kmeansService.haversineDistance(
+          facilityLocation.lat,
+          facilityLocation.lng,
+          orderCoords[0].lat,
+          orderCoords[0].lng
+        ) *
+        1000 *
+        URBAN_ROAD_TORTUOSITY_FACTOR;
+    }
+
+    for (let i = 1; i < orderCoords.length; i++) {
+      plannedDistanceMeters +=
+        this.kmeansService.haversineDistance(
+          orderCoords[i - 1].lat,
+          orderCoords[i - 1].lng,
+          orderCoords[i].lat,
+          orderCoords[i].lng
+        ) *
+        1000 *
+        URBAN_ROAD_TORTUOSITY_FACTOR;
+    }
+
+    if (flags.returnToHub) {
+      const lastLoc = orderCoords[orderCoords.length - 1];
+      plannedDistanceMeters +=
+        this.kmeansService.haversineDistance(
+          lastLoc.lat,
+          lastLoc.lng,
+          facilityLocation.lat,
+          facilityLocation.lng
+        ) *
+        1000 *
+        URBAN_ROAD_TORTUOSITY_FACTOR;
+    }
+
+    const plannedDistanceKm = Number((plannedDistanceMeters / 1000).toFixed(2));
+    const plannedDurationMin = Math.round(
+      (plannedDistanceKm / URBAN_AVG_SPEED_KMH) * 60 + sortedOrders.length * STOP_SERVICE_MINUTES
+    );
+
+    return {
+      plannedDistanceKm,
+      plannedDurationMin,
+      distanceRule: flags.distanceRule,
+    };
+  }
+
+  private resolveClusterDistanceAndDuration(
+    cluster: any,
+    sortedOrders: any[],
+    facilityLocation: { lat: number; lng: number },
+    routeType: string
+  ): { plannedDistanceKm: number; plannedDurationMin: number; distanceRule: string } {
+    const flags = resolveClusterRouteFlags(sortedOrders, routeType);
+    let plannedDistanceKm = cluster.plannedDistanceKm;
+    let plannedDurationMin = cluster.plannedDurationMin;
+
+    if (plannedDistanceKm == null || plannedDurationMin == null) {
+      const fallback = this.computeFallbackRouteMetrics(sortedOrders, facilityLocation, routeType);
+      plannedDistanceKm = fallback.plannedDistanceKm;
+      plannedDurationMin = fallback.plannedDurationMin;
+    }
+
+    if (isNaN(plannedDistanceKm)) plannedDistanceKm = 0;
+    if (isNaN(plannedDurationMin)) plannedDurationMin = sortedOrders.length * STOP_SERVICE_MINUTES;
+
+    return {
+      plannedDistanceKm,
+      plannedDurationMin,
+      distanceRule: cluster.distanceRule || flags.distanceRule,
+    };
+  }
 
   /**
    * Triggers the AI routing optimization pipeline for a facility.
@@ -17,7 +130,7 @@ export class RoutingService {
   public async optimizeRoutesForFacility(facilityId: string, creatorId: string, routeType: string = 'ALL', preview: boolean = false) {
     // 0. Automatically reset previous PLANNED routes for this facility if not in preview mode
     if (!preview) {
-      await this.resetFacilityAi(facilityId);
+      await this.resetPlannedRoutesForFacility(facilityId, routeType);
     }
 
     // 1. Fetch the facility and its primary address
@@ -97,17 +210,55 @@ export class RoutingService {
       },
     });
 
-    // All active drivers at this facility are available (including motorcycle shippers)
-    const availableDrivers = drivers;
-    console.log(`🔍 [AI DEBUG] 2. Available Drivers fetched: ${availableDrivers.length} (${availableDrivers.map(d => d.fullName).join(', ')})`);
-
-    if (availableDrivers.length === 0) {
+    if (drivers.length === 0) {
       throw new BadRequestException('Không có tài xế nào đang hoạt động tại bưu cục này');
     }
+
+    // 3b. Chuẩn hóa & Phân loại tài xế qua selectBatchDrivers (Ưu tiên 2 - Giai đoạn 5.3)
+    const mappedDrivers = drivers.map((d) => ({
+      ...d,
+      driverId: d.id,
+      roles: (d.driverTypes || []).map((dt) => dt.driverType as DriverRole),
+    }));
+
+    const capableDrivers = mappedDrivers.filter((d) => d.roles.includes('HUB_DELIVERY'));
+    if (capableDrivers.length === 0) {
+      throw new BadRequestException(
+        'Bưu cục không có tài xế nào đủ điều kiện chạy tuyến bưu cục (toàn bộ tài xế đều chỉ có vai trò ON_DEMAND hoặc thiếu vai trò HUB_DELIVERY). Vui lòng phân quyền lại vai trò tài xế tại bưu cục này.'
+      );
+    }
+
+    // Van an toàn (Safety Valve): Tính số lượng tài xế cần thiết cho đợt giao sọt bưu cục (tối đa 25 đơn/tài xế)
+    const TARGET_RESERVE_K = 1;
+    const MAX_ORDERS_PER_BATCH_DRIVER = 25;
+    const neededBatchDrivers = Math.ceil(orders.length / MAX_ORDERS_PER_BATCH_DRIVER);
+
+    // Nếu đơn quá tải khiến số tài xế còn lại không đủ, tự động giảm reserveK (thậm chí về 0) để cứu tải cho bưu cục
+    const maxPossibleReserve = Math.max(0, capableDrivers.length - neededBatchDrivers);
+    const effectiveReserveK = Math.min(TARGET_RESERVE_K, maxPossibleReserve);
+
+    const { batch, reserved, excluded } = selectBatchDrivers(mappedDrivers, effectiveReserveK);
+
+    console.log(
+      `🔍 [AI BATCH SELECTION] Facility ${facilityId}: Tổng=${drivers.length}, Đủ điều kiện=${capableDrivers.length}, Cần cho tải=${neededBatchDrivers}, ReserveK=${effectiveReserveK} ` +
+      `-> Batch=${batch.length} (${batch.map((d) => d.fullName).join(', ')}), Dự phòng=${reserved.length} (${reserved.map((d) => d.fullName).join(', ')}), Loại trừ=${excluded.length} (${excluded.map((d) => d.fullName).join(', ')})`
+    );
+
+    if (batch.length === 0) {
+      throw new BadRequestException(
+        'Không có đủ tài xế khả dụng để chia tuyến bưu cục sau khi phân loại vai trò.'
+      );
+    }
+
+    const availableDrivers = batch;
+    console.log(`🔍 [AI DEBUG] 2. Available Drivers for Batch: ${availableDrivers.length} (${availableDrivers.map((d) => d.fullName).join(', ')})`);
 
     // 4. Delegate AI K-Means & VRP Genetic Algorithm to Standalone AI Microservice (Port 5001)
     const K = Math.min(availableDrivers.length, orders.length);
     let clusters: any[] = [];
+
+    // Nhận diện nghiệp vụ theo từng cụm (PICKUP: #1->...->Kho; DELIVERY: Kho->#1->...->#N; ALL trộn: Kho->...->Kho)
+    const batchFlags = resolveClusterRouteFlags(orders, routeType);
 
     const aiServiceUrl = process.env.AI_SERVICE_URL || 'http://localhost:5001';
     try {
@@ -118,30 +269,67 @@ export class RoutingService {
           orders,
           facilityLocation,
           k: K,
+          routeType,
+          returnToHub: batchFlags.returnToHub,
+          includeStartFromHub: batchFlags.includeStartFromHub,
         }),
         signal: AbortSignal.timeout(30000),
       });
 
       if (aiResponse.ok) {
-        const aiData = await aiResponse.json() as any;
-        if (aiData.success && aiData.data?.clusters) {
-          clusters = aiData.data.clusters;
-          console.log(`🤖 [Main Backend] Successfully delegated AI optimization to Standalone AI Microservice (${aiServiceUrl})`);
+        const aiData = (await aiResponse.json()) as any;
+        const returnedClusters = aiData?.data?.clusters;
+        const versionOk = aiData?.data?.distanceRuleVersion === DISTANCE_RULE_VERSION;
+        const flagsMatch =
+          Array.isArray(returnedClusters) &&
+          returnedClusters.every((c: any) => {
+            const expected = resolveClusterRouteFlags(c?.orders || [], routeType);
+            return (
+              c?.appliedIncludeStartFromHub === expected.includeStartFromHub &&
+              c?.appliedReturnToHub === expected.returnToHub
+            );
+          });
+
+        if (aiData?.success && Array.isArray(returnedClusters) && versionOk && flagsMatch) {
+          clusters = returnedClusters;
+          console.log(
+            `🤖 [Main Backend] Successfully delegated AI optimization to Standalone AI Microservice (${aiServiceUrl}, rule=${DISTANCE_RULE_VERSION})`
+          );
+        } else if (aiData?.success && Array.isArray(returnedClusters)) {
+          console.warn(
+            `⚠️ [Main Backend] AI Microservice lệch distanceRuleVersion/flags (${aiData?.data?.distanceRuleVersion || 'legacy'}). Tự động fallback sang VRPService nội bộ để bảo đảm quy tắc Cách 1!`
+          );
         }
       }
     } catch (err) {
       console.warn(`⚠️ [Main Backend] Standalone AI Microservice unreachable, using local fallback:`, (err as Error).message);
     }
 
-    // Fallback if AI Microservice is not running
+    // Fallback if AI Microservice is not running or mismatched version
     if (clusters.length === 0) {
       const rawClusters = this.kmeansService.clusterOrders(orders, K);
-      clusters = await Promise.all(
-        rawClusters.map(async (c) => ({
+      clusters = [];
+      for (const c of rawClusters) {
+        const clusterFlags = resolveClusterRouteFlags(c.orders, routeType);
+        const res = await this.vrpService.optimizeRouteWithMetrics(
+          c.orders,
+          facilityLocation,
+          new Date(),
+          clusterFlags.returnToHub,
+          undefined,
+          clusterFlags.includeStartFromHub
+        );
+        clusters.push({
           ...c,
-          orders: await this.vrpService.optimizeRouteStops(c.orders, facilityLocation),
-        }))
-      );
+          orders: res.orders,
+          plannedDistanceKm: res.metrics.plannedDistanceKm,
+          plannedDurationMin: res.metrics.plannedDurationMin,
+          matrixSource: res.metrics.matrixSource,
+          appliedIncludeStartFromHub: clusterFlags.includeStartFromHub,
+          appliedReturnToHub: clusterFlags.returnToHub,
+          distanceRule: clusterFlags.distanceRule,
+        });
+      }
     }
 
     console.log(`🔍 [AI DEBUG] 3. Clusters produced: ${clusters.length} (Counts: ${clusters.map((c: any) => c.orders.length).join(', ')})`);
@@ -167,33 +355,9 @@ export class RoutingService {
         if (!driver || !cluster || !cluster.orders || cluster.orders.length === 0) return null;
 
         const sortedOrders = cluster.orders;
-        let plannedDistanceMeters = 0;
-        let prevLoc = facilityLocation;
-
-        for (const order of sortedOrders) {
-          const isPickup = order.status !== OrderStatus.AT_HUB && order.status !== OrderStatus.OUT_FOR_DELIVERY && order.status !== OrderStatus.DELIVERED;
-          const lat = (isPickup ? order.pickupLatitude : order.deliveryLatitude) || facilityLocation.lat;
-          const lng = (isPickup ? order.pickupLongitude : order.deliveryLongitude) || facilityLocation.lng;
-          const orderLoc = { lat, lng };
-          plannedDistanceMeters += this.kmeansService.haversineDistance(
-            prevLoc.lat,
-            prevLoc.lng,
-            orderLoc.lat,
-            orderLoc.lng
-          ) * 1000;
-          prevLoc = orderLoc;
-        }
-        plannedDistanceMeters += this.kmeansService.haversineDistance(
-          prevLoc.lat,
-          prevLoc.lng,
-          facilityLocation.lat,
-          facilityLocation.lng
-        ) * 1000;
-
-        let plannedDistanceKm = Number((plannedDistanceMeters / 1000).toFixed(2));
-        if (isNaN(plannedDistanceKm)) plannedDistanceKm = 0;
-        let plannedDurationMin = Math.round((plannedDistanceKm / 30) * 60 + sortedOrders.length * 10);
-        if (isNaN(plannedDurationMin)) plannedDurationMin = 30;
+        const matrixSource = cluster.matrixSource || 'haversine';
+        const { plannedDistanceKm, plannedDurationMin, distanceRule } =
+          this.resolveClusterDistanceAndDuration(cluster, sortedOrders, facilityLocation, routeType);
 
         return {
           id: `preview-${index + 1}`,
@@ -206,6 +370,8 @@ export class RoutingService {
           },
           plannedDistanceKm,
           plannedDurationMin,
+          matrixSource,
+          distanceRule,
           totalStops: sortedOrders.length,
           orders: sortedOrders.map((o: any, sIdx: number) => ({
             id: o.id,
@@ -220,11 +386,23 @@ export class RoutingService {
         };
       }).filter(Boolean);
 
+      const totalDistanceKm = Number(
+        previewRoutes
+          .reduce((acc: number, r: any) => acc + Number(r?.plannedDistanceKm || 0), 0)
+          .toFixed(2)
+      );
+      const totalDurationMin = previewRoutes.reduce(
+        (acc: number, r: any) => acc + Number(r?.plannedDurationMin || 0),
+        0
+      );
+
       return {
         isPreview: true,
         routes: previewRoutes,
         totalOrders: orders.length,
         totalRoutes: previewRoutes.length,
+        totalDistanceKm,
+        totalDurationMin,
       };
     }
 
@@ -282,36 +460,13 @@ export class RoutingService {
 
       const sortedOrders = cluster.orders;
 
-      // Calculate planned distance and duration
-      let plannedDistanceMeters = 0;
-      let prevLoc = facilityLocation;
-
-      for (const order of sortedOrders) {
-        const isPickup = order.status !== OrderStatus.AT_HUB && order.status !== OrderStatus.OUT_FOR_DELIVERY && order.status !== OrderStatus.DELIVERED;
-        const lat = (isPickup ? order.pickupLatitude : order.deliveryLatitude) || facilityLocation.lat;
-        const lng = (isPickup ? order.pickupLongitude : order.deliveryLongitude) || facilityLocation.lng;
-        const orderLoc = { lat, lng };
-        plannedDistanceMeters += this.kmeansService.haversineDistance(
-          prevLoc.lat,
-          prevLoc.lng,
-          orderLoc.lat,
-          orderLoc.lng
-        ) * 1000;
-        prevLoc = orderLoc;
-      }
-      // Return to facility
-      plannedDistanceMeters += this.kmeansService.haversineDistance(
-        prevLoc.lat,
-        prevLoc.lng,
-        facilityLocation.lat,
-        facilityLocation.lng
-      ) * 1000;
-
-      let plannedDistanceKm = Number((plannedDistanceMeters / 1000).toFixed(2));
-      if (isNaN(plannedDistanceKm)) plannedDistanceKm = 0;
-      // Estimate duration: average speed 30km/h + 10 mins service time per stop
-      let plannedDurationMin = Math.round((plannedDistanceKm / 30) * 60 + sortedOrders.length * 10);
-      if (isNaN(plannedDurationMin)) plannedDurationMin = 30;
+      // Lấy km và phút chuẩn hóa theo Cách 1 từ ma trận Goong/VRP (hoặc fallback helper)
+      const { plannedDistanceKm, plannedDurationMin } = this.resolveClusterDistanceAndDuration(
+        cluster,
+        sortedOrders,
+        facilityLocation,
+        routeType
+      );
 
       totalOptimizationDistanceKm += plannedDistanceKm;
       totalOptimizationDurationMin += plannedDurationMin;
@@ -429,7 +584,9 @@ export class RoutingService {
             shipmentId: shipment.id,
             routeStopId: routeStop.id,
             eventType: 'DRIVER_ASSIGNED',
-            description: `Vận đơn ${shipmentCode} đã được hệ thống AI phân tuyến cho tài xế`,
+            description: isPickup
+              ? `Đơn hàng đã được bưu cục phân công tài xế đến lấy hàng`
+              : `Đơn hàng đã được bưu cục phân công tài xế giao hàng`,
             latitude: facilityLocation.lat,
             longitude: facilityLocation.lng,
             createdBy: creatorId || null,
@@ -453,7 +610,9 @@ export class RoutingService {
           orderId: order.id,
           status: nextStatus,
           changedByUserId: creatorId || null,
-          reason: `Đơn hàng được AI phân bổ vào sọt hàng ${routeCode} tại bưu cục (Trạng thái: Sẵn sàng giao hàng, chờ Tài xế quét QR mã Sọt để xuất kho)`,
+          reason: isPickup
+            ? `Đơn hàng đã được bưu cục tiếp nhận và phân công tài xế đến lấy hàng (Chuyến ${routeCode})`
+            : `Đơn hàng đã được bưu cục phân loại vào khu vực giao hàng, sẵn sàng xuất kho đi giao (Chuyến ${routeCode})`,
         });
       }
 
@@ -684,6 +843,7 @@ export class RoutingService {
             id: true,
             facilityCode: true,
             facilityName: true,
+            address: true,
           },
         },
         driverVehicleAssignment: {
@@ -825,6 +985,111 @@ export class RoutingService {
   }
 
   /**
+   * Xóa sạch các tuyến đường theo danh sách routeIds theo đúng thứ tự khóa ngoại (bao gồm DeliveryProof).
+   */
+  private async cleanupRoutesByIds(routeIds: string[]) {
+    if (routeIds.length === 0) return;
+
+    await prisma.deliveryProof.deleteMany({
+      where: {
+        routeStop: {
+          routeId: { in: routeIds },
+        },
+      },
+    });
+    await prisma.dispatchTask.deleteMany({ where: { routeId: { in: routeIds } } });
+    await prisma.routeAdjustmentLog.deleteMany({ where: { routeId: { in: routeIds } } });
+    await prisma.routeStop.deleteMany({ where: { routeId: { in: routeIds } } });
+
+    const shipments = await prisma.shipment.findMany({
+      where: { routeId: { in: routeIds } },
+      select: { id: true },
+    });
+    const shipmentIds = shipments.map((s) => s.id);
+    if (shipmentIds.length > 0) {
+      await prisma.deliveryProof.deleteMany({ where: { shipmentId: { in: shipmentIds } } });
+      await prisma.shipmentPackage.deleteMany({ where: { shipmentId: { in: shipmentIds } } });
+      await prisma.shipmentTransfer.deleteMany({ where: { shipmentId: { in: shipmentIds } } });
+      await prisma.trackingEvent.deleteMany({ where: { shipmentId: { in: shipmentIds } } });
+      await prisma.shipment.deleteMany({ where: { id: { in: shipmentIds } } });
+    }
+
+    await prisma.route.deleteMany({ where: { id: { in: routeIds } } });
+  }
+
+  /**
+   * Chỉ reset các tuyến đang ở trạng thái PLANNED (chưa tài xế nào chạy) trước khi áp dụng phương án AI mới,
+   * tuyệt đối giữ nguyên các tuyến IN_PROGRESS / COMPLETED cùng ảnh minh chứng (DeliveryProof) và lịch sử đơn.
+   */
+  private async resetPlannedRoutesForFacility(facilityId: string, routeType: string = 'ALL') {
+    const validFacilityId = facilityId?.trim();
+    if (!validFacilityId) return;
+
+    const targetStopTypes: RouteStopType[] =
+      routeType === 'PICKUP'
+        ? [RouteStopType.PICKUP]
+        : routeType === 'DELIVERY'
+        ? [RouteStopType.DELIVERY]
+        : [RouteStopType.PICKUP, RouteStopType.DELIVERY];
+
+    const plannedRoutes = await prisma.route.findMany({
+      where: {
+        startFacilityId: validFacilityId,
+        status: RouteStatus.PLANNED,
+        routeCode: { notIn: ['RTE_1000', 'RTE_1001', 'RTE_1002', 'RTE_1003', 'RTE_1004'] },
+        stops: {
+          some: {
+            stopType: { in: targetStopTypes },
+          },
+        },
+      },
+      select: {
+        id: true,
+        stops: {
+          select: {
+            orderId: true,
+            stopType: true,
+          },
+        },
+      },
+    });
+
+    if (plannedRoutes.length === 0) return;
+
+    const plannedPickupOrderIds: string[] = [];
+    const plannedDeliveryOrderIds: string[] = [];
+    for (const r of plannedRoutes) {
+      for (const s of r.stops) {
+        if (!s.orderId) continue;
+        if (s.stopType === RouteStopType.PICKUP) plannedPickupOrderIds.push(s.orderId);
+        if (s.stopType === RouteStopType.DELIVERY) plannedDeliveryOrderIds.push(s.orderId);
+      }
+    }
+
+    if (plannedPickupOrderIds.length > 0) {
+      await prisma.order.updateMany({
+        where: {
+          id: { in: Array.from(new Set(plannedPickupOrderIds)) },
+          status: OrderStatus.PICKUP_ASSIGNED,
+        },
+        data: { status: OrderStatus.READY_FOR_PICKUP },
+      });
+    }
+
+    if (plannedDeliveryOrderIds.length > 0) {
+      await prisma.order.updateMany({
+        where: {
+          id: { in: Array.from(new Set(plannedDeliveryOrderIds)) },
+          status: OrderStatus.READY_FOR_DISPATCH,
+        },
+        data: { status: OrderStatus.AT_HUB },
+      });
+    }
+
+    await this.cleanupRoutesByIds(plannedRoutes.map((r) => r.id));
+  }
+
+  /**
    * DEV UTILITY: Resets AI route optimization test data for a facility, restoring original order statuses.
    */
   public async resetFacilityAi(facilityId?: string) {
@@ -877,22 +1142,7 @@ export class RoutingService {
     const routeIds = routesToDelete.map((r) => r.id);
 
     if (routeIds.length > 0) {
-      // Clean up child tables
-      await prisma.dispatchTask.deleteMany({ where: { routeId: { in: routeIds } } });
-      await prisma.routeAdjustmentLog.deleteMany({ where: { routeId: { in: routeIds } } });
-      await prisma.routeStop.deleteMany({ where: { routeId: { in: routeIds } } });
-
-      // Delete shipments created for these routes
-      const shipments = await prisma.shipment.findMany({ where: { routeId: { in: routeIds } }, select: { id: true } });
-      const shipmentIds = shipments.map(s => s.id);
-      if (shipmentIds.length > 0) {
-        await prisma.shipmentPackage.deleteMany({ where: { shipmentId: { in: shipmentIds } } });
-        await prisma.shipmentTransfer.deleteMany({ where: { shipmentId: { in: shipmentIds } } });
-        await prisma.trackingEvent.deleteMany({ where: { shipmentId: { in: shipmentIds } } });
-        await prisma.shipment.deleteMany({ where: { id: { in: shipmentIds } } });
-      }
-
-      await prisma.route.deleteMany({ where: { id: { in: routeIds } } });
+      await this.cleanupRoutesByIds(routeIds);
     }
 
     // Clean up RouteOptimization records
@@ -915,6 +1165,8 @@ export class RoutingService {
             },
           },
           { reason: { contains: 'Đơn hàng được AI phân bổ' } },
+          { reason: { contains: 'bưu cục tiếp nhận và phân công tài xế' } },
+          { reason: { contains: 'bưu cục phân loại vào khu vực giao hàng' } },
           { reason: { contains: 'Tài xế' } },
         ],
       },
@@ -1148,10 +1400,34 @@ export class RoutingService {
       where: isUuid
         ? { OR: [{ id: routeId }, { routeCode: routeId }] }
         : { routeCode: routeId },
+      include: {
+        stops: {
+          include: {
+            order: {
+              select: {
+                id: true,
+                orderCode: true,
+                status: true,
+              },
+            },
+          },
+        },
+      },
     });
 
     if (!route) {
       throw new NotFoundException('Không tìm thấy lộ trình / chuyến đi này');
+    }
+
+    // Chuyến Lấy hàng chặng cuối (PICKUP): bắt buộc kho phải quét kiểm đếm nhập kho tất cả kiện hợp lệ trước khi chốt COMPLETED
+    const hasLastMilePickupStops = route.stops.some(isLastMilePickupStop);
+    if (hasLastMilePickupStops) {
+      const { missingOrderCodes } = evaluatePickupRouteHandover(route.stops);
+      if (missingOrderCodes.length > 0) {
+        throw new BadRequestException(
+          `Chưa thể hoàn thành chuyến [${route.routeCode}] do còn ${missingOrderCodes.length} đơn chưa được nhân viên kho quét nhập kho & phân loại: ${missingOrderCodes.join(', ')}`
+        );
+      }
     }
 
     // 1. Mark all route stops as DEPARTED

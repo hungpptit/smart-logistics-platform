@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { X, Cpu, Bot, Sliders, CheckCircle2, Loader2, Sparkles, MapPin, ChevronDown, ChevronUp, ShieldCheck, ArrowRight, RotateCcw, AlertTriangle, Eye } from 'lucide-react';
+import { X, Cpu, Bot, Sliders, CheckCircle2, Loader2, Sparkles, MapPin, ChevronDown, ChevronUp, ShieldCheck, RotateCcw, AlertTriangle, Eye } from 'lucide-react';
 import { CONFIG } from '../../../config';
 
 interface RouteOptimizationModalProps {
@@ -423,7 +423,12 @@ export const RouteOptimizationModal: React.FC<RouteOptimizationModalProps> = ({
           )}
 
           {/* Preview Section if results are calculated */}
-          {previewResult && (
+          {previewResult && (() => {
+            const totalPreviewDistanceKm = Number(
+              previewResult.totalDistanceKm ??
+                previewRoutes.reduce((acc: number, r: any) => acc + Number(r?.plannedDistanceKm || 0), 0)
+            );
+            return (
             <div className="bg-indigo-50/50 border border-indigo-200 rounded-xl p-5 space-y-4 animate-fade-in shadow-sm">
               <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2 pb-3 border-b border-indigo-100">
                 <div>
@@ -436,9 +441,14 @@ export const RouteOptimizationModal: React.FC<RouteOptimizationModalProps> = ({
                     Bản xem trước mô phỏng — <strong>Chưa lưu vào DB</strong>. Hãy kiểm tra trước khi xác nhận.
                   </p>
                 </div>
-                <span className="text-[11px] bg-amber-100 text-amber-900 border border-amber-300 font-bold px-2.5 py-1 rounded-full font-mono">
-                  ⏳ Chờ xác nhận lưu
-                </span>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-[11px] bg-indigo-100 text-indigo-900 border border-indigo-300 font-bold px-2.5 py-1 rounded-full font-mono">
+                    Tổng quãng đường: {totalPreviewDistanceKm.toFixed(1)} km
+                  </span>
+                  <span className="text-[11px] bg-amber-100 text-amber-900 border border-amber-300 font-bold px-2.5 py-1 rounded-full font-mono">
+                    Chờ xác nhận lưu
+                  </span>
+                </div>
               </div>
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3 max-h-72 overflow-y-auto pr-1">
@@ -461,13 +471,51 @@ export const RouteOptimizationModal: React.FC<RouteOptimizationModalProps> = ({
 
                       <div className="bg-slate-50 rounded p-2 text-[11px] space-y-0.5 border border-slate-100">
                         <p className="text-slate-700">
-                          👤 Tài xế: <strong className="text-slate-900">{driverName}</strong>
+                          <span className="text-slate-500 font-medium">Tài xế:</span> <strong className="text-slate-900">{driverName}</strong>
                           {driverPhone && <span className="text-slate-500 text-[10px] ml-1">({driverPhone})</span>}
                         </p>
-                        <div className="flex justify-between text-[10px] text-slate-500 pt-1 font-mono">
-                          <span>📏 Quãng đường: <strong>{distance} km</strong></span>
-                          <span>⏱️ Thời gian: <strong>{duration} phút</strong></span>
+                        <div className="flex justify-between items-center text-[10px] text-slate-500 pt-1 font-mono">
+                          <span>Quãng đường: <strong className="text-slate-800">{distance} km</strong></span>
+                          <span>Thời gian: <strong className="text-slate-800">{duration} phút</strong></span>
                         </div>
+                        {rt.matrixSource && (
+                          <div className="pt-0.5 space-y-1">
+                            {(() => {
+                              const src = String(rt.matrixSource).toLowerCase();
+                              if (src === 'goong') {
+                                return (
+                                  <span className="text-[9px] px-2 py-0.5 rounded font-sans font-medium inline-block bg-emerald-50 text-emerald-800 border border-emerald-200">
+                                    Ma trận Goong (Đường thực)
+                                  </span>
+                                );
+                              }
+                              if (src === 'osrm') {
+                                return (
+                                  <span className="text-[9px] px-2 py-0.5 rounded font-sans font-medium inline-block bg-blue-50 text-blue-800 border border-blue-200">
+                                    Ma trận OSRM (Đường thực)
+                                  </span>
+                                );
+                              }
+                              return (
+                                <span className="text-[9px] px-2 py-0.5 rounded font-sans font-medium inline-block bg-amber-50 text-amber-800 border border-amber-200">
+                                  Haversine Fallback (Hiệu chỉnh)
+                                </span>
+                              );
+                            })()}
+                            <p className="text-[9px] font-sans text-slate-500">
+                              {(() => {
+                                const rule = rt.distanceRule || routeType;
+                                if (rule === 'PICKUP') {
+                                  return 'Lấy hàng: tính từ điểm #1 → quay về Bưu cục (chưa gồm chặng Kho → điểm đầu)';
+                                }
+                                if (rule === 'ROUND_TRIP') {
+                                  return 'Tuyến kết hợp: tính từ Bưu cục qua các điểm → quay về Bưu cục';
+                                }
+                                return 'Giao hàng: tính từ Bưu cục qua các điểm giao (không gồm chặng quay về)';
+                              })()}
+                            </p>
+                          </div>
+                        )}
                       </div>
 
                       {/* Expandable Stops Preview */}
@@ -496,7 +544,7 @@ export const RouteOptimizationModal: React.FC<RouteOptimizationModalProps> = ({
                                     {o.recipientName ? `Người nhận: ${o.recipientName}` : (o.senderName ? `Người gửi: ${o.senderName}` : '')}
                                   </p>
                                   <p className="text-slate-500 truncate" title={o.address}>
-                                    📍 {o.address}
+                                    {o.address}
                                   </p>
                                 </div>
                               ))}
@@ -509,7 +557,8 @@ export const RouteOptimizationModal: React.FC<RouteOptimizationModalProps> = ({
                 })}
               </div>
             </div>
-          )}
+            );
+          })()}
         </div>
 
         {/* Modal Footer Controls */}

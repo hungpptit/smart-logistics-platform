@@ -1,10 +1,12 @@
 import 'package:flutter/material.dart';
+import '../../../core/config/app_config.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_typography.dart';
 import '../../../core/theme/app_styles.dart';
 import '../../../services/order_service.dart';
+import '../widgets/order_route_checklist_card.dart';
 
 class TrackingTab extends StatefulWidget {
   const TrackingTab({super.key});
@@ -180,6 +182,8 @@ class _TrackingTabState extends State<TrackingTab> {
       'carrier': carrier,
       'items': items,
       'timeline': timeline,
+      'routeChecklist': o['routeChecklist'] is List ? List<dynamic>.from(o['routeChecklist']) : const [],
+      'statusHistory': history,
       'latitude': double.tryParse(o['deliveryLatitude']?.toString() ?? '') ?? 10.7725,
       'longitude': double.tryParse(o['deliveryLongitude']?.toString() ?? '') ?? 106.6980,
     };
@@ -535,9 +539,11 @@ class _TrackingTabState extends State<TrackingTab> {
                                   ),
                                   children: [
                                     TileLayer(
-                                      urlTemplate: 'https://basemaps.cartocdn.com/light_all/{z}/{x}/{y}.png',
-                                      userAgentPackageName: 'com.velocity.mobile',
-                                    ),
+                  urlTemplate: AppConfig.mapTileUrl,
+                  userAgentPackageName: 'com.velocity.slp.velocity_mobile',
+                  maxZoom: 20.0,
+                  maxNativeZoom: 18,
+                ),
                                     MarkerLayer(
                                       markers: [
                                         Marker(
@@ -582,96 +588,103 @@ class _TrackingTabState extends State<TrackingTab> {
             ),
             const SizedBox(height: 28.0),
 
-            // Redesigned timeline
-            Container(
-              padding: const EdgeInsets.all(20.0),
-              decoration: BoxDecoration(
-                color: AppColors.pureWhite,
-                borderRadius: AppStyles.roundedXl,
-                border: Border.all(color: AppColors.surfaceContainerHighest),
-                boxShadow: AppStyles.ambientShadow,
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Trạng thái giao hàng',
-                    style: AppTypography.labelLg.copyWith(fontWeight: FontWeight.bold, color: AppColors.deepOnyx),
-                  ),
-                  const SizedBox(height: 20.0),
-                  ListView.builder(
-                    shrinkWrap: true,
-                    physics: const NeverScrollableScrollPhysics(),
-                    itemCount: (_activeShipment!['timeline'] as List).length,
-                    itemBuilder: (context, index) {
-                      final step = (_activeShipment!['timeline'] as List)[index];
-                      final isLast = index == (_activeShipment!['timeline'] as List).length - 1;
-                      return Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Column(
-                            children: [
-                              Container(
-                                width: 28.0,
-                                height: 28.0,
-                                decoration: BoxDecoration(
-                                  color: step['isActive'] == true ? AppColors.logisticsRed : AppColors.surfaceContainerLow,
-                                  shape: BoxShape.circle,
-                                ),
-                                child: Icon(
-                                  step['icon'] as IconData,
-                                  color: step['isActive'] == true ? AppColors.pureWhite : AppColors.secondary,
-                                  size: 14.0,
-                                ),
-                              ),
-                              if (!isLast)
+            // Redesigned timeline / Dynamic Route Checklist
+            if ((_activeShipment!['routeChecklist'] as List?)?.isNotEmpty == true)
+              OrderRouteChecklistCard(
+                checklist: _activeShipment!['routeChecklist'] as List,
+                statusHistory: _activeShipment!['statusHistory'] as List? ?? const [],
+                title: 'Trạng thái giao hàng',
+              )
+            else
+              Container(
+                padding: const EdgeInsets.all(20.0),
+                decoration: BoxDecoration(
+                  color: AppColors.pureWhite,
+                  borderRadius: AppStyles.roundedXl,
+                  border: Border.all(color: AppColors.surfaceContainerHighest),
+                  boxShadow: AppStyles.ambientShadow,
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Trạng thái giao hàng',
+                      style: AppTypography.labelLg.copyWith(fontWeight: FontWeight.bold, color: AppColors.deepOnyx),
+                    ),
+                    const SizedBox(height: 20.0),
+                    ListView.builder(
+                      shrinkWrap: true,
+                      physics: const NeverScrollableScrollPhysics(),
+                      itemCount: (_activeShipment!['timeline'] as List).length,
+                      itemBuilder: (context, index) {
+                        final step = (_activeShipment!['timeline'] as List)[index];
+                        final isLast = index == (_activeShipment!['timeline'] as List).length - 1;
+                        return Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Column(
+                              children: [
                                 Container(
-                                  width: 2.0,
-                                  height: 40.0,
-                                  color: AppColors.surfaceContainer,
+                                  width: 28.0,
+                                  height: 28.0,
+                                  decoration: BoxDecoration(
+                                    color: step['isActive'] == true ? AppColors.logisticsRed : AppColors.surfaceContainerLow,
+                                    shape: BoxShape.circle,
+                                  ),
+                                  child: Icon(
+                                    step['icon'] as IconData,
+                                    color: step['isActive'] == true ? AppColors.pureWhite : AppColors.secondary,
+                                    size: 14.0,
+                                  ),
                                 ),
-                            ],
-                          ),
-                          const SizedBox(width: 16.0),
-                          Expanded(
-                            child: Padding(
-                              padding: const EdgeInsets.only(top: 2.0),
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Row(
-                                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                                    children: [
-                                      Text(
-                                        step['title'] as String,
-                                        style: AppTypography.labelLg.copyWith(
-                                          fontWeight: FontWeight.bold,
-                                          color: step['isActive'] == true ? AppColors.logisticsRed : AppColors.deepOnyx,
+                                if (!isLast)
+                                  Container(
+                                    width: 2.0,
+                                    height: 40.0,
+                                    color: AppColors.surfaceContainer,
+                                  ),
+                              ],
+                            ),
+                            const SizedBox(width: 16.0),
+                            Expanded(
+                              child: Padding(
+                                padding: const EdgeInsets.only(top: 2.0),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Row(
+                                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                      children: [
+                                        Text(
+                                          step['title'] as String,
+                                          style: AppTypography.labelLg.copyWith(
+                                            fontWeight: FontWeight.bold,
+                                            color: step['isActive'] == true ? AppColors.logisticsRed : AppColors.deepOnyx,
+                                          ),
                                         ),
-                                      ),
-                                      Text(
-                                        step['time'] as String,
-                                        style: AppTypography.labelMd.copyWith(color: AppColors.secondary),
-                                      ),
-                                    ],
-                                  ),
-                                  const SizedBox(height: 4.0),
-                                  Text(
-                                    step['desc'] as String,
-                                    style: AppTypography.bodyMd.copyWith(color: AppColors.secondary),
-                                  ),
-                                  const SizedBox(height: 16.0),
-                                ],
+                                        Text(
+                                          step['time'] as String,
+                                          style: AppTypography.labelMd.copyWith(color: AppColors.secondary),
+                                        ),
+                                      ],
+                                    ),
+                                    const SizedBox(height: 4.0),
+                                    Text(
+                                      step['desc'] as String,
+                                      style: AppTypography.bodyMd.copyWith(color: AppColors.secondary),
+                                    ),
+                                    const SizedBox(height: 16.0),
+                                  ],
+                                ),
                               ),
                             ),
-                          ),
-                        ],
-                      );
-                    },
-                  ),
-                ],
+                          ],
+                        );
+                      },
+                    ),
+                  ],
+                ),
               ),
-            ),
             const SizedBox(height: 24.0),
 
             // Shipment Details

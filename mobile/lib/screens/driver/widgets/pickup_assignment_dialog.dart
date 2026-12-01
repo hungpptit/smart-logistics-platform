@@ -1,11 +1,13 @@
 import 'package:flutter/material.dart';
 import '../../../core/theme/app_colors.dart';
+import '../../../services/alert_sound_service.dart';
 
-class PickupAssignmentDialog extends StatelessWidget {
+class PickupAssignmentDialog extends StatefulWidget {
   final String routeCode;
   final List<Map<String, dynamic>> stops;
   final VoidCallback onAccept;
   final VoidCallback onReject;
+  final bool isDeliveryRoute;
 
   const PickupAssignmentDialog({
     super.key,
@@ -13,6 +15,7 @@ class PickupAssignmentDialog extends StatelessWidget {
     required this.stops,
     required this.onAccept,
     required this.onReject,
+    this.isDeliveryRoute = false,
   });
 
   static Future<void> show(
@@ -21,6 +24,7 @@ class PickupAssignmentDialog extends StatelessWidget {
     required List<Map<String, dynamic>> stops,
     required VoidCallback onAccept,
     required VoidCallback onReject,
+    bool isDeliveryRoute = false,
   }) async {
     return showDialog(
       context: context,
@@ -30,15 +34,38 @@ class PickupAssignmentDialog extends StatelessWidget {
         stops: stops,
         onAccept: onAccept,
         onReject: onReject,
+        isDeliveryRoute: isDeliveryRoute,
       ),
     );
   }
 
   @override
+  State<PickupAssignmentDialog> createState() => _PickupAssignmentDialogState();
+}
+
+class _PickupAssignmentDialogState extends State<PickupAssignmentDialog> {
+  @override
+  void initState() {
+    super.initState();
+    AlertSoundService().playAlert(NavAlertSoundType.newOrderAlert, loop: true);
+  }
+
+  @override
+  void dispose() {
+    AlertSoundService().stopAlert();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final int pickupCount = stops.where((s) => s['isPickup'] == true || s['stopType'] == 'PICKUP').length;
-    final int totalCount = stops.length;
-    final int displayPickupCount = pickupCount > 0 ? pickupCount : totalCount;
+    final bool isDelivery = widget.isDeliveryRoute;
+    final int matchedCount = widget.stops
+        .where((s) => isDelivery
+            ? (s['stopType'] == 'DELIVERY' || s['isPickup'] == false)
+            : (s['isPickup'] == true || s['stopType'] == 'PICKUP'))
+        .length;
+    final int totalCount = widget.stops.length;
+    final int displayStopCount = matchedCount > 0 ? matchedCount : totalCount;
 
     return Dialog(
       backgroundColor: AppColors.pureWhite,
@@ -58,21 +85,27 @@ class PickupAssignmentDialog extends StatelessWidget {
                 Container(
                   padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                   decoration: BoxDecoration(
-                    color: const Color(0xFFEFF6FF),
+                    color: isDelivery ? const Color(0xFFFFFBEB) : const Color(0xFFEFF6FF),
                     borderRadius: BorderRadius.circular(8),
-                    border: Border.all(color: const Color(0xFFBFDBFE)),
+                    border: Border.all(
+                      color: isDelivery ? const Color(0xFFFDE68A) : const Color(0xFFBFDBFE),
+                    ),
                   ),
-                  child: const Row(
+                  child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Icon(Icons.electric_moped, color: Color(0xFF2563EB), size: 16),
-                      SizedBox(width: 6),
+                      Icon(
+                        isDelivery ? Icons.local_shipping_outlined : Icons.electric_moped,
+                        color: isDelivery ? const Color(0xFFD97706) : const Color(0xFF2563EB),
+                        size: 16,
+                      ),
+                      const SizedBox(width: 6),
                       Text(
-                        'ĐIỀU PHỐI LẤY HÀNG',
+                        isDelivery ? 'ĐIỀU PHỐI GIAO HÀNG' : 'ĐIỀU PHỐI LẤY HÀNG',
                         style: TextStyle(
                           fontSize: 11,
                           fontWeight: FontWeight.bold,
-                          color: Color(0xFF1E40AF),
+                          color: isDelivery ? const Color(0xFFB45309) : const Color(0xFF1E40AF),
                           letterSpacing: 0.5,
                         ),
                       ),
@@ -83,7 +116,10 @@ class PickupAssignmentDialog extends StatelessWidget {
                   icon: const Icon(Icons.close, color: AppColors.secondary, size: 20),
                   padding: EdgeInsets.zero,
                   constraints: const BoxConstraints(),
-                  onPressed: () => Navigator.pop(context),
+                  onPressed: () {
+                    AlertSoundService().stopAlert();
+                    Navigator.pop(context);
+                  },
                 ),
               ],
             ),
@@ -97,9 +133,9 @@ class PickupAssignmentDialog extends StatelessWidget {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      const Text(
-                        'Có Lộ Trình Gom Hàng Mới!',
-                        style: TextStyle(
+                      Text(
+                        isDelivery ? 'Có Lộ Trình Giao Hàng Mới!' : 'Có Lộ Trình Gom Hàng Mới!',
+                        style: const TextStyle(
                           fontSize: 18,
                           fontWeight: FontWeight.w900,
                           color: AppColors.deepOnyx,
@@ -107,7 +143,7 @@ class PickupAssignmentDialog extends StatelessWidget {
                       ),
                       const SizedBox(height: 2),
                       Text(
-                        'Mã chuyến: $routeCode',
+                        'Mã chuyến: ${widget.routeCode}',
                         style: const TextStyle(
                           fontSize: 12,
                           fontWeight: FontWeight.w600,
@@ -135,10 +171,13 @@ class PickupAssignmentDialog extends StatelessWidget {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        const Text('Điểm cần lấy', style: TextStyle(fontSize: 11, color: AppColors.secondary)),
+                        Text(
+                          isDelivery ? 'Điểm cần giao' : 'Điểm cần lấy',
+                          style: const TextStyle(fontSize: 11, color: AppColors.secondary),
+                        ),
                         const SizedBox(height: 2),
                         Text(
-                          '$displayPickupCount địa điểm',
+                          '$displayStopCount địa điểm',
                           style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: AppColors.deepOnyx),
                         ),
                       ],
@@ -165,9 +204,9 @@ class PickupAssignmentDialog extends StatelessWidget {
             const SizedBox(height: 14),
 
             // Stop List Preview
-            const Text(
-              'Danh sách điểm lấy hàng:',
-              style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: AppColors.deepOnyx),
+            Text(
+              isDelivery ? 'Danh sách điểm giao hàng:' : 'Danh sách điểm lấy hàng:',
+              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: AppColors.deepOnyx),
             ),
             const SizedBox(height: 8),
 
@@ -180,10 +219,10 @@ class PickupAssignmentDialog extends StatelessWidget {
                 ),
                 child: ListView.separated(
                   shrinkWrap: true,
-                  itemCount: stops.length,
-                  separatorBuilder: (_, __) => const Divider(height: 1, color: Color(0xFFF1F5F9)),
+                  itemCount: widget.stops.length,
+                  separatorBuilder: (_, index) => const Divider(height: 1, color: Color(0xFFF1F5F9)),
                   itemBuilder: (ctx, idx) {
-                    final stop = stops[idx];
+                    final stop = widget.stops[idx];
                     final orderCode = stop['orderCode'] ?? 'ORD-$idx';
                     final address = stop['address'] ?? 'Địa chỉ lấy hàng';
                     final receiverName = stop['receiverName'] ?? 'Người gửi';
@@ -218,9 +257,14 @@ class PickupAssignmentDialog extends StatelessWidget {
                                       orderCode,
                                       style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12, color: AppColors.deepOnyx),
                                     ),
-                                    Text(
-                                      receiverName,
-                                      style: const TextStyle(fontSize: 11, color: AppColors.secondary, fontWeight: FontWeight.w500),
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: Text(
+                                        receiverName,
+                                        style: const TextStyle(fontSize: 11, color: AppColors.secondary, fontWeight: FontWeight.w500),
+                                        overflow: TextOverflow.ellipsis,
+                                        textAlign: TextAlign.end,
+                                      ),
                                     ),
                                   ],
                                 ),
@@ -250,8 +294,9 @@ class PickupAssignmentDialog extends StatelessWidget {
                   flex: 2,
                   child: OutlinedButton(
                     onPressed: () {
+                      AlertSoundService().stopAlert();
                       Navigator.pop(context);
-                      onReject();
+                      widget.onReject();
                     },
                     style: OutlinedButton.styleFrom(
                       padding: const EdgeInsets.symmetric(vertical: 12),
@@ -273,16 +318,20 @@ class PickupAssignmentDialog extends StatelessWidget {
                   flex: 3,
                   child: ElevatedButton.icon(
                     onPressed: () {
+                      AlertSoundService().stopAlert();
                       Navigator.pop(context);
-                      onAccept();
+                      widget.onAccept();
                     },
-                    icon: const Icon(Icons.check_circle_outline, size: 18),
-                    label: const Text(
-                      'NHẬN LỘ TRÌNH',
-                      style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, letterSpacing: 0.3),
+                    icon: Icon(
+                      isDelivery ? Icons.qr_code_scanner : Icons.check_circle_outline,
+                      size: 18,
+                    ),
+                    label: Text(
+                      isDelivery ? 'QUÉT NHẬN CHUYẾN XE' : 'NHẬN LỘ TRÌNH',
+                      style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13, letterSpacing: 0.3),
                     ),
                     style: ElevatedButton.styleFrom(
-                      backgroundColor: const Color(0xFF16A34A),
+                      backgroundColor: isDelivery ? const Color(0xFFD97706) : const Color(0xFF16A34A),
                       foregroundColor: AppColors.pureWhite,
                       padding: const EdgeInsets.symmetric(vertical: 12),
                       elevation: 2,

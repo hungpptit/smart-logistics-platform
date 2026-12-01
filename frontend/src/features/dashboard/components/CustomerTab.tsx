@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { useAuth } from '../../../context/AuthContext';
 import { CONFIG } from '../../../config';
 import { Search, RefreshCw, Plus } from 'lucide-react';
-import { CustomerTable } from './customer/CustomerTable';
+import { CustomerTable, type Customer } from './customer/CustomerTable';
 import { CustomerDetailPanel } from './customer/CustomerDetailPanel';
 import { CustomerModal } from './customer/CustomerModal';
 import { AddressModal } from './customer/AddressModal';
@@ -20,25 +20,6 @@ interface AddressItem {
   addressType: 'HOME' | 'OFFICE' | 'WAREHOUSE' | 'RETURN';
   isDefault: boolean;
   wardCode?: string;
-}
-
-interface Customer {
-  id: string;
-  userId?: string;
-  fullName?: string;
-  phone?: string;
-  email?: string;
-  customerType: 'INDIVIDUAL' | 'BUSINESS';
-  companyName?: string;
-  taxCode?: string;
-  status: string;
-  note?: string;
-  createdAt: string;
-  user?: {
-    username: string;
-    email?: string;
-    phone?: string;
-  };
 }
 
 export const CustomerTab: React.FC = () => {
@@ -63,7 +44,7 @@ export const CustomerTab: React.FC = () => {
   const [selectedCustomer, setSelectedCustomer] = useState<Customer | null>(null);
   const [addresses, setAddresses] = useState<AddressItem[]>([]);
   const [addressesLoading, setAddressesLoading] = useState<boolean>(false);
-  
+
   // Customer Form States
   const [showCustomerModal, setShowCustomerModal] = useState<boolean>(false);
   const [isEditing, setIsEditing] = useState<boolean>(false);
@@ -76,7 +57,7 @@ export const CustomerTab: React.FC = () => {
     customerType: 'INDIVIDUAL' as 'INDIVIDUAL' | 'BUSINESS',
     companyName: '',
     taxCode: '',
-    status: 'ACTIVE' as 'ACTIVE' | 'INACTIVE' | 'BLOCKED' | 'DISABLED' | string,
+    status: 'ACTIVE' as 'ACTIVE' | 'LOCKED' | 'DISABLED',
     note: ''
   });
 
@@ -215,7 +196,7 @@ export const CustomerTab: React.FC = () => {
       customerType: c.customerType,
       companyName: c.companyName || '',
       taxCode: c.taxCode || '',
-      status: c.status,
+      status: ((c.user?.status || c.status || 'ACTIVE') as 'ACTIVE' | 'LOCKED' | 'DISABLED'),
       note: c.note || ''
     });
     setEditingCustomerId(c.id);
@@ -228,29 +209,29 @@ export const CustomerTab: React.FC = () => {
     if (!token) return;
     setActionLoading(true);
     try {
-      const url = isEditing 
+      const url = isEditing
         ? `${CONFIG.API_BASE_URL}/customers/${editingCustomerId}`
         : `${CONFIG.API_BASE_URL}/customers`;
       const method = isEditing ? 'PUT' : 'POST';
 
-      const payload = isEditing 
+      const payload = isEditing
         ? {
-            customerType: formData.customerType,
-            companyName: formData.companyName,
-            taxCode: formData.taxCode,
-            status: formData.status,
-            note: formData.note
-          }
+          customerType: formData.customerType,
+          companyName: formData.companyName,
+          taxCode: formData.taxCode,
+          status: formData.status,
+          note: formData.note
+        }
         : {
-            username: formData.username,
-            fullName: formData.fullName,
-            email: formData.email,
-            phone: formData.phone,
-            customerType: formData.customerType,
-            companyName: formData.companyName,
-            taxCode: formData.taxCode,
-            note: formData.note
-          };
+          username: formData.username,
+          fullName: formData.fullName,
+          email: formData.email,
+          phone: formData.phone,
+          customerType: formData.customerType,
+          companyName: formData.companyName,
+          taxCode: formData.taxCode,
+          note: formData.note
+        };
 
       const response = await fetch(url, {
         method,
@@ -435,8 +416,8 @@ export const CustomerTab: React.FC = () => {
             >
               <option value="">Tất cả trạng thái</option>
               <option value="ACTIVE">Hoạt động</option>
-              <option value="INACTIVE">Ngừng hoạt động</option>
-              <option value="BLOCKED">Bị khóa</option>
+              <option value="LOCKED">Bị khóa</option>
+              <option value="DISABLED">Vô hiệu hóa</option>
             </select>
           </div>
 

@@ -1,6 +1,7 @@
 import { Response, NextFunction } from 'express';
 import { OrderService } from '../services/order.service';
 import { PricingService } from '../services/pricing/pricing.service';
+import { CloudinaryService } from '../services/cloudinary.service';
 import { RequestWithUser } from '../middlewares/auth.middleware';
 import { prisma } from '../config/prisma';
 import { UnauthorizedException, NotFoundException } from '../middlewares/error.middleware';
@@ -104,6 +105,30 @@ export class OrderController {
     }
   };
 
+  public uploadProofPhoto = async (req: RequestWithUser, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const idOrCode = req.params.id;
+      const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(idOrCode);
+      const order = await prisma.order.findFirst({
+        where: isUuid ? { id: idOrCode } : { orderCode: idOrCode },
+        select: { id: true, orderCode: true },
+      });
+
+      if (!order) {
+        throw new NotFoundException(`Không tìm thấy đơn hàng ${idOrCode}`);
+      }
+
+      const uploaded = await CloudinaryService.uploadProofImage(req.body.imageBase64, order.orderCode);
+      res.status(200).json({
+        success: true,
+        message: 'Tải ảnh chứng minh lên Cloudinary thành công',
+        data: uploaded,
+      });
+    } catch (error) {
+      next(error);
+    }
+  };
+
   public cancel = async (req: RequestWithUser, res: Response, next: NextFunction): Promise<void> => {
     try {
       const userId = req.user?.id!;
@@ -141,7 +166,17 @@ export class OrderController {
 
   public calculatePricing = async (req: RequestWithUser, res: Response, next: NextFunction): Promise<void> => {
     try {
-      const { serviceCode, distanceKm, totalWeightKg, isFragile, codAmount, pickupWardCode, deliveryWardCode } = req.body;
+      const {
+        serviceCode,
+        distanceKm,
+        totalWeightKg,
+        isFragile,
+        codAmount,
+        pickupWardCode,
+        deliveryWardCode,
+        pickupCoordinates,
+        deliveryCoordinates,
+      } = req.body;
       if (!serviceCode) {
         res.status(400).json({ success: false, message: 'Thiếu mã dịch vụ vận chuyển (serviceCode).' });
         return;
@@ -153,7 +188,9 @@ export class OrderController {
         !!isFragile,
         Number(codAmount || 0),
         pickupWardCode,
-        deliveryWardCode
+        deliveryWardCode,
+        pickupCoordinates,
+        deliveryCoordinates
       );
       res.status(200).json({
         success: true,
@@ -168,7 +205,7 @@ export class OrderController {
   public assignZone = async (req: RequestWithUser, res: Response, next: NextFunction): Promise<void> => {
     try {
       const code = req.body?.code || req.params?.code;
-      const { zoneId, toteCode } = req.body;
+      const { zoneId, toteCode, expectedRouteId, expectedRouteCode } = req.body;
       const userId = req.user?.id!;
       if (!code) {
         res.status(400).json({ success: false, message: 'Thiếu mã bưu kiện (code).' });
@@ -178,7 +215,13 @@ export class OrderController {
         res.status(400).json({ success: false, message: 'Thiếu mã Phân Khu Kho (zoneId).' });
         return;
       }
-      const result = await this.orderService.assignPackageToZone(code, zoneId, userId, toteCode);
+      const result = await this.orderService.assignPackageToZone(
+        code,
+        zoneId,
+        userId,
+        toteCode,
+        expectedRouteId || expectedRouteCode
+      );
       res.status(200).json({
         success: true,
         message: 'Phân loại bưu kiện vào Phân Khu Kho thành công',

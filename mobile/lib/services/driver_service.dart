@@ -1,8 +1,11 @@
 import 'dart:convert';
+import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:latlong2/latlong.dart';
 import '../core/constants/api_constants.dart';
+import '../navigation/polyline_codec.dart';
+import '../navigation/route_model.dart';
 import 'auth_service.dart';
 
 class DriverService {
@@ -119,8 +122,67 @@ class DriverService {
     return false;
   }
 
+  /// Upload proof photo to Cloudinary via backend API and return secure_url
+  static Future<({bool success, String? fileUrl, String? errorMessage})> uploadProofPhoto(
+    String orderIdOrCode,
+    String filePath,
+  ) async {
+    try {
+      final token = await AuthService.getToken();
+      if (token == null || token.isEmpty) {
+        return (success: false, fileUrl: null, errorMessage: 'Phiên đăng nhập hết hạn.');
+      }
+
+      final file = File(filePath);
+      if (!await file.exists()) {
+        return (success: false, fileUrl: null, errorMessage: 'Không tìm thấy file ảnh vừa chụp.');
+      }
+
+      final bytes = await file.readAsBytes();
+      final base64Str = base64Encode(bytes);
+      final lower = filePath.toLowerCase();
+      final mime = lower.endsWith('.png') ? 'image/png' : 'image/jpeg';
+      final dataUri = 'data:$mime;base64,$base64Str';
+
+      final url = Uri.parse(ApiConstants.orderProofPhoto(orderIdOrCode));
+      final response = await http
+          .post(
+            url,
+            headers: {
+              'Content-Type': 'application/json',
+              'Authorization': 'Bearer $token',
+              'ngrok-skip-browser-warning': 'true',
+            },
+            body: jsonEncode({'imageBase64': dataUri}),
+          )
+          .timeout(const Duration(seconds: 25));
+
+      final body = jsonDecode(response.body);
+      if (response.statusCode == 200 && body['success'] == true) {
+        final fileUrl = body['data']?['fileUrl']?.toString();
+        if (fileUrl != null && fileUrl.isNotEmpty) {
+          return (success: true, fileUrl: fileUrl, errorMessage: null);
+        }
+      }
+
+      final errMsg = body['message']?.toString() ?? 'Không thể tải ảnh lên Cloudinary (${response.statusCode}).';
+      debugPrint('⚠️ [DriverService] uploadProofPhoto lỗi: ${response.statusCode} - ${response.body}');
+      return (success: false, fileUrl: null, errorMessage: errMsg);
+    } catch (e) {
+      debugPrint('💥 [DriverService] uploadProofPhoto exception: $e');
+      return (success: false, fileUrl: null, errorMessage: 'Lỗi kết nối khi tải ảnh lên: $e');
+    }
+  }
+
   /// Update order status directly by orderId or orderCode
-  static Future<bool> updateOrderStatus(String orderIdOrCode, String status, {String? reason}) async {
+  static Future<bool> updateOrderStatus(
+    String orderIdOrCode,
+    String status, {
+    String? reason,
+    String? fileUrl,
+    double? verifiedLatitude,
+    double? verifiedLongitude,
+  }) async {
     try {
       final token = await AuthService.getToken();
       if (token == null || token.isEmpty) return false;
@@ -129,6 +191,9 @@ class DriverService {
       final Map<String, dynamic> payload = {
         'status': status,
         if (reason != null) 'reason': reason,
+        if (fileUrl != null && fileUrl.isNotEmpty) 'fileUrl': fileUrl,
+        if (verifiedLatitude != null) 'verifiedLatitude': verifiedLatitude,
+        if (verifiedLongitude != null) 'verifiedLongitude': verifiedLongitude,
       };
 
       final response = await http.put(
@@ -210,9 +275,18 @@ class DriverService {
 
   /// Confirm Route Complete & Finish Shift (POST /routes/:id/complete)
   static Future<bool> completeRoute(String routeId) async {
+    final res = await completeRouteWithDetail(routeId);
+    return res.success;
+  }
+
+  /// Confirm Route Complete returning both success flag and optional server message
+  static Future<({bool success, String? message})> completeRouteWithDetail(
+      String routeId) async {
     try {
       final token = await AuthService.getToken();
-      if (token == null || token.isEmpty) return false;
+      if (token == null || token.isEmpty) {
+        return (success: false, message: 'Phiên đăng nhập đã hết hạn');
+      }
 
       final url = Uri.parse(ApiConstants.routeComplete(routeId));
       final response = await http.post(
@@ -225,14 +299,21 @@ class DriverService {
       );
 
       debugPrint('📡 [DriverService] Confirm complete route ($routeId): ${response.statusCode}');
-      if (response.statusCode == 200) {
-        final body = jsonDecode(response.body);
-        return body['success'] == true;
-      }
+      Map<String, dynamic>? body;
+      try {
+        final decoded = jsonDecode(response.body);
+        if (decoded is Map<String, dynamic>) {
+          body = decoded;
+        }
+      } catch (_) {}
+
+      final bool ok = response.statusCode == 200 && body?['success'] == true;
+      final String? msg = body?['message']?.toString();
+      return (success: ok, message: msg);
     } catch (e) {
-      debugPrint('💥 [DriverService] Lỗi completeRoute: $e');
+      debugPrint('💥 [DriverService] Lỗi completeRouteWithDetail: $e');
+      return (success: false, message: 'Không thể kết nối máy chủ để hoàn thành chuyến');
     }
-    return false;
   }
 
   /// Reject Assigned Route with reason (POST /routes/:id/reject)
@@ -510,5 +591,33 @@ class DriverService {
       debugPrint('⚠️ [Goong Steps API] Error: $e');
     }
     return [];
+  }
+
+  /// Fetch full RouteModel with coordinates, cumulative distances and structured steps from Goong Maps
+  static Future<RouteModel?> fetchGoongRouteModel({
+    required LatLng origin,
+    required LatLng destination,
+    double? heading,
+  }) async {
+    try {
+      final String originStr = '${origin.latitude},${origin.longitude}';
+      final String destStr = '${destination.latitude},${destination.longitude}';
+      final String urlStr =
+          'https://rsapi.goong.io/Direction?origin=$originStr&destination=$destStr&vehicle=bike&api_key=$goongApiKey';
+
+      debugPrint('🗺️ [Goong RouteModel API] Requesting route: $urlStr');
+      final response = await http.get(Uri.parse(urlStr)).timeout(const Duration(seconds: 6));
+      if (response.statusCode == 200) {
+        final body = jsonDecode(response.body);
+        final route = PolylineCodec.parseGoongDirections(body);
+        if (route.isNotEmpty) {
+          debugPrint('🗺️ [Goong RouteModel] Fetched route: ${route.points.length} points, ${route.steps.length} steps, ${route.totalMeters.toStringAsFixed(0)}m');
+          return route;
+        }
+      }
+    } catch (e) {
+      debugPrint('⚠️ [Goong RouteModel API] Error: $e');
+    }
+    return null;
   }
 }

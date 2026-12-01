@@ -1,5 +1,12 @@
 import swaggerJsdoc from 'swagger-jsdoc';
 
+const isProduction = process.env.NODE_ENV === 'production';
+const isCompiled = __filename.endsWith('.js');
+
+const apis = isProduction || isCompiled
+  ? ['./dist/routes/*.js', './dist/routes/**/*.js']
+  : ['./src/routes/*.ts', './src/routes/**/*.ts'];
+
 const options: swaggerJsdoc.Options = {
   definition: {
     openapi: '3.0.0',
@@ -24,7 +31,9 @@ const options: swaggerJsdoc.Options = {
       { name: 'Orders', description: 'Tạo đơn hàng, tra cứu vận đơn, tính phí cước và xử lý kiện hàng' },
       { name: 'Drivers', description: 'Quản lý hồ sơ tài xế và phân bổ phương tiện' },
       { name: 'Routing', description: 'Định tuyến tự động bằng thuật toán AI và thủ công' },
-      { name: 'Settings', description: 'Các cấu hình tham số hệ thống' }
+      { name: 'Settings', description: 'Các cấu hình tham số hệ thống' },
+      { name: 'COD Reconciliation', description: 'Quản lý thu hộ COD, lập phiếu nộp tiền, kiểm đếm xác nhận và đối soát công nợ' },
+      { name: 'ZaloPay Gateway', description: 'Cổng thanh toán ZaloPay Gateway v2: Tạo QR/Redirect thanh toán, Webhook IPN, tra cứu trạng thái và hoàn tiền' }
     ],
     components: {
       securitySchemes: {
@@ -42,12 +51,7 @@ const options: swaggerJsdoc.Options = {
       },
     ],
   },
-  apis: [
-    './src/routes/*.ts',
-    './src/routes/**/*.ts',
-    './dist/routes/*.js',
-    './dist/routes/**/*.js',
-  ],
+  apis,
 };
 
 export const swaggerSpec = swaggerJsdoc(options);

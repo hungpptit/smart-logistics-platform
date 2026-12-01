@@ -25,7 +25,14 @@ async function resetAllTestData() {
     await prisma.route.deleteMany({});
     await prisma.routeOptimization.deleteMany({});
 
-    // 3. Xóa OrderStatusHistory, OrderPayment, Package, Order
+    // 3. Xóa dữ liệu Thanh toán & Đối soát COD (RefundTransaction, PaymentTransaction, CodRemittanceItem, CodRemittance)
+    console.log('  ❌ Xóa RefundTransaction, PaymentTransaction, CodRemittanceItem, CodRemittance...');
+    await prisma.refundTransaction.deleteMany({});
+    await prisma.paymentTransaction.deleteMany({});
+    await prisma.codRemittanceItem.deleteMany({});
+    await prisma.codRemittance.deleteMany({});
+
+    // 4. Xóa OrderStatusHistory, OrderPayment, Package, Order
     console.log('  ❌ Xóa OrderStatusHistory, OrderPayment, Package, Order...');
     await prisma.orderStatusHistory.deleteMany({});
     await prisma.orderPayment.deleteMany({});
