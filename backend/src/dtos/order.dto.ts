@@ -1,6 +1,6 @@
 import { IsString, IsOptional, IsUUID, IsEnum, IsNumber, IsBoolean, ValidateNested, IsNotEmpty, IsArray } from 'class-validator';
 import { Type } from 'class-transformer';
-import { FeePayer, PaymentMethod, OrderStatus, PickupType } from '@prisma/client';
+import { FeePayer, PaymentMethod, OrderStatus, PickupType, ShippingPaymentTiming } from '@prisma/client';
 
 export class OrderAddressDto {
   @IsString({ message: 'Địa chỉ dòng 1 không được để trống' })
@@ -131,6 +131,12 @@ export class CreateOrderDto {
 
   @IsEnum(FeePayer, { message: 'Người chịu phí không hợp lệ (SENDER hoặc RECEIVER)' })
   feePayer!: FeePayer;
+
+  @IsEnum(ShippingPaymentTiming, {
+    message: 'Thời điểm thanh toán cước không hợp lệ (PREPAID, ON_PICKUP hoặc ON_DELIVERY)',
+  })
+  @IsOptional()
+  shippingPaymentTiming?: ShippingPaymentTiming;
 
   @IsEnum(PaymentMethod, { message: 'Phương thức thanh toán không hợp lệ' })
   paymentMethod!: PaymentMethod;
