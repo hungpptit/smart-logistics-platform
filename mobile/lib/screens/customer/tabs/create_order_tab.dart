@@ -11,9 +11,11 @@ import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_typography.dart';
 import '../../../core/theme/app_styles.dart';
 import '../../../core/utils/currency_formatter.dart';
+import '../../../core/utils/payment_eligibility.dart';
 import '../../../services/location_service.dart';
 import '../../../services/order_service.dart';
 import '../../../services/auth_service.dart';
+import '../../../widgets/zalopay_payment_dialog.dart';
 import 'create_order/order_step_indicator.dart';
 import 'create_order/form_section_header.dart';
 import 'create_order/service_option_card.dart';
@@ -873,6 +875,62 @@ class _CreateOrderTabState extends State<CreateOrderTab> {
                     ),
                   ),
                   const SizedBox(height: 24.0),
+
+                  if (orderData is Map<String, dynamic> &&
+                      canPrepayShipping(orderData)) ...[
+                    SizedBox(
+                      width: double.infinity,
+                      height: 50.0,
+                      child: ElevatedButton.icon(
+                        onPressed: () async {
+                          final orderId = (orderData['id'] ?? '').toString();
+                          if (orderId.isEmpty) return;
+                          final navigator = Navigator.of(context);
+                          final messenger = ScaffoldMessenger.of(this.context);
+                          navigator.pop();
+                          final paid = await showZaloPayPaymentDialog(
+                            context: this.context,
+                            orderId: orderId,
+                            orderCode: generatedOrderCode,
+                            transactionType: 'PREPAY_SHIPPING',
+                            expectedAmount: _totalCost,
+                          );
+                          if (!mounted) return;
+                          if (paid == true) {
+                            messenger.showSnackBar(
+                              const SnackBar(
+                                content: Text('Thanh toán cước qua ZaloPay thành công!'),
+                                backgroundColor: Color(0xFF16A34A),
+                              ),
+                            );
+                          }
+                          widget.onOrderCreated();
+                        },
+                        icon: const Icon(
+                          Icons.account_balance_wallet_rounded,
+                          color: AppColors.pureWhite,
+                          size: 20.0,
+                        ),
+                        label: Text(
+                          'THANH TOÁN ZALOPAY NGAY',
+                          style: AppTypography.button.copyWith(
+                            color: AppColors.pureWhite,
+                            fontWeight: FontWeight.bold,
+                            letterSpacing: 0.5,
+                          ),
+                        ),
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: const Color(0xFF0068FF),
+                          foregroundColor: AppColors.pureWhite,
+                          elevation: 0,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12.0),
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 10.0),
+                  ],
 
                   SizedBox(
                     width: double.infinity,
