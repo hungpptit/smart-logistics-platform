@@ -2,6 +2,7 @@ import {
   PrismaClient,
   Prisma,
   CodCollectionStatus,
+  CashCollectionSource,
   RemittanceStatus,
   GatewayProvider,
   TransactionType,
@@ -25,6 +26,7 @@ import {
   isDriverAssignedToOrder,
 } from '../utils/order-access.util';
 import { resolveCashCollectionInput } from '../utils/payment-collection.util';
+import { isCodSettleable } from '../utils/cod-settlement.util';
 import {
   CollectCodDto,
   CreateRemittanceDto,
@@ -265,7 +267,8 @@ export class CodService {
   }
 
   /**
-   * 2. SHIPPER XEM SỐ DƯ COD ĐANG CẦM TRÊN TAY (GET /cod/my-balance)
+   * 2. SHIPPER XEM SỐ DƯ TIỀN MẶT ĐANG CẦM TRÊN TAY (COD + Cước thu hộ) (GET /cod/my-balance)
+   * Chỉ đọc trực tiếp từ codCollectedByDriverId & shippingCollectedByDriverId (không suy đoán qua routeStops).
    */
   public async getMyBalance(userId: string) {
     const staff = await prisma.staff.findUnique({
@@ -277,27 +280,32 @@ export class CodService {
       throw new ForbiddenException('Tài khoản của bạn không có hồ sơ tài xế');
     }
 
-    // 2.1. Tìm tất cả đơn hàng COLLECTED mà shipper đang giữ (không có remittance hoặc remittance không PENDING)
+    // 2.1. Tìm tất cả khoản tiền mặt COD hoặc CƯỚC đang do đúng tài xế này giữ
+    // (trạng thái COLLECTED và chưa nằm trong phiếu PENDING cho thành phần tương ứng)
     const holdingPayments = await prisma.orderPayment.findMany({
       where: {
-        codCollectionStatus: CodCollectionStatus.COLLECTED,
         OR: [
-          { remittanceId: null },
-          { remittance: { status: { not: RemittanceStatus.PENDING } } },
-        ],
-        order: {
-          routeStops: {
-            some: {
-              route: {
-                driverVehicleAssignment: {
-                  driverId: staff.id,
-                },
-              },
-            },
+          {
+            codCollectionStatus: CodCollectionStatus.COLLECTED,
+            codCollectedByDriverId: staff.id,
+            OR: [
+              { remittanceId: null },
+              { remittance: { status: { not: RemittanceStatus.PENDING } } },
+            ],
           },
-        },
+          {
+            shippingCollectionStatus: CodCollectionStatus.COLLECTED,
+            shippingCollectedByDriverId: staff.id,
+            OR: [
+              { shippingRemittanceId: null },
+              { shippingRemittance: { status: { not: RemittanceStatus.PENDING } } },
+            ],
+          },
+        ],
       },
       include: {
+        remittance: { select: { id: true, status: true } },
+        shippingRemittance: { select: { id: true, status: true } },
         order: {
           select: {
             id: true,
@@ -310,14 +318,40 @@ export class CodService {
           },
         },
       },
-      orderBy: { codCollectedAt: 'desc' },
+      orderBy: [{ codCollectedAt: 'desc' }, { shippingCollectedAt: 'desc' }],
     });
 
-    // Tính tổng tiền đang cầm trên tay bằng Prisma.Decimal
-    let totalHoldingAmount = new Prisma.Decimal(0);
+    let totalHoldingCod = new Prisma.Decimal(0);
+    let totalHoldingShipping = new Prisma.Decimal(0);
+
     const holdingOrders = holdingPayments.map((p) => {
-      const amount = p.actualCodCollected || p.finalCodAmount;
-      totalHoldingAmount = totalHoldingAmount.plus(amount);
+      const isHoldingCod =
+        p.codCollectionStatus === CodCollectionStatus.COLLECTED &&
+        p.codCollectedByDriverId === staff.id &&
+        (!p.remittance || p.remittance.status !== RemittanceStatus.PENDING);
+
+      const isHoldingShipping =
+        p.shippingCollectionStatus === CodCollectionStatus.COLLECTED &&
+        p.shippingCollectedByDriverId === staff.id &&
+        (!p.shippingRemittance || p.shippingRemittance.status !== RemittanceStatus.PENDING);
+
+      const codAmount = isHoldingCod
+        ? new Prisma.Decimal(p.actualCodCollected ?? p.finalCodAmount)
+        : new Prisma.Decimal(0);
+      const shippingAmount = isHoldingShipping
+        ? new Prisma.Decimal(
+            p.actualShippingCollected ??
+              new Prisma.Decimal(p.finalShippingFee).plus(p.finalInsuranceFee)
+          )
+        : new Prisma.Decimal(0);
+
+      totalHoldingCod = totalHoldingCod.plus(codAmount);
+      totalHoldingShipping = totalHoldingShipping.plus(shippingAmount);
+
+      const holdingComponents: Array<'COD' | 'SHIPPING'> = [];
+      if (isHoldingCod) holdingComponents.push('COD');
+      if (isHoldingShipping) holdingComponents.push('SHIPPING');
+
       return {
         orderId: p.orderId,
         orderCode: p.order.orderCode,
@@ -327,9 +361,20 @@ export class CodService {
         finalCodAmount: p.finalCodAmount,
         actualCodCollected: p.actualCodCollected,
         codCollectedAt: p.codCollectedAt,
-        note: p.codCollectionNote,
+        finalShippingFee: p.finalShippingFee,
+        finalInsuranceFee: p.finalInsuranceFee,
+        actualShippingCollected: p.actualShippingCollected,
+        shippingCollectedAt: p.shippingCollectedAt,
+        shippingCollectionNote: p.shippingCollectionNote,
+        codAmount,
+        shippingAmount,
+        totalAmount: codAmount.plus(shippingAmount),
+        holdingComponents,
+        note: p.codCollectionNote || p.shippingCollectionNote || null,
       };
     });
+
+    const totalHoldingAmount = totalHoldingCod.plus(totalHoldingShipping);
 
     // 2.2. Tìm số tiền đang nằm trong các phiếu PENDING chờ duyệt
     const pendingRemittances = await prisma.codRemittance.findMany({
@@ -365,6 +410,8 @@ export class CodService {
           : null,
       },
       summary: {
+        totalHoldingCod,
+        totalHoldingShipping,
         totalHoldingAmount,
         holdingOrdersCount: holdingOrders.length,
         pendingRemittanceAmount,
@@ -1192,12 +1239,48 @@ export class CodService {
   }
 
   /**
+   * Helper khởi tạo entry trong shipperMap cho getCodReport
+   */
+  private static ensureShipperReportEntry(
+    shipperMap: Record<string, any>,
+    driver: { id: string; fullName: string; employeeCode: string; phone: string }
+  ) {
+    if (!shipperMap[driver.id]) {
+      shipperMap[driver.id] = {
+        shipperId: driver.id,
+        fullName: driver.fullName,
+        employeeCode: driver.employeeCode,
+        phone: driver.phone,
+        holdingAmount: new Prisma.Decimal(0),
+        inRemittanceAmount: new Prisma.Decimal(0),
+        remittedAmount: new Prisma.Decimal(0),
+        shippingHoldingAmount: new Prisma.Decimal(0),
+        shippingInRemittanceAmount: new Prisma.Decimal(0),
+        shippingRemittedAmount: new Prisma.Decimal(0),
+        difference: new Prisma.Decimal(0),
+        ordersCount: 0,
+        autoFallbackCount: 0,
+      };
+    }
+    return shipperMap[driver.id];
+  }
+
+  /**
    * 8. BÁO CÁO CÔNG NỢ COD TOÀN HỆ THỐNG (GET /cod/report) - Dành cho ADMIN
    * Báo cáo COD CHỈ ĐỌC TỪ BẢNG OrderPayment.
    */
   public async getCodReport(query: CodReportQueryDto) {
     const paymentWhere: Prisma.OrderPaymentWhereInput = {
-      finalCodAmount: { gt: 0 },
+      OR: [
+        { finalCodAmount: { gt: 0 } },
+        {
+          shippingCollectionStatus: {
+            in: [CodCollectionStatus.COLLECTED, CodCollectionStatus.REMITTED],
+          },
+        },
+        { codCollectionSource: CashCollectionSource.AUTO_FALLBACK },
+        { shippingCollectionSource: CashCollectionSource.AUTO_FALLBACK },
+      ],
     };
 
     if (query.facilityId) {
@@ -1217,7 +1300,20 @@ export class CodService {
       where: paymentWhere,
       include: {
         transactions: true,
+        codCollectedByDriver: {
+          select: { id: true, fullName: true, employeeCode: true, phone: true },
+        },
+        shippingCollectedByDriver: {
+          select: { id: true, fullName: true, employeeCode: true, phone: true },
+        },
         remittance: {
+          include: {
+            facility: {
+              select: { id: true, facilityCode: true, facilityName: true },
+            },
+          },
+        },
+        shippingRemittance: {
           include: {
             facility: {
               select: { id: true, facilityCode: true, facilityName: true },
@@ -1249,115 +1345,202 @@ export class CodService {
       },
     });
 
-    // Thống kê tổng quan
+    // Thống kê tổng quan COD
+    let totalOrdersWithCod = 0;
     let totalPendingCollection = new Prisma.Decimal(0); // Chưa thu (PENDING_COLLECTION)
     let totalHolding = new Prisma.Decimal(0);           // Shipper đang giữ (COLLECTED và không PENDING)
     let totalInRemittance = new Prisma.Decimal(0);      // Chờ duyệt nộp (COLLECTED & remittance.status == PENDING)
     let remittedCash = new Prisma.Decimal(0);           // Đã nộp tiền mặt vào quỹ qua phiếu nộp
     let paidOnline = new Prisma.Decimal(0);             // Thanh toán trực tuyến qua ZaloPay (ZALOPAY_ONLINE)
     let totalOrderDifference = new Prisma.Decimal(0);   // Tổng (actualCodCollected - finalCodAmount)
-    let autoFallbackCount = 0;                          // Số đơn hàng thu COD qua fallback tự động cần kiểm tra
+    let autoFallbackCount = 0;                          // Số đơn thu tiền qua AUTO_FALLBACK cần kiểm tra
+    let codSettleableCount = 0;                         // Số đơn COD đủ điều kiện đối soát trả Shop (Phase C)
+
+    // Thống kê tổng quan tiền mặt CƯỚC vận chuyển
+    let totalShippingHolding = new Prisma.Decimal(0);
+    let totalShippingInRemittance = new Prisma.Decimal(0);
+    let remittedShippingCash = new Prisma.Decimal(0);
+    let shippingAutoFallbackCount = 0;
 
     // Nhóm theo Shipper và Bưu cục
     const shipperMap: Record<string, any> = {};
     const facilityMap: Record<string, any> = {};
 
     for (const p of allPayments) {
-      if (p.codCollectionNote && p.codCollectionNote.includes('AUTO_FALLBACK')) {
+      const hasCod = new Prisma.Decimal(p.finalCodAmount).gt(0);
+      if (hasCod) {
+        totalOrdersWithCod++;
+      }
+
+      if (isCodSettleable(p)) {
+        codSettleableCount++;
+      }
+
+      const isCodFallback =
+        p.codCollectionSource === CashCollectionSource.AUTO_FALLBACK ||
+        Boolean(p.codCollectionNote && p.codCollectionNote.includes('AUTO_FALLBACK'));
+      const isShippingFallback =
+        p.shippingCollectionSource === CashCollectionSource.AUTO_FALLBACK ||
+        Boolean(p.shippingCollectionNote && p.shippingCollectionNote.includes('AUTO_FALLBACK'));
+
+      if (isCodFallback || isShippingFallback) {
         autoFallbackCount++;
       }
-
-      const amount = p.actualCodCollected || p.finalCodAmount;
-      const isPendingRemittance = Boolean(p.remittance && p.remittance.status === RemittanceStatus.PENDING);
-
-      if (p.codCollectionStatus === CodCollectionStatus.PENDING_COLLECTION) {
-        totalPendingCollection = totalPendingCollection.plus(amount);
-      } else if (p.codCollectionStatus === CodCollectionStatus.COLLECTED) {
-        if (isPendingRemittance) {
-          totalInRemittance = totalInRemittance.plus(amount);
-        } else {
-          totalHolding = totalHolding.plus(amount);
-        }
-      } else if (p.codCollectionStatus === CodCollectionStatus.REMITTED) {
-        // paidOnline chỉ tính đơn có PaymentTransaction transactionType = COD_COLLECTION, status = SUCCESS, gateway ZALOPAY
-        // Bỏ điều kiện paymentMethod === 'ZALOPAY', vì đơn trả cước qua ZaloPay nhưng thu COD tiền mặt sẽ bị tính nhầm.
-        const isZaloPayOnlineCod = p.transactions?.some(
-          (t) =>
-            t.transactionType === TransactionType.COD_COLLECTION &&
-            t.transactionStatus === TransactionStatus.SUCCESS &&
-            t.gatewayProvider === GatewayProvider.ZALOPAY
-        );
-
-        if (isZaloPayOnlineCod) {
-          paidOnline = paidOnline.plus(amount);
-        } else {
-          remittedCash = remittedCash.plus(amount);
-        }
+      if (isShippingFallback) {
+        shippingAutoFallbackCount++;
       }
 
-      // Tính chênh lệch thu tiền đơn hàng: (actualCodCollected - finalCodAmount)
-      if (p.actualCodCollected !== null && p.actualCodCollected !== undefined) {
-        const orderDiff = new Prisma.Decimal(p.actualCodCollected).minus(new Prisma.Decimal(p.finalCodAmount));
-        totalOrderDifference = totalOrderDifference.plus(orderDiff);
-      }
-
-      // Tìm Shipper phụ trách đơn hàng này
-      const assignedDriver = p.order.routeStops.find(
+      const legacyRouteDriver = p.order.routeStops.find(
         (rs) => rs.route?.driverVehicleAssignment?.driver
       )?.route?.driverVehicleAssignment?.driver;
 
-      if (assignedDriver) {
-        if (!shipperMap[assignedDriver.id]) {
-          shipperMap[assignedDriver.id] = {
-            shipperId: assignedDriver.id,
-            fullName: assignedDriver.fullName,
-            employeeCode: assignedDriver.employeeCode,
-            phone: assignedDriver.phone,
-            holdingAmount: new Prisma.Decimal(0),
-            inRemittanceAmount: new Prisma.Decimal(0),
-            remittedAmount: new Prisma.Decimal(0),
-            difference: new Prisma.Decimal(0),
-            ordersCount: 0,
-          };
-        }
+      const codDriver =
+        p.codCollectedByDriver ?? (p.codCollectedByDriverId === null ? legacyRouteDriver : undefined);
+      const shippingDriver =
+        p.shippingCollectedByDriver ??
+        (p.shippingCollectedByDriverId === null ? legacyRouteDriver : undefined);
 
-        const sData = shipperMap[assignedDriver.id];
-        sData.ordersCount++;
-        if (p.codCollectionStatus === CodCollectionStatus.COLLECTED) {
+      const fallbackTrackedDrivers = new Set<string>();
+      const countedOrderDrivers = new Set<string>();
+
+      if (hasCod) {
+        const amount = p.actualCodCollected || p.finalCodAmount;
+        const isPendingRemittance = Boolean(
+          p.remittance && p.remittance.status === RemittanceStatus.PENDING
+        );
+
+        if (p.codCollectionStatus === CodCollectionStatus.PENDING_COLLECTION) {
+          totalPendingCollection = totalPendingCollection.plus(amount);
+        } else if (p.codCollectionStatus === CodCollectionStatus.COLLECTED) {
           if (isPendingRemittance) {
-            sData.inRemittanceAmount = sData.inRemittanceAmount.plus(amount);
+            totalInRemittance = totalInRemittance.plus(amount);
           } else {
-            sData.holdingAmount = sData.holdingAmount.plus(amount);
+            totalHolding = totalHolding.plus(amount);
           }
         } else if (p.codCollectionStatus === CodCollectionStatus.REMITTED) {
-          sData.remittedAmount = sData.remittedAmount.plus(amount);
+          const isZaloPayOnlineCod = p.transactions?.some(
+            (t) =>
+              t.transactionType === TransactionType.COD_COLLECTION &&
+              t.transactionStatus === TransactionStatus.SUCCESS &&
+              t.gatewayProvider === GatewayProvider.ZALOPAY
+          );
+
+          if (isZaloPayOnlineCod) {
+            paidOnline = paidOnline.plus(amount);
+          } else {
+            remittedCash = remittedCash.plus(amount);
+          }
+        }
+
+        if (p.actualCodCollected !== null && p.actualCodCollected !== undefined) {
+          const orderDiff = new Prisma.Decimal(p.actualCodCollected).minus(
+            new Prisma.Decimal(p.finalCodAmount)
+          );
+          totalOrderDifference = totalOrderDifference.plus(orderDiff);
+        }
+
+        if (codDriver) {
+          const sData = CodService.ensureShipperReportEntry(shipperMap, codDriver);
+          if (!countedOrderDrivers.has(codDriver.id)) {
+            sData.ordersCount++;
+            countedOrderDrivers.add(codDriver.id);
+          }
+          if (isCodFallback && !fallbackTrackedDrivers.has(codDriver.id)) {
+            sData.autoFallbackCount++;
+            fallbackTrackedDrivers.add(codDriver.id);
+          }
+
+          if (p.codCollectionStatus === CodCollectionStatus.COLLECTED) {
+            if (isPendingRemittance) {
+              sData.inRemittanceAmount = sData.inRemittanceAmount.plus(amount);
+            } else {
+              sData.holdingAmount = sData.holdingAmount.plus(amount);
+            }
+          } else if (p.codCollectionStatus === CodCollectionStatus.REMITTED) {
+            sData.remittedAmount = sData.remittedAmount.plus(amount);
+          }
+        }
+
+        const fac = p.remittance?.facility || p.order.destinationFacility;
+        if (fac) {
+          if (!facilityMap[fac.id]) {
+            facilityMap[fac.id] = {
+              facilityId: fac.id,
+              facilityCode: fac.facilityCode,
+              facilityName: fac.facilityName,
+              holdingAmount: new Prisma.Decimal(0),
+              inRemittanceAmount: new Prisma.Decimal(0),
+              remittedAmount: new Prisma.Decimal(0),
+              ordersCount: 0,
+            };
+          }
+          const fData = facilityMap[fac.id];
+          fData.ordersCount++;
+          if (p.codCollectionStatus === CodCollectionStatus.COLLECTED) {
+            if (isPendingRemittance) {
+              fData.inRemittanceAmount = fData.inRemittanceAmount.plus(amount);
+            } else {
+              fData.holdingAmount = fData.holdingAmount.plus(amount);
+            }
+          } else if (p.codCollectionStatus === CodCollectionStatus.REMITTED) {
+            fData.remittedAmount = fData.remittedAmount.plus(amount);
+          }
         }
       }
 
-      // Nhóm theo Bưu cục (Đổi tên collectedAmount -> holdingAmount / inRemittanceAmount giống byShipper)
-      const fac = p.remittance?.facility || p.order.destinationFacility;
-      if (fac) {
-        if (!facilityMap[fac.id]) {
-          facilityMap[fac.id] = {
-            facilityId: fac.id,
-            facilityCode: fac.facilityCode,
-            facilityName: fac.facilityName,
-            holdingAmount: new Prisma.Decimal(0),
-            inRemittanceAmount: new Prisma.Decimal(0),
-            remittedAmount: new Prisma.Decimal(0),
-            ordersCount: 0,
-          };
-        }
-        const fData = facilityMap[fac.id];
-        fData.ordersCount++;
-        if (p.codCollectionStatus === CodCollectionStatus.COLLECTED) {
-          if (isPendingRemittance) {
-            fData.inRemittanceAmount = fData.inRemittanceAmount.plus(amount);
+      // Tổng hợp thêm tiền mặt CƯỚC vận chuyển nếu có thu / fallback
+      const hasShippingCash =
+        p.shippingCollectionStatus === CodCollectionStatus.COLLECTED ||
+        p.shippingCollectionStatus === CodCollectionStatus.REMITTED;
+
+      if (hasShippingCash || isShippingFallback) {
+        const shipAmount = new Prisma.Decimal(
+          p.actualShippingCollected ??
+            new Prisma.Decimal(p.finalShippingFee).plus(p.finalInsuranceFee)
+        );
+        const isPendingShipRemit = Boolean(
+          p.shippingRemittance && p.shippingRemittance.status === RemittanceStatus.PENDING
+        );
+
+        if (p.shippingCollectionStatus === CodCollectionStatus.COLLECTED) {
+          if (isPendingShipRemit) {
+            totalShippingInRemittance = totalShippingInRemittance.plus(shipAmount);
           } else {
-            fData.holdingAmount = fData.holdingAmount.plus(amount);
+            totalShippingHolding = totalShippingHolding.plus(shipAmount);
           }
-        } else if (p.codCollectionStatus === CodCollectionStatus.REMITTED) {
-          fData.remittedAmount = fData.remittedAmount.plus(amount);
+        } else if (p.shippingCollectionStatus === CodCollectionStatus.REMITTED) {
+          const isZaloPayOnlineShip = p.transactions?.some(
+            (t) =>
+              t.transactionType === TransactionType.PREPAY_SHIPPING &&
+              t.transactionStatus === TransactionStatus.SUCCESS &&
+              t.gatewayProvider === GatewayProvider.ZALOPAY
+          );
+          if (!isZaloPayOnlineShip) {
+            remittedShippingCash = remittedShippingCash.plus(shipAmount);
+          }
+        }
+
+        if (shippingDriver) {
+          const sData = CodService.ensureShipperReportEntry(shipperMap, shippingDriver);
+          if (!countedOrderDrivers.has(shippingDriver.id)) {
+            sData.ordersCount++;
+            countedOrderDrivers.add(shippingDriver.id);
+          }
+          if (isShippingFallback && !fallbackTrackedDrivers.has(shippingDriver.id)) {
+            sData.autoFallbackCount++;
+            fallbackTrackedDrivers.add(shippingDriver.id);
+          }
+
+          if (p.shippingCollectionStatus === CodCollectionStatus.COLLECTED) {
+            if (isPendingShipRemit) {
+              sData.shippingInRemittanceAmount =
+                sData.shippingInRemittanceAmount.plus(shipAmount);
+            } else {
+              sData.shippingHoldingAmount = sData.shippingHoldingAmount.plus(shipAmount);
+            }
+          } else if (p.shippingCollectionStatus === CodCollectionStatus.REMITTED) {
+            sData.shippingRemittedAmount = sData.shippingRemittedAmount.plus(shipAmount);
+          }
         }
       }
     }
@@ -1396,8 +1579,9 @@ export class CodService {
 
     return {
       overview: {
-        totalOrdersWithCod: allPayments.length,
+        totalOrdersWithCod,
         autoFallbackCount,
+        codSettleableCount,
         totalPendingCollection,
         totalHolding,
         totalInRemittance,
@@ -1405,6 +1589,12 @@ export class CodService {
         remittedCash,
         paidOnline,
         totalNetCollected: totalHolding.plus(totalInRemittance).plus(totalRemitted),
+        shippingSummary: {
+          totalHolding: totalShippingHolding,
+          totalInRemittance: totalShippingInRemittance,
+          remittedCash: remittedShippingCash,
+          autoFallbackCount: shippingAutoFallbackCount,
+        },
         totalDifference: {
           orderDifference: totalOrderDifference,
           remittanceDifference: totalRemittanceDifference,
