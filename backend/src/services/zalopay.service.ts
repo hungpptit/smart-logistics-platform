@@ -103,11 +103,10 @@ export class ZaloPayService {
    * Sinh mã merchant_trans_code (app_trans_id) duy nhất: YYMMDD_orderCode_random
    * ZaloPay quy định app_trans_id phải bắt đầu bằng YYMMDD_
    */
-  public static generateAppTransId(orderCode: string): string {
+  public static generateAppTransId(_orderCode?: string): string {
     const yymmdd = this.getYYMMDD();
-    const cleanOrderCode = orderCode.replace(/[^a-zA-Z0-9]/g, '').slice(-8);
-    const random = Math.floor(1000 + Math.random() * 9000);
-    return `${yymmdd}_${cleanOrderCode}_${random}`;
+    const random = Math.floor(100000 + Math.random() * 900000);
+    return `${yymmdd}_${random}`;
   }
 
   /**
@@ -375,11 +374,16 @@ export class ZaloPayService {
       },
     ]);
 
-    const orderDesc = description || (
+    const rawDesc = description || (
       transactionType === TransactionType.PREPAY_SHIPPING
         ? `Thanh toan cuoc van chuyen don ${order.orderCode}`
         : `Thanh toan truc tuyen COD don ${order.orderCode}`
     );
+    const orderDesc = rawDesc
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/đ/g, 'd')
+      .replace(/Đ/g, 'D');
 
     // 1.4. Tính chữ ký số HMAC-SHA256 với key1 theo tài liệu chính thức ZaloPay v2
     // Công thức: app_id|app_trans_id|app_user|amount|app_time|embed_data|item
