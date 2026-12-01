@@ -65,6 +65,11 @@ class ApiConstants {
   static String get calculatePricing => '${AppConfig.baseUrl}/orders/calculate-pricing';
   static String payOrder(String id) => '${AppConfig.baseUrl}/orders/$id/pay';
 
+  // ZaloPay Gateway Endpoints
+  static String get zalopayCreate => '${AppConfig.baseUrl}/payments/zalopay/create';
+  static String zalopayQuery(String appTransId) =>
+      '${AppConfig.baseUrl}/payments/zalopay/query/${Uri.encodeComponent(appTransId)}';
+
   // Traffic Enforcement Camera Endpoints
   static String get trafficCameras => '${AppConfig.baseUrl}/cameras';
 
