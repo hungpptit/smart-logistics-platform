@@ -13,6 +13,12 @@ import {
   UNPICKED_BLOCKED_STATUSES,
 } from '../utils/pickup-handover.util';
 import { canPrepayShipping, resolveAndValidateShippingPaymentTiming } from '../utils/payment-eligibility';
+import {
+  assertImmutableCollectorDriverId,
+  getActiveAssignedDriverId,
+  isDriverAssignedToOrder,
+} from '../utils/order-access.util';
+import { resolveCashCollectionInput } from '../utils/payment-collection.util';
 
 export class OrderService {
   private geocodingService = new GeocodingService();
@@ -924,6 +930,46 @@ export class OrderService {
       }
     }
 
+    let callerDriverStaffId: string | null = null;
+    const isDriverCaller =
+      (userRoles.includes('SHIPPER') || userRoles.includes('DRIVER')) &&
+      !userRoles.includes('ADMIN') &&
+      !userRoles.includes('STAFF');
+
+    if (isDriverCaller) {
+      const driverStaff = await prisma.staff.findUnique({
+        where: { userId },
+        select: { id: true },
+      });
+      if (!driverStaff) {
+        throw new ForbiddenException('Tài khoản của bạn không có hồ sơ tài xế');
+      }
+
+      const requiredStopType =
+        dto.status === OrderStatus.PICKING ||
+        dto.status === OrderStatus.PICKED_UP ||
+        dto.status === OrderStatus.PICK_FAILED
+          ? RouteStopType.PICKUP
+          : dto.status === OrderStatus.OUT_FOR_DELIVERY ||
+              dto.status === OrderStatus.DELIVERED ||
+              dto.status === OrderStatus.DELIVERY_FAILED
+            ? RouteStopType.DELIVERY
+            : undefined;
+
+      const isAssigned = await isDriverAssignedToOrder(
+        prisma,
+        order.id,
+        driverStaff.id,
+        requiredStopType
+      );
+      if (!isAssigned) {
+        throw new ForbiddenException(
+          'Bạn không phải tài xế đang được phân công cho chặng xử lý của đơn hàng này'
+        );
+      }
+      callerDriverStaffId = driverStaff.id;
+    }
+
     let staffFacilityId: string | null = null;
 
     if (userRoles.includes('STAFF') && !userRoles.includes('ADMIN')) {
@@ -1058,43 +1104,50 @@ export class OrderService {
               `ℹ️ [Order DELIVERED] Đơn hàng ${order.orderCode} đã hoàn tất thanh toán COD trực tuyến (Status: REMITTED - Ghi chú: ${order.payment.codCollectionNote}). Giữ nguyên thông tin thanh toán, không fallback hay ghi đè tiền COD.`
             );
           } else if (order.payment.codCollectionStatus !== CodCollectionStatus.COLLECTED) {
-            // Đơn hàng chưa thu COD: Xử lý thu tiền COD và fallback nếu mobile chưa truyền
-            // TODO [Phase 4 - Mobile UI]: Khi App Flutter cập nhật popup xác nhận số tiền COD thực thu & chụp ảnh POD,
-            // request PUT /orders/:id/status sẽ bắt buộc truyền actualCodCollected. Tạm thời nếu app Flutter chưa truyền,
-            // fallback mặc định bằng finalCodAmount, ghi nhận codCollectionNote = "AUTO_FALLBACK" và log cảnh báo.
-            let actualAmount: Prisma.Decimal;
-            let noteToSave: string | null = null;
-            if (dto.actualCodCollected === undefined || dto.actualCodCollected === null) {
-              console.warn(
-                `⚠️ [COD Warning] Đơn hàng ${order.orderCode} (ID: ${order.id}) cập nhật DELIVERED nhưng không có actualCodCollected từ Mobile client. Tạm thời fallback = finalCodAmount (${finalCod.toString()} đ), đánh dấu AUTO_FALLBACK. TODO Phase 4: Bắt buộc từ mobile app.`
-              );
-              actualAmount = finalCod;
-              noteToSave = 'AUTO_FALLBACK';
-            } else {
-              actualAmount = new Prisma.Decimal(dto.actualCodCollected);
-              noteToSave = dto.codCollectionNote?.trim() || dto.reason?.trim() || null;
-            }
-
-            if (actualAmount.lt(0)) {
-              throw new BadRequestException('Số tiền COD thực thu không được nhỏ hơn 0');
-            }
-
-            if (noteToSave !== 'AUTO_FALLBACK' && !actualAmount.equals(finalCod) && (!dto.codCollectionNote?.trim()) && (!dto.reason?.trim())) {
-              throw new BadRequestException(
-                `Số tiền thực thu (${actualAmount.toString()} đ) khác với giá trị COD trên đơn (${finalCod.toString()} đ), bắt buộc phải có ghi chú (codCollectionNote) giải trình.`
+            if (callerDriverStaffId) {
+              assertImmutableCollectorDriverId(
+                order.payment.codCollectedByDriverId,
+                callerDriverStaffId,
+                'tiền thu hộ COD'
               );
             }
+
+            const resolved = resolveCashCollectionInput({
+              orderCode: order.orderCode,
+              orderId: order.id,
+              componentLabel: 'COD',
+              expectedAmount: finalCod,
+              actualAmount: dto.actualCodCollected,
+              note: dto.codCollectionNote,
+              fallbackReason: dto.reason,
+            });
+
+            const collectorId = order.payment.codCollectedByDriverId
+              ? undefined
+              : ((callerDriverStaffId ??
+                  (await getActiveAssignedDriverId(tx, order.id, RouteStopType.DELIVERY))) ??
+                undefined);
 
             const updatePaymentRes = await tx.orderPayment.updateMany({
               where: {
                 id: order.payment.id,
                 version: order.payment.version,
+                ...(collectorId
+                  ? {
+                      OR: [
+                        { codCollectedByDriverId: null },
+                        { codCollectedByDriverId: collectorId },
+                      ],
+                    }
+                  : {}),
               },
               data: {
-                actualCodCollected: actualAmount,
+                actualCodCollected: resolved.actualAmount,
                 codCollectedAt: new Date(),
-                codCollectionNote: noteToSave,
+                codCollectionNote: resolved.note,
+                codCollectionSource: resolved.source,
                 codCollectionStatus: CodCollectionStatus.COLLECTED,
+                ...(collectorId ? { codCollectedByDriverId: collectorId } : {}),
                 version: { increment: 1 },
               },
             });

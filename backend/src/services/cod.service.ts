@@ -9,6 +9,8 @@ import {
   DeliveryResult,
   PaymentStatus,
   FeePayer,
+  RouteStopType,
+  RouteStatus,
 } from '@prisma/client';
 import { prisma } from '../config/prisma';
 import {
@@ -18,7 +20,11 @@ import {
   ConflictException,
 } from '../middlewares/error.middleware';
 import { UserPayload } from '../middlewares/auth.middleware';
-import { isDriverAssignedToOrder } from '../utils/order-access.util';
+import {
+  assertImmutableCollectorDriverId,
+  isDriverAssignedToOrder,
+} from '../utils/order-access.util';
+import { resolveCashCollectionInput } from '../utils/payment-collection.util';
 import {
   CollectCodDto,
   CreateRemittanceDto,
@@ -111,10 +117,14 @@ export class CodService {
       throw new BadRequestException('Đơn hàng không có thông tin thanh toán (OrderPayment)');
     }
 
-    // 1.3. Kiểm tra đơn hàng phải thuộc lộ trình được giao cho chính tài xế này
+    // 1.3. Kiểm tra đơn hàng phải thuộc lộ trình DELIVERY còn hiệu lực được phân công cho chính tài xế này tại thời điểm thu
     const isAssignedToDriver =
-      order.routeStops.some((rs) => rs.route?.driverVehicleAssignment?.driverId === staff.id) ||
-      (await isDriverAssignedToOrder(prisma, order.id, staff.id));
+      order.routeStops.some(
+        (rs) =>
+          rs.stopType === RouteStopType.DELIVERY &&
+          rs.route?.status !== RouteStatus.CANCELLED &&
+          rs.route?.driverVehicleAssignment?.driverId === staff.id
+      ) || (await isDriverAssignedToOrder(prisma, order.id, staff.id, RouteStopType.DELIVERY));
 
     if (!isAssignedToDriver) {
       throw new ForbiddenException('Đơn hàng này không thuộc lộ trình giao hàng được phân công cho bạn');
@@ -131,6 +141,9 @@ export class CodService {
       throw new BadRequestException('Đơn hàng này không có tiền thu hộ COD (finalCodAmount = 0)');
     }
 
+    // Quy tắc bất biến: không ghi đè tài xế thu nếu đã ghi nhận trước đó
+    assertImmutableCollectorDriverId(order.payment.codCollectedByDriverId, staff.id, 'tiền thu hộ COD');
+
     // Kiểm tra trạng thái COD hiện tại
     if (
       order.payment.codCollectionStatus === CodCollectionStatus.COLLECTED ||
@@ -141,42 +154,44 @@ export class CodService {
       );
     }
 
-    // 1.6. Xác định số tiền thực thu
-    const actualAmount = dto.actualAmount !== undefined
-      ? new Prisma.Decimal(dto.actualAmount)
-      : finalCod;
-
-    if (actualAmount.lt(0)) {
-      throw new BadRequestException('Số tiền thực thu không được nhỏ hơn 0');
-    }
-
-    // Bắt buộc có note nếu thu lệch
-    if (!actualAmount.equals(finalCod)) {
-      if (!dto.note || !dto.note.trim()) {
-        throw new BadRequestException(
-          `Số tiền thực thu (${actualAmount.toString()}đ) khác với giá trị COD trên đơn (${finalCod.toString()}đ), bắt buộc phải nhập ghi chú (note) giải trình.`
-        );
-      }
-    }
+    // 1.6. Xác định số tiền thực thu & nguồn thu theo Feature Flag
+    const resolved = resolveCashCollectionInput({
+      orderCode: order.orderCode,
+      orderId: order.id,
+      componentLabel: 'COD',
+      expectedAmount: finalCod,
+      actualAmount: dto.actualAmount,
+      note: dto.note,
+    });
+    const actualAmount = resolved.actualAmount;
 
     // 1.7. Tìm routeStop giao hàng tương ứng
     const targetStop = order.routeStops.find(
-      (rs) => rs.orderId === order.id || rs.route?.driverVehicleAssignment?.driverId === staff.id
-    );
+      (rs) =>
+        rs.stopType === RouteStopType.DELIVERY &&
+        rs.route?.status !== RouteStatus.CANCELLED &&
+        rs.route?.driverVehicleAssignment?.driverId === staff.id
+    ) || order.routeStops.find((rs) => rs.orderId === order.id);
 
     // 1.8. Cập nhật trong CÙNG một prisma.$transaction
     return await prisma.$transaction(async (tx) => {
-      // a. Cập nhật OrderPayment (Optimistic locking qua version)
+      // a. Cập nhật OrderPayment (Optimistic locking + ghi codCollectedByDriverId đúng 1 lần)
       const updatePayment = await tx.orderPayment.updateMany({
         where: {
           id: order.payment!.id,
           version: order.payment!.version,
+          OR: [
+            { codCollectedByDriverId: null },
+            { codCollectedByDriverId: staff.id },
+          ],
         },
         data: {
           actualCodCollected: actualAmount,
           codCollectedAt: new Date(),
-          codCollectionNote: dto.note?.trim() || null,
+          codCollectionNote: resolved.note,
+          codCollectionSource: resolved.source,
           codCollectionStatus: CodCollectionStatus.COLLECTED,
+          ...(order.payment!.codCollectedByDriverId ? {} : { codCollectedByDriverId: staff.id }),
           version: { increment: 1 },
         },
       });
