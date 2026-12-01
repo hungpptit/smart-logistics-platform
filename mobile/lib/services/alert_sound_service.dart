@@ -6,7 +6,9 @@ enum NavAlertSoundType {
   speedAlert('speed_alert'),
   cameraAlert('camera_alert'),
   forbiddenAlert('forbidden_alert'),
-  turnCue('turn_cue');
+  turnCue('turn_cue'),
+  newOrderAlert('new_order_alert'),
+  newMessageAlert('new_message_alert');
 
   final String wireName;
   const NavAlertSoundType(this.wireName);
@@ -32,6 +34,7 @@ class AlertSoundService {
   Future<void> playAlert(
     NavAlertSoundType type, {
     bool vibrate = true,
+    bool loop = false,
   }) async {
     if (_testInvoker != null) {
       await _testInvoker!(type);
@@ -41,7 +44,8 @@ class AlertSoundService {
     if (vibrate) {
       try {
         if (type == NavAlertSoundType.speedAlert ||
-            type == NavAlertSoundType.forbiddenAlert) {
+            type == NavAlertSoundType.forbiddenAlert ||
+            type == NavAlertSoundType.newOrderAlert) {
           await HapticFeedback.heavyImpact();
         } else {
           await HapticFeedback.mediumImpact();
@@ -53,7 +57,7 @@ class AlertSoundService {
       try {
         await _channel.invokeMethod<bool>(
           'playAlert',
-          {'type': type.wireName},
+          {'type': type.wireName, 'loop': loop},
         );
         return;
       } catch (_) {

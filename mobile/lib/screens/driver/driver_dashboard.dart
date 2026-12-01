@@ -9,6 +9,7 @@ import '../../core/theme/app_typography.dart';
 import '../../core/theme/app_styles.dart';
 import '../../core/utils/app_snackbar.dart';
 import '../../core/constants/app_constants.dart';
+import '../../services/alert_sound_service.dart';
 import '../../services/auth_service.dart';
 import '../../services/driver_chat_service.dart';
 import '../../services/driver_service.dart';
@@ -100,6 +101,14 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
     });
   }
 
+  void _handleChatNewMessageSocket(Map<String, dynamic> payload) {
+    if (!mounted) return;
+    final bool isUser = payload['isUser'] == true ||
+        payload['role']?.toString().toUpperCase() == 'USER';
+    if (isUser) return;
+    AlertSoundService().playAlert(NavAlertSoundType.newMessageAlert, loop: false);
+  }
+
   Future<void> _refreshUnreadChatCount() async {
     final count = await DriverChatService.getUnreadCount();
     if (!mounted) return;
@@ -136,6 +145,7 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
     _initLocationService();
     SocketService().onRoutesUpdated(_handleRoutesUpdatedSocket);
     SocketService().onChatUnreadUpdated(_handleChatUnreadSocket);
+    SocketService().onChatNewMessage(_handleChatNewMessageSocket);
     _routeRefreshTimer = Timer.periodic(const Duration(seconds: 15), (_) {
       if (mounted && !_isDutyLoading) _initSocketAndFetchRoutes();
     });
@@ -156,6 +166,7 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
     _navigationEngine?.dispose();
     SocketService().removeRoutesUpdatedListener(_handleRoutesUpdatedSocket);
     SocketService().removeChatUnreadUpdatedListener(_handleChatUnreadSocket);
+    SocketService().removeChatNewMessageListener(_handleChatNewMessageSocket);
     SocketService().disconnect();
     super.dispose();
   }

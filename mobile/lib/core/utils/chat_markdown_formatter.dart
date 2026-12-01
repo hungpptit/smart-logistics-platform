@@ -5,15 +5,15 @@ class ChatMarkdownFormatter {
 
     String text = rawText;
 
-    // 1. Chuẩn hóa: Nếu dòng đã có gạch đầu dòng (- hoặc *) trước Bước X thì chuẩn hóa để không bị đúp bullet
+    // 1. Chuẩn hóa: Chỉ nhận gạch đầu dòng thật (- hoặc * có ít nhất 1 khoảng trắng phía sau) trước Bước X / Lưu ý, tránh ăn nhầm dấu * đầu của **Bước X:**
     text = text.replaceAllMapped(
-      RegExp(r'(?:^|\n)\s*[-*]\s*(\*{0,2}(Bước\s*\d+:?|Lưu ý:?)\*{0,2})', caseSensitive: false),
+      RegExp(r'(?:^|\n)[ \t]*[-*][ \t]+(\*{0,2}(?:Bước\s*\d+:?|Lưu ý:?)\*{0,2})', caseSensitive: false),
       (m) => '\n\n- ${m[1]}',
     );
 
     // 2. Nếu "Bước X:" dính liền trong câu mà chưa có gạch đầu dòng: Tách thành mục danh sách
     text = text.replaceAllMapped(
-      RegExp(r'([^\n-*])\s*(\*{0,2}(Bước\s*\d+:?|Lưu ý:?)\*{0,2})', caseSensitive: false),
+      RegExp(r'([^\n-*])[ \t]*(\*{0,2}(?:Bước\s*\d+:?|Lưu ý:?)\*{0,2})', caseSensitive: false),
       (m) => '${m[1]}\n\n- ${m[2]}',
     );
 

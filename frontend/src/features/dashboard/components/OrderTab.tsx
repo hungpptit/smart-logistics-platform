@@ -585,9 +585,9 @@ export const OrderTab: React.FC = () => {
   };
 
   return (
-    <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 relative font-montserrat">
+    <div className="flex flex-col gap-4 relative font-montserrat">
       {/* Orders List Container */}
-      <div className={`xl:col-span-8 flex flex-col gap-4 ${selectedOrder ? 'hidden xl:flex' : 'xl:col-span-12'}`}>
+      <div className="w-full flex flex-col gap-4">
         {isStaffWithoutFacility && (
           <div className="bg-amber-50 border border-amber-200 text-amber-800 p-4 rounded-lg flex items-start gap-3 shadow-sm">
             <AlertTriangle className="text-amber-500 shrink-0 mt-0.5" size={18} />
@@ -601,9 +601,9 @@ export const OrderTab: React.FC = () => {
             </div>
           </div>
         )}
-        <div className="bg-white p-4 rounded-lg border border-[#e2e8f0] shadow-soft flex flex-col md:flex-row md:items-center justify-between gap-4">
+        <div className="bg-white p-4 rounded-lg border border-[#e2e8f0] shadow-soft flex flex-wrap items-center justify-between gap-3">
           {/* Search bar */}
-          <form onSubmit={handleSearchSubmit} className="flex-1 flex gap-2">
+          <form onSubmit={handleSearchSubmit} className="min-w-[240px] flex-1 flex gap-2">
             <div className="relative flex-1">
               <Search className="absolute left-3 top-3 text-gray-400" size={16} />
               <input
@@ -614,13 +614,13 @@ export const OrderTab: React.FC = () => {
                 className="w-full pl-9 pr-4 py-2 border border-[#e2e8f0] rounded text-xs focus:outline-none focus:border-[#bc0100] transition-colors"
               />
             </div>
-            <button type="submit" className="bg-[#bc0100] hover:bg-[#bc0100]/90 text-white px-4 py-2 rounded text-xs font-bold uppercase tracking-wider transition-colors">
+            <button type="submit" className="bg-[#bc0100] hover:bg-[#bc0100]/90 text-white px-4 py-2 rounded text-xs font-bold uppercase tracking-wider transition-colors whitespace-nowrap shrink-0 cursor-pointer">
               Tìm kiếm
             </button>
           </form>
 
           {/* Filters */}
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <Filter size={14} className="text-gray-400" />
             <select
               value={filterScope}
@@ -669,7 +669,7 @@ export const OrderTab: React.FC = () => {
             <button
               onClick={() => fetchOrders(currentPage)}
               disabled={loading}
-              className="px-3 py-2 border border-[#e2e8f0] rounded hover:bg-gray-100 text-gray-700 font-semibold text-xs transition-colors flex items-center gap-1.5 cursor-pointer shadow-sm bg-white"
+              className="px-3 py-2 border border-[#e2e8f0] rounded hover:bg-gray-100 text-gray-700 font-semibold text-xs transition-colors flex items-center gap-1.5 cursor-pointer shadow-sm bg-white whitespace-nowrap shrink-0"
               title="Làm mới lại danh sách đơn hàng"
             >
               <RefreshCw size={14} className={loading ? 'animate-spin text-[#bc0100]' : 'text-gray-600'} />
@@ -687,7 +687,7 @@ export const OrderTab: React.FC = () => {
                 <button
                   onClick={() => handleRunAiOptimization('DELIVERY')}
                   disabled={optimizing}
-                  className="bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white px-3.5 py-2 rounded text-xs font-bold uppercase tracking-wider transition-colors flex items-center gap-1.5 cursor-pointer shadow-sm"
+                  className="bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white px-3.5 py-2 rounded text-xs font-bold uppercase tracking-wider transition-colors flex items-center gap-1.5 cursor-pointer shadow-sm whitespace-nowrap shrink-0"
                   title="Kích hoạt thuật toán AI K-Means & VRP gom cụm lộ trình phân đơn cho tài xế"
                 >
                   <Bot size={16} className={optimizing ? 'animate-bounce' : ''} />
@@ -707,7 +707,7 @@ export const OrderTab: React.FC = () => {
                     setShowCreateModal(true);
                   }}
                   disabled={isCustomerDisabled}
-                  className={`text-white px-4 py-2 rounded text-xs font-bold uppercase tracking-wider transition-colors flex items-center gap-1 ${isCustomerDisabled
+                  className={`text-white px-4 py-2 rounded text-xs font-bold uppercase tracking-wider transition-colors flex items-center gap-1 whitespace-nowrap shrink-0 ${isCustomerDisabled
                     ? 'bg-gray-400 opacity-50 cursor-not-allowed'
                     : 'bg-[#bc0100] hover:bg-[#bc0100]/90 cursor-pointer'
                     }`}
@@ -725,7 +725,7 @@ export const OrderTab: React.FC = () => {
                     setShowBulkUploadModal(true);
                   }}
                   disabled={isCustomerDisabled}
-                  className={`text-white px-3.5 py-2 rounded text-xs font-bold uppercase tracking-wider transition-colors flex items-center gap-1.5 shadow-sm ${isCustomerDisabled
+                  className={`text-white px-3.5 py-2 rounded text-xs font-bold uppercase tracking-wider transition-colors flex items-center gap-1.5 shadow-sm whitespace-nowrap shrink-0 ${isCustomerDisabled
                     ? 'bg-gray-400 opacity-50 cursor-not-allowed'
                     : 'bg-emerald-700 hover:bg-emerald-800 cursor-pointer'
                     }`}
@@ -933,11 +933,18 @@ export const OrderTab: React.FC = () => {
         </div>
       </div>
 
-      {/* Order Detail Sidebar / Overlay panel */}
+      {/* Order Detail Centered Modal (matching Waybill Label modal style) */}
       {(selectedOrder || detailLoading) && (
-        <div className="xl:col-span-4 bg-white rounded-lg border border-[#e2e8f0] shadow-soft flex flex-col max-h-[85vh] sticky top-6 overflow-hidden">
-          {/* Header */}
-          <div className="p-4 border-b border-gray-100 bg-[#161D25] text-white flex justify-between items-center">
+        <div
+          className="fixed inset-0 z-40 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm"
+          onClick={() => setSelectedOrder(null)}
+        >
+          <div
+            className="bg-white rounded-xl shadow-2xl max-w-xl w-full max-h-[90vh] border border-slate-200 flex flex-col overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Header */}
+            <div className="p-4 border-b border-gray-100 bg-[#161D25] text-white flex justify-between items-center shrink-0">
             <div>
               <span className="text-[9px] uppercase font-bold text-gray-400">Chi tiết vận đơn</span>
               <h3 className="text-sm font-mono font-bold tracking-widest">{selectedOrder?.orderCode || '...'}</h3>
@@ -1152,6 +1159,7 @@ export const OrderTab: React.FC = () => {
               )}
             </>
           ) : null}
+          </div>
         </div>
       )}
 

@@ -419,6 +419,8 @@ class _DriverChatScreenState extends State<DriverChatScreen> with WidgetsBinding
 
     _timeoutController.cancelTimers(); // Hủy ngay bộ đếm khi tài xế gửi tin
 
+    final bool wasClosed = _isClosed;
+
     late ChatMessage userMsg;
     if (retryMessage != null) {
       userMsg = retryMessage;
@@ -432,7 +434,13 @@ class _DriverChatScreenState extends State<DriverChatScreen> with WidgetsBinding
         imageBase64: imageBase64,
         status: MessageStatus.sending,
       );
-      _messages.add(userMsg);
+      if (wasClosed) {
+        // Phiên cũ đã đóng -> tách sang đoạn chat mới hoàn toàn trên giao diện & API
+        _conversationId = null;
+        _messages = [..._getDefaultWelcomeMessage(), userMsg];
+      } else {
+        _messages.add(userMsg);
+      }
       _textController.clear();
       _clearAttachedImage();
     }
@@ -440,9 +448,13 @@ class _DriverChatScreenState extends State<DriverChatScreen> with WidgetsBinding
     setState(() {
       _isSending = true;
       _isAITyping = true;
-      if (_isClosed) {
-        _isClosed = false; // Mở lại phiên khi tài xế gửi tin
-        _timeoutController.isClosed = false;
+      if (wasClosed) {
+        _isClosed = false;
+        _timeoutController.syncState(
+          conversationId: null,
+          isClosed: false,
+          lastAiReplyTimestamp: null,
+        );
       }
     });
     _scrollToBottom();

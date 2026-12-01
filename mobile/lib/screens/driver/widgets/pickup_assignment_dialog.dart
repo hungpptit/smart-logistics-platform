@@ -1,7 +1,8 @@
 import 'package:flutter/material.dart';
 import '../../../core/theme/app_colors.dart';
+import '../../../services/alert_sound_service.dart';
 
-class PickupAssignmentDialog extends StatelessWidget {
+class PickupAssignmentDialog extends StatefulWidget {
   final String routeCode;
   final List<Map<String, dynamic>> stops;
   final VoidCallback onAccept;
@@ -35,9 +36,26 @@ class PickupAssignmentDialog extends StatelessWidget {
   }
 
   @override
+  State<PickupAssignmentDialog> createState() => _PickupAssignmentDialogState();
+}
+
+class _PickupAssignmentDialogState extends State<PickupAssignmentDialog> {
+  @override
+  void initState() {
+    super.initState();
+    AlertSoundService().playAlert(NavAlertSoundType.newOrderAlert, loop: true);
+  }
+
+  @override
+  void dispose() {
+    AlertSoundService().stopAlert();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final int pickupCount = stops.where((s) => s['isPickup'] == true || s['stopType'] == 'PICKUP').length;
-    final int totalCount = stops.length;
+    final int pickupCount = widget.stops.where((s) => s['isPickup'] == true || s['stopType'] == 'PICKUP').length;
+    final int totalCount = widget.stops.length;
     final int displayPickupCount = pickupCount > 0 ? pickupCount : totalCount;
 
     return Dialog(
@@ -83,7 +101,10 @@ class PickupAssignmentDialog extends StatelessWidget {
                   icon: const Icon(Icons.close, color: AppColors.secondary, size: 20),
                   padding: EdgeInsets.zero,
                   constraints: const BoxConstraints(),
-                  onPressed: () => Navigator.pop(context),
+                  onPressed: () {
+                    AlertSoundService().stopAlert();
+                    Navigator.pop(context);
+                  },
                 ),
               ],
             ),
@@ -107,7 +128,7 @@ class PickupAssignmentDialog extends StatelessWidget {
                       ),
                       const SizedBox(height: 2),
                       Text(
-                        'Mã chuyến: $routeCode',
+                        'Mã chuyến: ${widget.routeCode}',
                         style: const TextStyle(
                           fontSize: 12,
                           fontWeight: FontWeight.w600,
@@ -180,10 +201,10 @@ class PickupAssignmentDialog extends StatelessWidget {
                 ),
                 child: ListView.separated(
                   shrinkWrap: true,
-                  itemCount: stops.length,
+                  itemCount: widget.stops.length,
                   separatorBuilder: (_, index) => const Divider(height: 1, color: Color(0xFFF1F5F9)),
                   itemBuilder: (ctx, idx) {
-                    final stop = stops[idx];
+                    final stop = widget.stops[idx];
                     final orderCode = stop['orderCode'] ?? 'ORD-$idx';
                     final address = stop['address'] ?? 'Địa chỉ lấy hàng';
                     final receiverName = stop['receiverName'] ?? 'Người gửi';
@@ -255,8 +276,9 @@ class PickupAssignmentDialog extends StatelessWidget {
                   flex: 2,
                   child: OutlinedButton(
                     onPressed: () {
+                      AlertSoundService().stopAlert();
                       Navigator.pop(context);
-                      onReject();
+                      widget.onReject();
                     },
                     style: OutlinedButton.styleFrom(
                       padding: const EdgeInsets.symmetric(vertical: 12),
@@ -278,8 +300,9 @@ class PickupAssignmentDialog extends StatelessWidget {
                   flex: 3,
                   child: ElevatedButton.icon(
                     onPressed: () {
+                      AlertSoundService().stopAlert();
                       Navigator.pop(context);
-                      onAccept();
+                      widget.onAccept();
                     },
                     icon: const Icon(Icons.check_circle_outline, size: 18),
                     label: const Text(

@@ -14,6 +14,7 @@ class MainActivity : FlutterActivity() {
     private val alertChannel = "com.velocity.slp/alert_sound"
     private val mainHandler = Handler(Looper.getMainLooper())
     private var activePlayer: MediaPlayer? = null
+    private var isLoopingActive: Boolean = false
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -22,10 +23,12 @@ class MainActivity : FlutterActivity() {
                 when (call.method) {
                     "playAlert" -> {
                         val type = call.argument<String>("type") ?: "speed_alert"
-                        if (type == "turn_cue") {
-                            playTurnCue()
-                        } else {
-                            playWarningMp3()
+                        val loop = call.argument<Boolean>("loop") ?: false
+                        when (type) {
+                            "turn_cue" -> playTurnCue()
+                            "new_order_alert" -> playRawResSound(R.raw.new_order_alert, loop)
+                            "new_message_alert" -> playRawResSound(R.raw.new_message_alert, loop)
+                            else -> playRawResSound(R.raw.warning_alert, loop)
                         }
                         result.success(true)
                     }
@@ -38,11 +41,14 @@ class MainActivity : FlutterActivity() {
             }
     }
 
-    private fun playWarningMp3() {
+    private fun playRawResSound(rawResId: Int, loop: Boolean) {
         mainHandler.post {
+            if (isLoopingActive && !loop && activePlayer?.isPlaying == true) {
+                return@post
+            }
             releaseActivePlayer()
             try {
-                val player = MediaPlayer.create(this, R.raw.warning_alert)
+                val player = MediaPlayer.create(this, rawResId)
                 if (player == null) {
                     playTurnCue()
                     return@post
@@ -53,14 +59,18 @@ class MainActivity : FlutterActivity() {
                         .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
                         .build()
                 )
+                player.isLooping = loop
+                isLoopingActive = loop
                 player.setVolume(1.0f, 1.0f)
-                player.setOnCompletionListener { mp ->
-                    try {
-                        mp.release()
-                    } catch (_: Exception) {
-                    }
-                    if (activePlayer === mp) {
-                        activePlayer = null
+                if (!loop) {
+                    player.setOnCompletionListener { mp ->
+                        try {
+                            mp.release()
+                        } catch (_: Exception) {
+                        }
+                        if (activePlayer === mp) {
+                            activePlayer = null
+                        }
                     }
                 }
                 player.setOnErrorListener { mp, _, _ ->
@@ -96,6 +106,7 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun releaseActivePlayer() {
+        isLoopingActive = false
         val current = activePlayer ?: return
         activePlayer = null
         try {
