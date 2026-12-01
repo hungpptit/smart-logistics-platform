@@ -3,7 +3,7 @@ import { GeocodingService } from './geocoding.service';
 import { PricingService } from './pricing/pricing.service';
 import { CreateOrderDto, UpdateOrderStatusDto } from '../dtos/order.dto';
 import { BadRequestException, NotFoundException, ForbiddenException, ConflictException } from '../middlewares/error.middleware';
-import { OrderStatus, PaymentStatus, CustomerAddressType, RouteStopStatus, RouteStatus, DriverEmploymentStatus, Prisma, CodCollectionStatus, DeliveryResult } from '@prisma/client';
+import { OrderStatus, PaymentStatus, CustomerAddressType, RouteStopStatus, RouteStopType, RouteStatus, DriverEmploymentStatus, Prisma, CodCollectionStatus, DeliveryResult } from '@prisma/client';
 import { resolveAddressDetails } from '../utils/address-resolver';
 import { getTrackingGateway } from '../gateways/tracking.gateway';
 import { buildOrderRouteChecklist } from './routing/order_route_checklist.service';
@@ -781,6 +781,11 @@ export class OrderService {
         routeStops: {
           select: {
             stopType: true,
+            deliveryProof: {
+              select: {
+                fileUrl: true,
+              },
+            },
             route: {
               select: {
                 driverVehicleAssignment: {
@@ -1095,7 +1100,7 @@ export class OrderService {
               },
             ],
           },
-          select: { id: true, routeId: true },
+          select: { id: true, routeId: true, stopType: true },
         });
 
         if (linkedStops.length > 0) {
@@ -1107,9 +1112,38 @@ export class OrderService {
             },
           });
 
+          const hasLocationProof =
+            dto.verifiedLatitude !== undefined || dto.verifiedLongitude !== undefined;
+
+          // Đồng bộ DeliveryProof cho điểm PICKUP khi tài xế đính kèm ảnh hoặc tọa độ xác thực (vd: ngoài bán kính 100m)
+          if (dto.status === 'PICKED_UP' && (dto.fileUrl || hasLocationProof)) {
+            const pickupStops = linkedStops.filter((s) => s.stopType === RouteStopType.PICKUP);
+            const targetStops = pickupStops.length > 0 ? pickupStops : linkedStops;
+            for (const stop of targetStops) {
+              await tx.deliveryProof.upsert({
+                where: { routeStopId: stop.id },
+                update: {
+                  deliveryResult: DeliveryResult.SUCCESS,
+                  fileUrl: dto.fileUrl || undefined,
+                  verifiedLatitude: dto.verifiedLatitude ?? undefined,
+                  verifiedLongitude: dto.verifiedLongitude ?? undefined,
+                },
+                create: {
+                  routeStopId: stop.id,
+                  deliveryResult: DeliveryResult.SUCCESS,
+                  fileUrl: dto.fileUrl || null,
+                  verifiedLatitude: dto.verifiedLatitude ?? null,
+                  verifiedLongitude: dto.verifiedLongitude ?? null,
+                },
+              });
+            }
+          }
+
           // Đồng bộ DeliveryProof cho từng stop nếu DELIVERED
           if (dto.status === 'DELIVERED') {
-            for (const stop of linkedStops) {
+            const deliveryStops = linkedStops.filter((s) => s.stopType === RouteStopType.DELIVERY);
+            const targetStops = deliveryStops.length > 0 ? deliveryStops : linkedStops;
+            for (const stop of targetStops) {
               const ordersAtStop = await tx.order.findMany({
                 where: {
                   OR: [
@@ -1141,12 +1175,16 @@ export class OrderService {
                   deliveryResult: DeliveryResult.SUCCESS,
                   actualCodCollected: stopTotalCod,
                   fileUrl: dto.fileUrl || undefined,
+                  verifiedLatitude: dto.verifiedLatitude ?? undefined,
+                  verifiedLongitude: dto.verifiedLongitude ?? undefined,
                 },
                 create: {
                   routeStopId: stop.id,
                   deliveryResult: DeliveryResult.SUCCESS,
                   actualCodCollected: stopTotalCod,
                   fileUrl: dto.fileUrl || null,
+                  verifiedLatitude: dto.verifiedLatitude ?? null,
+                  verifiedLongitude: dto.verifiedLongitude ?? null,
                 },
               });
             }

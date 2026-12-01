@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:latlong2/latlong.dart';
@@ -121,8 +122,67 @@ class DriverService {
     return false;
   }
 
+  /// Upload proof photo to Cloudinary via backend API and return secure_url
+  static Future<({bool success, String? fileUrl, String? errorMessage})> uploadProofPhoto(
+    String orderIdOrCode,
+    String filePath,
+  ) async {
+    try {
+      final token = await AuthService.getToken();
+      if (token == null || token.isEmpty) {
+        return (success: false, fileUrl: null, errorMessage: 'Phiên đăng nhập hết hạn.');
+      }
+
+      final file = File(filePath);
+      if (!await file.exists()) {
+        return (success: false, fileUrl: null, errorMessage: 'Không tìm thấy file ảnh vừa chụp.');
+      }
+
+      final bytes = await file.readAsBytes();
+      final base64Str = base64Encode(bytes);
+      final lower = filePath.toLowerCase();
+      final mime = lower.endsWith('.png') ? 'image/png' : 'image/jpeg';
+      final dataUri = 'data:$mime;base64,$base64Str';
+
+      final url = Uri.parse(ApiConstants.orderProofPhoto(orderIdOrCode));
+      final response = await http
+          .post(
+            url,
+            headers: {
+              'Content-Type': 'application/json',
+              'Authorization': 'Bearer $token',
+              'ngrok-skip-browser-warning': 'true',
+            },
+            body: jsonEncode({'imageBase64': dataUri}),
+          )
+          .timeout(const Duration(seconds: 25));
+
+      final body = jsonDecode(response.body);
+      if (response.statusCode == 200 && body['success'] == true) {
+        final fileUrl = body['data']?['fileUrl']?.toString();
+        if (fileUrl != null && fileUrl.isNotEmpty) {
+          return (success: true, fileUrl: fileUrl, errorMessage: null);
+        }
+      }
+
+      final errMsg = body['message']?.toString() ?? 'Không thể tải ảnh lên Cloudinary (${response.statusCode}).';
+      debugPrint('⚠️ [DriverService] uploadProofPhoto lỗi: ${response.statusCode} - ${response.body}');
+      return (success: false, fileUrl: null, errorMessage: errMsg);
+    } catch (e) {
+      debugPrint('💥 [DriverService] uploadProofPhoto exception: $e');
+      return (success: false, fileUrl: null, errorMessage: 'Lỗi kết nối khi tải ảnh lên: $e');
+    }
+  }
+
   /// Update order status directly by orderId or orderCode
-  static Future<bool> updateOrderStatus(String orderIdOrCode, String status, {String? reason}) async {
+  static Future<bool> updateOrderStatus(
+    String orderIdOrCode,
+    String status, {
+    String? reason,
+    String? fileUrl,
+    double? verifiedLatitude,
+    double? verifiedLongitude,
+  }) async {
     try {
       final token = await AuthService.getToken();
       if (token == null || token.isEmpty) return false;
@@ -131,6 +191,9 @@ class DriverService {
       final Map<String, dynamic> payload = {
         'status': status,
         if (reason != null) 'reason': reason,
+        if (fileUrl != null && fileUrl.isNotEmpty) 'fileUrl': fileUrl,
+        if (verifiedLatitude != null) 'verifiedLatitude': verifiedLatitude,
+        if (verifiedLongitude != null) 'verifiedLongitude': verifiedLongitude,
       };
 
       final response = await http.put(

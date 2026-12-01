@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'package:flutter/material.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_typography.dart';
@@ -394,10 +395,37 @@ class StopDetailsDialog extends StatelessWidget {
                         borderRadius: BorderRadius.circular(8.0),
                       ),
                       clipBehavior: Clip.antiAlias,
-                      child: Image.network(
-                        'https://picsum.photos/id/10/400/200',
-                        fit: BoxFit.cover,
-                      ),
+                      child: () {
+                        final photoPath = (stop['proofFileUrl'] ?? stop['photo'])?.toString() ?? '';
+                        if (photoPath.startsWith('http://') || photoPath.startsWith('https://')) {
+                          return Image.network(
+                            photoPath,
+                            fit: BoxFit.cover,
+                            errorBuilder: (ctx, err, stack) => const Center(
+                              child: Icon(Icons.broken_image, color: AppColors.secondary),
+                            ),
+                          );
+                        }
+                        if (photoPath.isNotEmpty && photoPath != 'captured_photo_url') {
+                          return Image.file(
+                            File(photoPath),
+                            fit: BoxFit.cover,
+                            errorBuilder: (ctx, err, stack) => const Center(
+                              child: Icon(Icons.image_not_supported, color: AppColors.secondary),
+                            ),
+                          );
+                        }
+                        return const Center(
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              Icon(Icons.check_circle_outline, color: Colors.green),
+                              SizedBox(width: 8),
+                              Text('Đã chụp ảnh xác nhận', style: TextStyle(fontWeight: FontWeight.w600)),
+                            ],
+                          ),
+                        );
+                      }(),
                     ),
                   ],
                   const SizedBox(height: 24.0),

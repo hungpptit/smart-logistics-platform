@@ -7,6 +7,7 @@ class PickupAssignmentDialog extends StatefulWidget {
   final List<Map<String, dynamic>> stops;
   final VoidCallback onAccept;
   final VoidCallback onReject;
+  final bool isDeliveryRoute;
 
   const PickupAssignmentDialog({
     super.key,
@@ -14,6 +15,7 @@ class PickupAssignmentDialog extends StatefulWidget {
     required this.stops,
     required this.onAccept,
     required this.onReject,
+    this.isDeliveryRoute = false,
   });
 
   static Future<void> show(
@@ -22,6 +24,7 @@ class PickupAssignmentDialog extends StatefulWidget {
     required List<Map<String, dynamic>> stops,
     required VoidCallback onAccept,
     required VoidCallback onReject,
+    bool isDeliveryRoute = false,
   }) async {
     return showDialog(
       context: context,
@@ -31,6 +34,7 @@ class PickupAssignmentDialog extends StatefulWidget {
         stops: stops,
         onAccept: onAccept,
         onReject: onReject,
+        isDeliveryRoute: isDeliveryRoute,
       ),
     );
   }
@@ -54,9 +58,14 @@ class _PickupAssignmentDialogState extends State<PickupAssignmentDialog> {
 
   @override
   Widget build(BuildContext context) {
-    final int pickupCount = widget.stops.where((s) => s['isPickup'] == true || s['stopType'] == 'PICKUP').length;
+    final bool isDelivery = widget.isDeliveryRoute;
+    final int matchedCount = widget.stops
+        .where((s) => isDelivery
+            ? (s['stopType'] == 'DELIVERY' || s['isPickup'] == false)
+            : (s['isPickup'] == true || s['stopType'] == 'PICKUP'))
+        .length;
     final int totalCount = widget.stops.length;
-    final int displayPickupCount = pickupCount > 0 ? pickupCount : totalCount;
+    final int displayStopCount = matchedCount > 0 ? matchedCount : totalCount;
 
     return Dialog(
       backgroundColor: AppColors.pureWhite,
@@ -76,21 +85,27 @@ class _PickupAssignmentDialogState extends State<PickupAssignmentDialog> {
                 Container(
                   padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                   decoration: BoxDecoration(
-                    color: const Color(0xFFEFF6FF),
+                    color: isDelivery ? const Color(0xFFFFFBEB) : const Color(0xFFEFF6FF),
                     borderRadius: BorderRadius.circular(8),
-                    border: Border.all(color: const Color(0xFFBFDBFE)),
+                    border: Border.all(
+                      color: isDelivery ? const Color(0xFFFDE68A) : const Color(0xFFBFDBFE),
+                    ),
                   ),
-                  child: const Row(
+                  child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Icon(Icons.electric_moped, color: Color(0xFF2563EB), size: 16),
-                      SizedBox(width: 6),
+                      Icon(
+                        isDelivery ? Icons.local_shipping_outlined : Icons.electric_moped,
+                        color: isDelivery ? const Color(0xFFD97706) : const Color(0xFF2563EB),
+                        size: 16,
+                      ),
+                      const SizedBox(width: 6),
                       Text(
-                        'ĐIỀU PHỐI LẤY HÀNG',
+                        isDelivery ? 'ĐIỀU PHỐI GIAO HÀNG' : 'ĐIỀU PHỐI LẤY HÀNG',
                         style: TextStyle(
                           fontSize: 11,
                           fontWeight: FontWeight.bold,
-                          color: Color(0xFF1E40AF),
+                          color: isDelivery ? const Color(0xFFB45309) : const Color(0xFF1E40AF),
                           letterSpacing: 0.5,
                         ),
                       ),
@@ -118,9 +133,9 @@ class _PickupAssignmentDialogState extends State<PickupAssignmentDialog> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      const Text(
-                        'Có Lộ Trình Gom Hàng Mới!',
-                        style: TextStyle(
+                      Text(
+                        isDelivery ? 'Có Lộ Trình Giao Hàng Mới!' : 'Có Lộ Trình Gom Hàng Mới!',
+                        style: const TextStyle(
                           fontSize: 18,
                           fontWeight: FontWeight.w900,
                           color: AppColors.deepOnyx,
@@ -156,10 +171,13 @@ class _PickupAssignmentDialogState extends State<PickupAssignmentDialog> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        const Text('Điểm cần lấy', style: TextStyle(fontSize: 11, color: AppColors.secondary)),
+                        Text(
+                          isDelivery ? 'Điểm cần giao' : 'Điểm cần lấy',
+                          style: const TextStyle(fontSize: 11, color: AppColors.secondary),
+                        ),
                         const SizedBox(height: 2),
                         Text(
-                          '$displayPickupCount địa điểm',
+                          '$displayStopCount địa điểm',
                           style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold, color: AppColors.deepOnyx),
                         ),
                       ],
@@ -186,9 +204,9 @@ class _PickupAssignmentDialogState extends State<PickupAssignmentDialog> {
             const SizedBox(height: 14),
 
             // Stop List Preview
-            const Text(
-              'Danh sách điểm lấy hàng:',
-              style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: AppColors.deepOnyx),
+            Text(
+              isDelivery ? 'Danh sách điểm giao hàng:' : 'Danh sách điểm lấy hàng:',
+              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: AppColors.deepOnyx),
             ),
             const SizedBox(height: 8),
 
@@ -304,13 +322,16 @@ class _PickupAssignmentDialogState extends State<PickupAssignmentDialog> {
                       Navigator.pop(context);
                       widget.onAccept();
                     },
-                    icon: const Icon(Icons.check_circle_outline, size: 18),
-                    label: const Text(
-                      'NHẬN LỘ TRÌNH',
-                      style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, letterSpacing: 0.3),
+                    icon: Icon(
+                      isDelivery ? Icons.qr_code_scanner : Icons.check_circle_outline,
+                      size: 18,
+                    ),
+                    label: Text(
+                      isDelivery ? 'QUÉT NHẬN CHUYẾN XE' : 'NHẬN LỘ TRÌNH',
+                      style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13, letterSpacing: 0.3),
                     ),
                     style: ElevatedButton.styleFrom(
-                      backgroundColor: const Color(0xFF16A34A),
+                      backgroundColor: isDelivery ? const Color(0xFFD97706) : const Color(0xFF16A34A),
                       foregroundColor: AppColors.pureWhite,
                       padding: const EdgeInsets.symmetric(vertical: 12),
                       elevation: 2,

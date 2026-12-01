@@ -13,6 +13,7 @@ export interface RouteChecklistStep {
   facilityId?: string | null;
   facilityName?: string | null;
   isBranchStep?: boolean;
+  proofImageUrl?: string | null;
 }
 
 const WAREHOUSE_ACTIVE_STATUSES = new Set([
@@ -65,6 +66,18 @@ function getAssignedDriverName(order: any, stopType: 'PICKUP' | 'DELIVERY'): str
   return null;
 }
 
+function getProofImageUrl(order: any, stopType: 'PICKUP' | 'DELIVERY'): string | null {
+  const stops = Array.isArray(order?.routeStops) ? order.routeStops : [];
+  for (let i = stops.length - 1; i >= 0; i--) {
+    const st = stops[i];
+    if (String(st?.stopType || '').toUpperCase() === stopType) {
+      const fileUrl = st?.deliveryProof?.fileUrl?.trim();
+      if (fileUrl) return fileUrl;
+    }
+  }
+  return null;
+}
+
 /**
  * Chuẩn hóa thông báo lịch sử từ DB sang văn phong thân thiện cho khách hàng:
  * - Tách đúng ngữ cảnh Lấy hàng (PICKUP_ASSIGNED) vs Giao hàng (READY_FOR_DISPATCH) kể cả với log cũ trong DB
@@ -87,7 +100,8 @@ export function sanitizeChecklistText(raw?: string | null, status?: string): str
     return 'Đơn hàng đã được bưu cục phân loại xong và sẵn sàng xuất kho đi giao';
   }
 
-  // Loại bỏ chi tiết nội bộ quét mã bưu kiện / mã ZONE kỹ thuật / từ khóa "AI" nội bộ
+  // Loại bỏ chi tiết nội bộ quét mã bưu kiện / mã ZONE kỹ thuật / từ khóa "AI" / tag cảnh báo GPS nội bộ
+  text = text.replace(/\s*\[Cảnh báo GPS:[^\]]*\]/gi, '');
   text = text.replace(/đã quét mã bưu kiện và xác nhận lấy hàng/gi, 'đã xác nhận lấy hàng');
   text = text.replace(/\s*\([A-Z0-9_-]*(?:ZONE|DISPATCH|INTER|INTRA|PROV|HUB|STATION)[A-Z0-9_-]*\)/gi, '');
   text = text.replace(/hệ thống AI phân tuyến/gi, 'bưu cục phân công');
@@ -308,6 +322,10 @@ export async function buildOrderRouteChecklist(order: any): Promise<RouteCheckli
           : pickupType === 'PICKUP'
           ? assignedPickupDriverName || getActorDisplayName(pickupHist?.changedBy)
           : getActorDisplayName(pickupHist?.changedBy),
+      proofImageUrl:
+        pickupState === 'upcoming' || pickupType !== 'PICKUP'
+          ? null
+          : getProofImageUrl(order, 'PICKUP'),
     });
   }
 
@@ -498,12 +516,13 @@ export async function buildOrderRouteChecklist(order: any): Promise<RouteCheckli
     key: 'DELIVERED',
     title: 'Giao hàng thành công',
     subtitle: isDelivered
-      ? deliveredHist?.reason || 'Đơn hàng đã được giao thành công tới người nhận'
+      ? sanitizeChecklistText(deliveredHist?.reason, 'DELIVERED') || 'Đơn hàng đã được giao thành công tới người nhận'
       : 'Dự kiến hoàn tất bàn giao cho người nhận',
     state: isDelivered ? 'current' : 'upcoming',
     isDone: isDelivered,
     timestamp: isDelivered ? deliveredHist?.createdAt || order.updatedAt || null : null,
     actor: isDelivered ? assignedDeliveryDriverName || getActorDisplayName(deliveredHist?.changedBy) : null,
+    proofImageUrl: isDelivered ? getProofImageUrl(order, 'DELIVERY') : null,
   });
 
   return steps;

@@ -1,6 +1,7 @@
 import { Response, NextFunction } from 'express';
 import { OrderService } from '../services/order.service';
 import { PricingService } from '../services/pricing/pricing.service';
+import { CloudinaryService } from '../services/cloudinary.service';
 import { RequestWithUser } from '../middlewares/auth.middleware';
 import { prisma } from '../config/prisma';
 import { UnauthorizedException, NotFoundException } from '../middlewares/error.middleware';
@@ -98,6 +99,30 @@ export class OrderController {
         success: true,
         message: 'Cập nhật trạng thái đơn hàng thành công',
         data: result,
+      });
+    } catch (error) {
+      next(error);
+    }
+  };
+
+  public uploadProofPhoto = async (req: RequestWithUser, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const idOrCode = req.params.id;
+      const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(idOrCode);
+      const order = await prisma.order.findFirst({
+        where: isUuid ? { id: idOrCode } : { orderCode: idOrCode },
+        select: { id: true, orderCode: true },
+      });
+
+      if (!order) {
+        throw new NotFoundException(`Không tìm thấy đơn hàng ${idOrCode}`);
+      }
+
+      const uploaded = await CloudinaryService.uploadProofImage(req.body.imageBase64, order.orderCode);
+      res.status(200).json({
+        success: true,
+        message: 'Tải ảnh chứng minh lên Cloudinary thành công',
+        data: uploaded,
       });
     } catch (error) {
       next(error);

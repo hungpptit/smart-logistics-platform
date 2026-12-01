@@ -11,7 +11,7 @@ import {
 } from './vrp.service';
 import { BadRequestException, NotFoundException } from '../../middlewares/error.middleware';
 import { getTrackingGateway } from '../../gateways/tracking.gateway';
-import { OrderStatus, RouteStatus, RouteStopStatus, DriverEmploymentStatus, TransferStatus, DispatchTaskStatus } from '@prisma/client';
+import { OrderStatus, RouteStatus, RouteStopStatus, RouteStopType, DriverEmploymentStatus, TransferStatus, DispatchTaskStatus } from '@prisma/client';
 import { selectBatchDrivers, DriverRole } from './express_insertion';
 import { evaluatePickupRouteHandover, isLastMilePickupStop } from '../../utils/pickup-handover.util';
 
@@ -130,7 +130,7 @@ export class RoutingService {
   public async optimizeRoutesForFacility(facilityId: string, creatorId: string, routeType: string = 'ALL', preview: boolean = false) {
     // 0. Automatically reset previous PLANNED routes for this facility if not in preview mode
     if (!preview) {
-      await this.resetFacilityAi(facilityId);
+      await this.resetPlannedRoutesForFacility(facilityId, routeType);
     }
 
     // 1. Fetch the facility and its primary address
@@ -985,6 +985,111 @@ export class RoutingService {
   }
 
   /**
+   * Xóa sạch các tuyến đường theo danh sách routeIds theo đúng thứ tự khóa ngoại (bao gồm DeliveryProof).
+   */
+  private async cleanupRoutesByIds(routeIds: string[]) {
+    if (routeIds.length === 0) return;
+
+    await prisma.deliveryProof.deleteMany({
+      where: {
+        routeStop: {
+          routeId: { in: routeIds },
+        },
+      },
+    });
+    await prisma.dispatchTask.deleteMany({ where: { routeId: { in: routeIds } } });
+    await prisma.routeAdjustmentLog.deleteMany({ where: { routeId: { in: routeIds } } });
+    await prisma.routeStop.deleteMany({ where: { routeId: { in: routeIds } } });
+
+    const shipments = await prisma.shipment.findMany({
+      where: { routeId: { in: routeIds } },
+      select: { id: true },
+    });
+    const shipmentIds = shipments.map((s) => s.id);
+    if (shipmentIds.length > 0) {
+      await prisma.deliveryProof.deleteMany({ where: { shipmentId: { in: shipmentIds } } });
+      await prisma.shipmentPackage.deleteMany({ where: { shipmentId: { in: shipmentIds } } });
+      await prisma.shipmentTransfer.deleteMany({ where: { shipmentId: { in: shipmentIds } } });
+      await prisma.trackingEvent.deleteMany({ where: { shipmentId: { in: shipmentIds } } });
+      await prisma.shipment.deleteMany({ where: { id: { in: shipmentIds } } });
+    }
+
+    await prisma.route.deleteMany({ where: { id: { in: routeIds } } });
+  }
+
+  /**
+   * Chỉ reset các tuyến đang ở trạng thái PLANNED (chưa tài xế nào chạy) trước khi áp dụng phương án AI mới,
+   * tuyệt đối giữ nguyên các tuyến IN_PROGRESS / COMPLETED cùng ảnh minh chứng (DeliveryProof) và lịch sử đơn.
+   */
+  private async resetPlannedRoutesForFacility(facilityId: string, routeType: string = 'ALL') {
+    const validFacilityId = facilityId?.trim();
+    if (!validFacilityId) return;
+
+    const targetStopTypes: RouteStopType[] =
+      routeType === 'PICKUP'
+        ? [RouteStopType.PICKUP]
+        : routeType === 'DELIVERY'
+        ? [RouteStopType.DELIVERY]
+        : [RouteStopType.PICKUP, RouteStopType.DELIVERY];
+
+    const plannedRoutes = await prisma.route.findMany({
+      where: {
+        startFacilityId: validFacilityId,
+        status: RouteStatus.PLANNED,
+        routeCode: { notIn: ['RTE_1000', 'RTE_1001', 'RTE_1002', 'RTE_1003', 'RTE_1004'] },
+        stops: {
+          some: {
+            stopType: { in: targetStopTypes },
+          },
+        },
+      },
+      select: {
+        id: true,
+        stops: {
+          select: {
+            orderId: true,
+            stopType: true,
+          },
+        },
+      },
+    });
+
+    if (plannedRoutes.length === 0) return;
+
+    const plannedPickupOrderIds: string[] = [];
+    const plannedDeliveryOrderIds: string[] = [];
+    for (const r of plannedRoutes) {
+      for (const s of r.stops) {
+        if (!s.orderId) continue;
+        if (s.stopType === RouteStopType.PICKUP) plannedPickupOrderIds.push(s.orderId);
+        if (s.stopType === RouteStopType.DELIVERY) plannedDeliveryOrderIds.push(s.orderId);
+      }
+    }
+
+    if (plannedPickupOrderIds.length > 0) {
+      await prisma.order.updateMany({
+        where: {
+          id: { in: Array.from(new Set(plannedPickupOrderIds)) },
+          status: OrderStatus.PICKUP_ASSIGNED,
+        },
+        data: { status: OrderStatus.READY_FOR_PICKUP },
+      });
+    }
+
+    if (plannedDeliveryOrderIds.length > 0) {
+      await prisma.order.updateMany({
+        where: {
+          id: { in: Array.from(new Set(plannedDeliveryOrderIds)) },
+          status: OrderStatus.READY_FOR_DISPATCH,
+        },
+        data: { status: OrderStatus.AT_HUB },
+      });
+    }
+
+    await this.cleanupRoutesByIds(plannedRoutes.map((r) => r.id));
+  }
+
+  /**
    * DEV UTILITY: Resets AI route optimization test data for a facility, restoring original order statuses.
    */
   public async resetFacilityAi(facilityId?: string) {
@@ -1037,22 +1142,7 @@ export class RoutingService {
     const routeIds = routesToDelete.map((r) => r.id);
 
     if (routeIds.length > 0) {
-      // Clean up child tables
-      await prisma.dispatchTask.deleteMany({ where: { routeId: { in: routeIds } } });
-      await prisma.routeAdjustmentLog.deleteMany({ where: { routeId: { in: routeIds } } });
-      await prisma.routeStop.deleteMany({ where: { routeId: { in: routeIds } } });
-
-      // Delete shipments created for these routes
-      const shipments = await prisma.shipment.findMany({ where: { routeId: { in: routeIds } }, select: { id: true } });
-      const shipmentIds = shipments.map(s => s.id);
-      if (shipmentIds.length > 0) {
-        await prisma.shipmentPackage.deleteMany({ where: { shipmentId: { in: shipmentIds } } });
-        await prisma.shipmentTransfer.deleteMany({ where: { shipmentId: { in: shipmentIds } } });
-        await prisma.trackingEvent.deleteMany({ where: { shipmentId: { in: shipmentIds } } });
-        await prisma.shipment.deleteMany({ where: { id: { in: shipmentIds } } });
-      }
-
-      await prisma.route.deleteMany({ where: { id: { in: routeIds } } });
+      await this.cleanupRoutesByIds(routeIds);
     }
 
     // Clean up RouteOptimization records

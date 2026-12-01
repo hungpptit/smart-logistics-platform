@@ -8,6 +8,7 @@ import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_typography.dart';
 import '../../core/theme/app_styles.dart';
 import '../../core/utils/app_snackbar.dart';
+import '../../core/utils/delivery_location_guard.dart';
 import '../../core/constants/app_constants.dart';
 import '../../services/alert_sound_service.dart';
 import '../../services/auth_service.dart';
@@ -20,6 +21,7 @@ import 'widgets/dashboard/delivery_scan_banner.dart';
 import 'widgets/dashboard/driver_drawer.dart';
 import 'widgets/dashboard/empty_routes_placeholder.dart';
 import 'widgets/dashboard/finish_route_success_dialog.dart';
+import 'widgets/dashboard/location_mismatch_proof_dialog.dart';
 import 'widgets/dashboard/location_permission_dialog.dart';
 import 'widgets/dashboard/location_service_dialog.dart';
 import 'widgets/dashboard/pickup_assignment_banner.dart';
@@ -306,10 +308,9 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
               _roadPolylinePoints.clear();
               Future.microtask(() => _updateGoongPolyline(force: true));
 
-              // Tự động bật Popup phân công lộ trình lấy hàng nếu ĐÚNG LÀ TÀI XẾ CHẶNG CUỐI và có điểm dừng PICKUP
+              // Tự động bật Popup + phát chuông thông báo khi có lộ trình Last-Mile mới (cả LẤY HÀNG và GIAO HÀNG)
               if (!_isLinehaulDriverProfile &&
                   !isLinehaul &&
-                  hasPickupStop &&
                   !_isRouteStarted &&
                   _activeRouteId != null &&
                   _lastShownPickupDialogRouteId != _activeRouteId) {
@@ -734,9 +735,59 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
         stop['status'] == 'PICKUP_ASSIGNED';
 
     final String nextStatus = isPickupStop ? 'PICKED_UP' : 'DELIVERED';
-    final String reason = isPickupStop
+    String reason = isPickupStop
         ? 'Shipper đã xác nhận lấy hàng từ người gửi thành công'
         : 'Shipper đã hoàn thành giao hàng cho người nhận';
+
+    // Kiểm tra khoảng cách GPS với điểm lấy/giao (ngưỡng 100m) cho luồng Last-Mile
+    final double? stopLat = double.tryParse((stop['latitude'] ?? stop['lat'])?.toString() ?? '');
+    final double? stopLng = double.tryParse((stop['longitude'] ?? stop['lng'])?.toString() ?? '');
+    final locationCheck = DeliveryLocationGuard.evaluate(
+      driverLat: _currentLocation.latitude,
+      driverLng: _currentLocation.longitude,
+      stopLat: stopLat,
+      stopLng: stopLng,
+    );
+
+    String? proofFileUrl = stop['proofFileUrl']?.toString();
+    if (locationCheck.isOutOfRange && (proofFileUrl == null || proofFileUrl.isEmpty)) {
+      // Đợi dialog QR (nếu có) đóng hoàn tất trước khi mở hộp thoại cảnh báo vị trí
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      if (!mounted) return;
+
+      final proofResult = await LocationMismatchProofDialog.show(
+        context,
+        orderCode: orderCode?.toString() ?? 'N/A',
+        address: stop['address']?.toString() ?? 'Điểm dừng',
+        isPickupStop: isPickupStop,
+        formattedDistance: locationCheck.formattedDistance,
+      );
+      if (proofResult == null || !mounted) {
+        return; // Tài xế hủy xác nhận để kiểm tra lại vị trí
+      }
+      proofFileUrl = proofResult['fileUrl'];
+      if (proofResult['localPath'] != null && proofResult['localPath']!.isNotEmpty) {
+        stop['photo'] = proofResult['localPath'];
+      }
+      if (proofFileUrl != null && proofFileUrl.isNotEmpty) {
+        stop['proofFileUrl'] = proofFileUrl;
+      }
+    } else if ((proofFileUrl == null || proofFileUrl.isEmpty) &&
+        stop['photo'] != null &&
+        stop['photo'].toString().isNotEmpty &&
+        stop['photo'].toString() != 'captured_photo_url' &&
+        orderCode != null &&
+        orderCode.toString().isNotEmpty) {
+      // Nếu tài xế đã chủ động chụp ảnh ở bước chi tiết điểm dừng, tự động upload lên Cloudinary
+      final uploadRes = await DriverService.uploadProofPhoto(
+        orderCode.toString(),
+        stop['photo'].toString(),
+      );
+      if (uploadRes.success && uploadRes.fileUrl != null) {
+        proofFileUrl = uploadRes.fileUrl;
+        stop['proofFileUrl'] = proofFileUrl;
+      }
+    }
 
     setState(() {
       stop['isCheckedIn'] = true;
@@ -761,7 +812,14 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
     });
 
     if (orderCode != null && orderCode.toString().isNotEmpty) {
-      DriverService.updateOrderStatus(orderCode.toString(), nextStatus, reason: reason);
+      DriverService.updateOrderStatus(
+        orderCode.toString(),
+        nextStatus,
+        reason: reason,
+        fileUrl: proofFileUrl,
+        verifiedLatitude: _currentLocation.latitude,
+        verifiedLongitude: _currentLocation.longitude,
+      );
     }
 
     if (!mounted) return;
@@ -850,18 +908,23 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
     }
   }
 
-  // ------ Last-Mile Pickup Route Assignment Handlers ------
+  // ------ Last-Mile Route Assignment Handlers (Pickup & Delivery) ------
   void _showPickupAssignmentDialog() {
     // CHẶN BẢO VỆ: Chỉ áp dụng cho tài xế giao hàng chặng cuối (Last-Mile Shipper), tuyệt đối không hiển thị cho Linehaul
     if (_isLinehaulDriverProfile || _isLinehaulRoute) return;
     if (_activeRouteCode == null && _activeRouteId == null) return;
     if (_driverStops.isEmpty) return;
 
+    final bool isDeliveryRoute = !_driverStops.any(
+      (s) => s['stopType'] == 'PICKUP' || s['isPickup'] == true,
+    );
+
     PickupAssignmentDialog.show(
       context,
       routeCode: _activeRouteCode ?? _activeRouteId ?? '',
       stops: _driverStops,
-      onAccept: _handleAcceptPickupRoute,
+      isDeliveryRoute: isDeliveryRoute,
+      onAccept: isDeliveryRoute ? () => _showQRScanner(null, 'ROUTE') : _handleAcceptPickupRoute,
       onReject: _showRejectPickupRouteDialog,
     );
   }

@@ -60,6 +60,7 @@ class ApiConstants {
   static String orderByCode(String code) => '${AppConfig.baseUrl}/orders/by-code/$code';
   static String cancelOrder(String id) => '${AppConfig.baseUrl}/orders/$id/cancel';
   static String orderStatus(String idOrCode) => '${AppConfig.baseUrl}/orders/$idOrCode/status';
+  static String orderProofPhoto(String idOrCode) => '${AppConfig.baseUrl}/orders/$idOrCode/proof-photo';
   static String get calculateFee => '${AppConfig.baseUrl}/orders/calculate-fee';
   static String get calculatePricing => '${AppConfig.baseUrl}/orders/calculate-pricing';
   static String payOrder(String id) => '${AppConfig.baseUrl}/orders/$id/pay';

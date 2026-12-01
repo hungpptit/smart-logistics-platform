@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Check, ChevronDown, ChevronUp, Clock, AlertTriangle } from 'lucide-react';
+import { Check, ChevronDown, ChevronUp, Clock, AlertTriangle, Image as ImageIcon, ExternalLink, X } from 'lucide-react';
 
 export type RouteChecklistState = 'completed' | 'current' | 'upcoming';
 
@@ -14,6 +14,7 @@ export interface RouteChecklistStep {
   facilityId?: string | null;
   facilityName?: string | null;
   isBranchStep?: boolean;
+  proofImageUrl?: string | null;
 }
 
 export interface OrderHistoryItem {
@@ -50,6 +51,7 @@ export const OrderRouteChecklist: React.FC<OrderRouteChecklistProps> = ({
   formatDate,
 }) => {
   const [showRawHistory, setShowRawHistory] = useState(false);
+  const [previewImageUrl, setPreviewImageUrl] = useState<string | null>(null);
 
   const steps = Array.isArray(checklist) ? checklist : [];
   const deduplicatedHistory = statusHistory
@@ -197,6 +199,22 @@ export const OrderRouteChecklist: React.FC<OrderRouteChecklistProps> = ({
                       Thực hiện bởi: {step.actor}
                     </p>
                   )}
+
+                  {!isUpcoming && step.proofImageUrl && (
+                    <div className="mt-2">
+                      <button
+                        type="button"
+                        onClick={() => setPreviewImageUrl(step.proofImageUrl!)}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 text-[11px] font-bold transition-colors cursor-pointer shadow-2xs"
+                      >
+                        <ImageIcon size={13} className="text-[#bc0100]" />
+                        <span>Xem ảnh minh chứng</span>
+                      </button>
+                      <p className="mt-1 text-[10px] text-gray-400 italic">
+                        Ảnh xác thực hiện trường do chênh lệch định vị GPS
+                      </p>
+                    </div>
+                  )}
                 </div>
               </div>
             );
@@ -270,7 +288,7 @@ export const OrderRouteChecklist: React.FC<OrderRouteChecklistProps> = ({
                     </div>
                     {hist.reason && (
                       <p className="text-gray-400 mt-0.5 italic text-[11px] leading-relaxed">
-                        "{hist.reason}"
+                        "{hist.reason.replace(/\s*\[Cảnh báo GPS:[^\]]*\]/gi, '')}"
                       </p>
                     )}
                     <p className="text-[10px] text-gray-400 mt-0.5">
@@ -281,6 +299,57 @@ export const OrderRouteChecklist: React.FC<OrderRouteChecklistProps> = ({
               })}
             </div>
           )}
+        </div>
+      )}
+
+      {previewImageUrl && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/75 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setPreviewImageUrl(null)}
+        >
+          <div
+            className="bg-white rounded-xl shadow-2xl max-w-lg w-full overflow-hidden border border-slate-200"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-4 py-3 bg-[#161D25] text-white flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <ImageIcon size={16} className="text-[#bc0100]" />
+                <span className="text-xs font-bold uppercase tracking-wider">Ảnh minh chứng xác nhận</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPreviewImageUrl(null)}
+                className="text-gray-400 hover:text-white p-1 cursor-pointer"
+              >
+                <X size={16} />
+              </button>
+            </div>
+            <div className="p-4 bg-slate-50 flex items-center justify-center">
+              <img
+                src={previewImageUrl}
+                alt="Ảnh minh chứng xác nhận"
+                className="max-h-[65vh] w-auto rounded-lg object-contain border border-slate-200 bg-white"
+              />
+            </div>
+            <div className="px-4 py-3 bg-white border-t border-slate-100 flex items-center justify-between gap-2">
+              <a
+                href={previewImageUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 text-xs font-bold text-blue-600 hover:text-blue-700"
+              >
+                <ExternalLink size={14} />
+                <span>Mở ảnh gốc</span>
+              </a>
+              <button
+                type="button"
+                onClick={() => setPreviewImageUrl(null)}
+                className="px-3.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-900 text-white text-xs font-bold cursor-pointer"
+              >
+                Đóng
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>
