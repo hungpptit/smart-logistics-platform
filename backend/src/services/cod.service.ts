@@ -825,14 +825,14 @@ export class CodService {
       });
 
       for (const op of orderPayments) {
-        const isReceiverPayFee = op.feePayer === FeePayer.RECEIVER;
-        const isShippingPaid = isReceiverPayFee || op.shippingPaymentStatus === PaymentStatus.PAID;
+        // Hotfix: Phiếu nộp COD hiện tại chỉ thu & đối soát phần tiền COD (actualCodCollected / finalCodAmount),
+        // chưa bao gồm tiền cước. Tuyệt đối không tự đặt shippingPaymentStatus = PAID cho đơn RECEIVER.
+        const isShippingPaid = op.shippingPaymentStatus === PaymentStatus.PAID;
 
         await tx.orderPayment.update({
           where: { id: op.id },
           data: {
             codCollectionStatus: CodCollectionStatus.REMITTED,
-            ...(isReceiverPayFee ? { shippingPaymentStatus: PaymentStatus.PAID } : {}),
             ...(isShippingPaid ? { paymentStatus: PaymentStatus.PAID } : {}),
             version: { increment: 1 },
           },

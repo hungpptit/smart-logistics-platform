@@ -418,16 +418,16 @@ export async function runMockedPaymentAndCodUnitScenarios(): Promise<number> {
     }
 
     // ---------------------------------------------------------------------------------
-    // KỊCH BẢN 19: confirmRemittance cập nhật paymentStatus chuẩn theo shippingPaymentStatus & feePayer
+    // KỊCH BẢN 19: confirmRemittance (Hotfix) — cập nhật đúng theo thành phần & phiếu PENDING tồn đọng
     // ---------------------------------------------------------------------------------
-    console.log('\n▶️ [Kịch bản 19] Kiểm thử confirmRemittance() cập nhật paymentStatus (cước PAID vs UNPAID vs RECEIVER)...');
+    console.log('\n▶️ [Kịch bản 19] Kiểm thử confirmRemittance() Hotfix (cước PAID vs UNPAID vs RECEIVER PENDING cũ)...');
     {
       const remittanceObj = {
         id: 'remit-1',
         code: 'NT-20261126-001',
         shipperId: 'shipper-1',
         facilityId: 'fac-1',
-        expectedAmount: new Prisma.Decimal(600000),
+        expectedAmount: new Prisma.Decimal(800000),
         status: RemittanceStatus.PENDING,
         note: null,
       };
@@ -453,10 +453,21 @@ export async function runMockedPaymentAndCodUnitScenarios(): Promise<number> {
           finalCodAmount: new Prisma.Decimal(200000),
         },
         {
-          id: 'op-receiver-unpaid',
+          // Phiếu PENDING tồn đọng từ trước hotfix: đơn RECEIVER chỉ mới nộp tiền COD, chưa nộp cước
+          id: 'op-receiver-unpaid-pending',
           orderId: 'ord-3',
           feePayer: FeePayer.RECEIVER,
           shippingPaymentStatus: PaymentStatus.UNPAID,
+          paymentStatus: PaymentStatus.UNPAID,
+          actualCodCollected: new Prisma.Decimal(200000),
+          finalCodAmount: new Prisma.Decimal(200000),
+        },
+        {
+          // Phiếu PENDING tồn đọng: đơn RECEIVER đã trả cước trước đó (ví dụ online) -> xác nhận COD cho lên paymentStatus=PAID
+          id: 'op-receiver-paid-pending',
+          orderId: 'ord-4',
+          feePayer: FeePayer.RECEIVER,
+          shippingPaymentStatus: PaymentStatus.PAID,
           paymentStatus: PaymentStatus.UNPAID,
           actualCodCollected: new Prisma.Decimal(200000),
           finalCodAmount: new Prisma.Decimal(200000),
@@ -487,13 +498,14 @@ export async function runMockedPaymentAndCodUnitScenarios(): Promise<number> {
       };
 
       await codService.confirmRemittance(staffUser, remittanceObj.id, {
-        actualAmount: 600000,
+        actualAmount: 800000,
         note: 'Đủ tiền',
       });
 
       const uSenderPaid = orderPaymentUpdates.find((u) => u.id === 'op-sender-paid')?.data;
       const uSenderUnpaid = orderPaymentUpdates.find((u) => u.id === 'op-sender-unpaid')?.data;
-      const uReceiver = orderPaymentUpdates.find((u) => u.id === 'op-receiver-unpaid')?.data;
+      const uReceiverUnpaid = orderPaymentUpdates.find((u) => u.id === 'op-receiver-unpaid-pending')?.data;
+      const uReceiverPaid = orderPaymentUpdates.find((u) => u.id === 'op-receiver-paid-pending')?.data;
 
       if (
         uSenderPaid?.codCollectionStatus !== CodCollectionStatus.REMITTED ||
@@ -508,14 +520,20 @@ export async function runMockedPaymentAndCodUnitScenarios(): Promise<number> {
         throw new Error(`Đơn SENDER cước UNPAID không được phép lên PAID: ${JSON.stringify(uSenderUnpaid)}`);
       }
       if (
-        uReceiver?.codCollectionStatus !== CodCollectionStatus.REMITTED ||
-        uReceiver?.shippingPaymentStatus !== PaymentStatus.PAID ||
-        uReceiver?.paymentStatus !== PaymentStatus.PAID
+        uReceiverUnpaid?.codCollectionStatus !== CodCollectionStatus.REMITTED ||
+        uReceiverUnpaid?.shippingPaymentStatus !== undefined ||
+        uReceiverUnpaid?.paymentStatus !== undefined
       ) {
-        throw new Error(`Đơn RECEIVER cập nhật sai: ${JSON.stringify(uReceiver)}`);
+        throw new Error(`Đơn RECEIVER cước UNPAID trong phiếu PENDING bị set nhầm PAID: ${JSON.stringify(uReceiverUnpaid)}`);
+      }
+      if (
+        uReceiverPaid?.codCollectionStatus !== CodCollectionStatus.REMITTED ||
+        uReceiverPaid?.paymentStatus !== PaymentStatus.PAID
+      ) {
+        throw new Error(`Đơn RECEIVER đã trả cước trước đó cập nhật paymentStatus sai: ${JSON.stringify(uReceiverPaid)}`);
       }
 
-      console.log('   ✅ ĐẠT: cước PAID -> paymentStatus=PAID; cước UNPAID -> giữ nguyên; RECEIVER -> shippingPaymentStatus=PAID & paymentStatus=PAID.');
+      console.log('   ✅ ĐẠT: Phiếu PENDING cũ có RECEIVER UNPAID chỉ chuyển COD->REMITTED, KHÔNG set nhầm shipping/paymentStatus=PAID.');
       passed++;
     }
 
