@@ -1,4 +1,4 @@
-import { IsString, IsOptional, IsUUID, IsEnum, IsNumber, IsBoolean, ValidateNested, IsNotEmpty, IsArray } from 'class-validator';
+import { IsString, IsOptional, IsUUID, IsEnum, IsNumber, IsBoolean, ValidateNested, IsNotEmpty, IsArray, MaxLength } from 'class-validator';
 import { Type } from 'class-transformer';
 import { FeePayer, PaymentMethod, OrderStatus, PickupType, ShippingPaymentTiming } from '@prisma/client';
 
@@ -185,6 +185,11 @@ export class UpdateOrderStatusDto {
   @IsNumber({}, { message: 'Kinh độ xác thực phải là số thực' })
   @Type(() => Number)
   verifiedLongitude?: number;
+
+  @IsOptional()
+  @IsString({ message: 'requestId phải là một chuỗi ký tự' })
+  @MaxLength(120, { message: 'requestId không được vượt quá 120 ký tự' })
+  requestId?: string;
 }
 
 export class UploadProofPhotoDto {

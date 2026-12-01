@@ -1016,7 +1016,7 @@ export class OrderService {
       }
     }
 
-    if (dto.status === OrderStatus.ARRIVED_ORIGIN_FACILITY) {
+    if (dto.status === OrderStatus.ARRIVED_ORIGIN_FACILITY && order.status !== OrderStatus.ARRIVED_ORIGIN_FACILITY) {
       const activePickupStop = await prisma.routeStop.findFirst({
         where: {
           orderId: order.id,
@@ -1068,53 +1068,85 @@ export class OrderService {
       }
     }
 
-    const result = await prisma.$transaction(async (tx) => {
+    const cleanRequestId = dto.requestId?.trim() || null;
+
+    const txResult = await prisma.$transaction(async (tx) => {
+      // Khóa giao dịch theo đơn hàng để tuần tự hóa các request cập nhật trạng thái/thu tiền đồng thời
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${order.id}))`;
+
+      const freshOrder = await tx.order.findUniqueOrThrow({
+        where: { id: order.id },
+        include: { payment: true },
+      });
+
+      // Idempotency: nếu requestId đã xử lý trước đó hoặc đơn đã ở đúng trạng thái mục tiêu -> trả về kết quả hiện tại
+      if (cleanRequestId) {
+        const existingReq = await tx.orderStatusHistory.findFirst({
+          where: {
+            orderId: freshOrder.id,
+            reason: { contains: `[req:${cleanRequestId}]` },
+          },
+          select: { id: true },
+        });
+        if (existingReq) {
+          return { order: freshOrder, didTransition: false };
+        }
+      }
+
+      if (freshOrder.status === dto.status) {
+        return { order: freshOrder, didTransition: false };
+      }
+
       const updateData: any = { status: dto.status, updatedBy: userId };
       if (
         staffFacilityId &&
-        !order.originFacilityId &&
-        (order.pickupType === 'DROP_OFF' || dto.status === 'ARRIVED_ORIGIN_FACILITY')
+        !freshOrder.originFacilityId &&
+        (freshOrder.pickupType === 'DROP_OFF' || dto.status === 'ARRIVED_ORIGIN_FACILITY')
       ) {
         updateData.originFacilityId = staffFacilityId;
       }
 
       // Update order status
       const updatedOrder = await tx.order.update({
-        where: { id: order.id },
+        where: { id: freshOrder.id },
         data: updateData,
       });
+
+      const baseHistoryReason = dto.reason?.trim() || `Cập nhật trạng thái đơn hàng sang ${dto.status}`;
+      const historyReason = cleanRequestId ? `${baseHistoryReason} [req:${cleanRequestId}]` : baseHistoryReason;
 
       // Write status history
       await tx.orderStatusHistory.create({
         data: {
-          orderId: order.id,
+          orderId: freshOrder.id,
           status: dto.status,
           changedByUserId: userId,
-          reason: dto.reason || `Cập nhật trạng thái đơn hàng sang ${dto.status}`,
+          reason: historyReason,
         },
       });
 
       // Hook DELIVERED: Kiểm tra và cập nhật tiền COD (OrderPayment.actualCodCollected là nguồn chuẩn)
-      if (dto.status === 'DELIVERED' && order.payment) {
-        const finalCod = new Prisma.Decimal(order.payment.finalCodAmount);
+      if (dto.status === 'DELIVERED' && freshOrder.payment) {
+        const freshPayment = freshOrder.payment;
+        const finalCod = new Prisma.Decimal(freshPayment.finalCodAmount);
         if (finalCod.gt(0)) {
           // Nếu đơn hàng đã được thanh toán COD trực tuyến qua ZaloPay (REMITTED)
-          if (order.payment.codCollectionStatus === CodCollectionStatus.REMITTED) {
+          if (freshPayment.codCollectionStatus === CodCollectionStatus.REMITTED) {
             console.log(
-              `ℹ️ [Order DELIVERED] Đơn hàng ${order.orderCode} đã hoàn tất thanh toán COD trực tuyến (Status: REMITTED - Ghi chú: ${order.payment.codCollectionNote}). Giữ nguyên thông tin thanh toán, không fallback hay ghi đè tiền COD.`
+              `ℹ️ [Order DELIVERED] Đơn hàng ${freshOrder.orderCode} đã hoàn tất thanh toán COD trực tuyến (Status: REMITTED - Ghi chú: ${freshPayment.codCollectionNote}). Giữ nguyên thông tin thanh toán, không fallback hay ghi đè tiền COD.`
             );
-          } else if (order.payment.codCollectionStatus !== CodCollectionStatus.COLLECTED) {
+          } else if (freshPayment.codCollectionStatus !== CodCollectionStatus.COLLECTED) {
             if (callerDriverStaffId) {
               assertImmutableCollectorDriverId(
-                order.payment.codCollectedByDriverId,
+                freshPayment.codCollectedByDriverId,
                 callerDriverStaffId,
                 'tiền thu hộ COD'
               );
             }
 
             const resolved = resolveCashCollectionInput({
-              orderCode: order.orderCode,
-              orderId: order.id,
+              orderCode: freshOrder.orderCode,
+              orderId: freshOrder.id,
               componentLabel: 'COD',
               expectedAmount: finalCod,
               actualAmount: dto.actualCodCollected,
@@ -1122,16 +1154,16 @@ export class OrderService {
               fallbackReason: dto.reason,
             });
 
-            const collectorId = order.payment.codCollectedByDriverId
+            const collectorId = freshPayment.codCollectedByDriverId
               ? undefined
               : ((callerDriverStaffId ??
-                  (await getActiveAssignedDriverId(tx, order.id, RouteStopType.DELIVERY))) ??
+                  (await getActiveAssignedDriverId(tx, freshOrder.id, RouteStopType.DELIVERY))) ??
                 undefined);
 
             const updatePaymentRes = await tx.orderPayment.updateMany({
               where: {
-                id: order.payment.id,
-                version: order.payment.version,
+                id: freshPayment.id,
+                version: freshPayment.version,
                 ...(collectorId
                   ? {
                       OR: [
@@ -1297,17 +1329,17 @@ export class OrderService {
         }
       }
 
-      return updatedOrder;
+      return { order: updatedOrder, didTransition: true };
     });
 
-    if (dto.status === OrderStatus.ARRIVED_ORIGIN_FACILITY) {
+    if (txResult.didTransition && dto.status === OrderStatus.ARRIVED_ORIGIN_FACILITY) {
       const syncResult = await this.syncPickupRouteHandover(order.id, staffFacilityId || undefined);
       if (syncResult.shouldBroadcast) {
         getTrackingGateway()?.broadcastRoutesUpdated();
       }
     }
 
-    return result;
+    return txResult.order;
   }
 
   /**
