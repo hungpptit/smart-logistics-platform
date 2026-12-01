@@ -399,13 +399,10 @@ export class CodService {
     while (retries > 0) {
       try {
         return await prisma.$transaction(async (tx) => {
-          // 3.1. Xác định danh sách OrderPayment cần nộp (đang giữ: remittanceId == null hoặc remittance.status != PENDING)
-          let targetPaymentWhere: Prisma.OrderPaymentWhereInput = {
-            codCollectionStatus: CodCollectionStatus.COLLECTED,
-            OR: [
-              { remittanceId: null },
-              { remittance: { status: { not: RemittanceStatus.PENDING } } },
-            ],
+          // 3.1. Xác định danh sách OrderPayment cần nộp theo từng thành phần (COD vs SHIPPING)
+          // Quy tắc ví: nếu đã có ...CollectedByDriverId thì BẮT BUỘC khớp đúng staff.id (không chuyển ví khi đổi tài xế);
+          // chỉ fallback sang routeStops cho fixture/dữ liệu cũ chưa ghi ...CollectedByDriverId (null).
+          const legacyRouteFilter: Prisma.OrderPaymentWhereInput = {
             order: {
               routeStops: {
                 some: {
@@ -419,33 +416,121 @@ export class CodService {
             },
           };
 
-          if (dto.orderIds && dto.orderIds.length > 0) {
-            targetPaymentWhere.orderId = { in: dto.orderIds };
+          const orderIdFilter =
+            dto.orderIds && dto.orderIds.length > 0 ? { orderId: { in: dto.orderIds } } : {};
+
+          const [eligibleCodPayments, eligibleShippingPayments] = await Promise.all([
+            tx.orderPayment.findMany({
+              where: {
+                ...orderIdFilter,
+                codCollectionStatus: CodCollectionStatus.COLLECTED,
+                AND: [
+                  {
+                    OR: [
+                      { remittanceId: null },
+                      { remittance: { status: { not: RemittanceStatus.PENDING } } },
+                    ],
+                  },
+                  {
+                    OR: [
+                      { codCollectedByDriverId: staff.id },
+                      { AND: [{ codCollectedByDriverId: null }, legacyRouteFilter] },
+                    ],
+                  },
+                ],
+              },
+              include: { order: true },
+            }),
+            tx.orderPayment.findMany({
+              where: {
+                ...orderIdFilter,
+                shippingCollectionStatus: CodCollectionStatus.COLLECTED,
+                AND: [
+                  {
+                    OR: [
+                      { shippingRemittanceId: null },
+                      { shippingRemittance: { status: { not: RemittanceStatus.PENDING } } },
+                    ],
+                  },
+                  {
+                    OR: [
+                      { shippingCollectedByDriverId: staff.id },
+                      { AND: [{ shippingCollectedByDriverId: null }, legacyRouteFilter] },
+                    ],
+                  },
+                ],
+              },
+              include: { order: true },
+            }),
+          ]);
+
+          const mergedByPaymentId = new Map<
+            string,
+            {
+              payment: (typeof eligibleCodPayments)[number];
+              includeCod: boolean;
+              includeShipping: boolean;
+              codAmount: Prisma.Decimal;
+              shippingAmount: Prisma.Decimal;
+            }
+          >();
+
+          for (const p of eligibleCodPayments) {
+            const codAmt = new Prisma.Decimal(p.actualCodCollected ?? p.finalCodAmount ?? 0);
+            mergedByPaymentId.set(p.id, {
+              payment: p,
+              includeCod: true,
+              includeShipping: false,
+              codAmount: codAmt,
+              shippingAmount: new Prisma.Decimal(0),
+            });
           }
 
-          const targetPayments = await tx.orderPayment.findMany({
-            where: targetPaymentWhere,
-            include: { order: true },
-          });
-
-          if (targetPayments.length === 0) {
-            throw new BadRequestException('Không tìm thấy đơn hàng COD nào hợp lệ để lập phiếu nộp tiền');
-          }
-
-          if (dto.orderIds && targetPayments.length !== dto.orderIds.length) {
-            throw new BadRequestException(
-              `Yêu cầu nộp ${dto.orderIds.length} đơn nhưng chỉ tìm thấy ${targetPayments.length} đơn hợp lệ (đang giữ và chưa nộp)`
+          for (const p of eligibleShippingPayments) {
+            const shipAmt = new Prisma.Decimal(
+              p.actualShippingCollected ??
+                new Prisma.Decimal(p.finalShippingFee).plus(p.finalInsuranceFee)
             );
+            const existing = mergedByPaymentId.get(p.id);
+            if (existing) {
+              existing.includeShipping = true;
+              existing.shippingAmount = shipAmt;
+            } else {
+              mergedByPaymentId.set(p.id, {
+                payment: p,
+                includeCod: false,
+                includeShipping: true,
+                codAmount: new Prisma.Decimal(0),
+                shippingAmount: shipAmt,
+              });
+            }
           }
 
-          // 3.2. Tính tổng tiền expectedAmount bằng Prisma.Decimal
-          let expectedAmount = new Prisma.Decimal(0);
-          const paymentIds: string[] = [];
+          const mergedEntries = Array.from(mergedByPaymentId.values());
 
-          for (const p of targetPayments) {
-            paymentIds.push(p.id);
-            const amount = p.actualCodCollected || p.finalCodAmount;
-            expectedAmount = expectedAmount.plus(amount);
+          if (mergedEntries.length === 0) {
+            throw new BadRequestException('Không tìm thấy đơn hàng (COD hoặc cước) nào hợp lệ để lập phiếu nộp tiền');
+          }
+
+          if (dto.orderIds && dto.orderIds.length > 0) {
+            const uniqueRequestedIds = new Set(dto.orderIds);
+            const matchedOrderIds = new Set(mergedEntries.map((e) => e.payment.orderId));
+            if (matchedOrderIds.size !== uniqueRequestedIds.size) {
+              throw new BadRequestException(
+                `Yêu cầu nộp ${uniqueRequestedIds.size} đơn nhưng chỉ tìm thấy ${matchedOrderIds.size} đơn hợp lệ (đang giữ và chưa nộp)`
+              );
+            }
+          }
+
+          // 3.2. Tính tổng tiền expectedAmount bằng Prisma.Decimal (COD + Cước)
+          let expectedAmount = new Prisma.Decimal(0);
+          const codPaymentIds: string[] = [];
+          const shippingPaymentIds: string[] = [];
+
+          for (const entry of mergedEntries) {
+            if (entry.includeCod) codPaymentIds.push(entry.payment.id);
+            if (entry.includeShipping) shippingPaymentIds.push(entry.payment.id);
+            expectedAmount = expectedAmount.plus(entry.codAmount).plus(entry.shippingAmount);
           }
 
           // 3.3. Sinh mã phiếu nộp tiền NT-YYYYMMDD-xxx
@@ -463,33 +548,60 @@ export class CodService {
             },
           });
 
-          // 3.5. Chống nộp trùng bằng updateMany atomic check (Rule 3)
-          const updateCount = await tx.orderPayment.updateMany({
-            where: {
-              id: { in: paymentIds },
-              codCollectionStatus: CodCollectionStatus.COLLECTED,
-              OR: [
-                { remittanceId: null },
-                { remittance: { status: { not: RemittanceStatus.PENDING } } },
-              ],
-            },
-            data: {
-              remittanceId: remittance.id,
-              version: { increment: 1 },
-            },
-          });
+          // 3.5. Chống nộp trùng theo từng thành phần bằng updateMany atomic check (Rule 3)
+          if (codPaymentIds.length > 0) {
+            const codUpdateCount = await tx.orderPayment.updateMany({
+              where: {
+                id: { in: codPaymentIds },
+                codCollectionStatus: CodCollectionStatus.COLLECTED,
+                OR: [
+                  { remittanceId: null },
+                  { remittance: { status: { not: RemittanceStatus.PENDING } } },
+                ],
+              },
+              data: {
+                remittanceId: remittance.id,
+                version: { increment: 1 },
+              },
+            });
 
-          if (updateCount.count !== paymentIds.length) {
-            throw new ConflictException(
-              'Xung đột nộp trùng đơn: Một hoặc nhiều đơn hàng đã được đưa vào phiếu nộp khác'
-            );
+            if (codUpdateCount.count !== codPaymentIds.length) {
+              throw new ConflictException(
+                'Xung đột nộp trùng đơn (COD): Một hoặc nhiều đơn hàng đã được đưa vào phiếu nộp khác'
+              );
+            }
           }
 
-          // 3.6. Tạo các bản ghi CodRemittanceItem để lưu vết lịch sử (Rule 4)
-          const itemsData = targetPayments.map((p) => ({
+          if (shippingPaymentIds.length > 0) {
+            const shipUpdateCount = await tx.orderPayment.updateMany({
+              where: {
+                id: { in: shippingPaymentIds },
+                shippingCollectionStatus: CodCollectionStatus.COLLECTED,
+                OR: [
+                  { shippingRemittanceId: null },
+                  { shippingRemittance: { status: { not: RemittanceStatus.PENDING } } },
+                ],
+              },
+              data: {
+                shippingRemittanceId: remittance.id,
+                version: { increment: 1 },
+              },
+            });
+
+            if (shipUpdateCount.count !== shippingPaymentIds.length) {
+              throw new ConflictException(
+                'Xung đột nộp trùng đơn (Cước): Một hoặc nhiều đơn hàng đã được đưa vào phiếu nộp cước khác'
+              );
+            }
+          }
+
+          // 3.6. Tạo các bản ghi CodRemittanceItem lưu tách codAmount & shippingAmount (Rule 4)
+          const itemsData = mergedEntries.map((entry) => ({
             remittanceId: remittance.id,
-            orderPaymentId: p.id,
-            amount: p.actualCodCollected || p.finalCodAmount,
+            orderPaymentId: entry.payment.id,
+            amount: entry.codAmount.plus(entry.shippingAmount),
+            codAmount: entry.codAmount,
+            shippingAmount: entry.shippingAmount,
           }));
 
           await tx.codRemittanceItem.createMany({
@@ -507,12 +619,14 @@ export class CodService {
               createdAt: remittance.createdAt,
               note: remittance.note,
             },
-            ordersCount: targetPayments.length,
-            orders: targetPayments.map((p) => ({
-              orderId: p.orderId,
-              orderCode: p.order.orderCode,
-              receiverName: p.order.receiverName,
-              codAmount: p.actualCodCollected || p.finalCodAmount,
+            ordersCount: mergedEntries.length,
+            orders: mergedEntries.map((entry) => ({
+              orderId: entry.payment.orderId,
+              orderCode: entry.payment.order.orderCode,
+              receiverName: entry.payment.order.receiverName,
+              codAmount: entry.codAmount,
+              shippingAmount: entry.shippingAmount,
+              amount: entry.codAmount.plus(entry.shippingAmount),
             })),
           };
         });
@@ -605,6 +719,7 @@ export class CodService {
           _count: {
             select: {
               orderPayments: true,
+              shippingOrderPayments: true,
               items: true,
             },
           },
@@ -627,7 +742,10 @@ export class CodService {
         shipper: r.shipper,
         facility: r.facility,
         confirmedBy: r.confirmedBy,
-        ordersCount: r.status === RemittanceStatus.REJECTED ? r._count.items : r._count.orderPayments,
+        ordersCount:
+          r.status === RemittanceStatus.REJECTED
+            ? r._count.items
+            : Math.max(r._count.items, r._count.orderPayments, r._count.shippingOrderPayments),
       })),
       pagination: {
         page,
@@ -729,11 +847,17 @@ export class CodService {
       receiverPhone: item.orderPayment.order.receiverPhone,
       deliveryAddressText: item.orderPayment.order.deliveryAddressText,
       amount: item.amount,
+      codAmount: item.codAmount,
+      shippingAmount: item.shippingAmount,
       finalCodAmount: item.orderPayment.finalCodAmount,
       actualCodCollected: item.orderPayment.actualCodCollected,
       codCollectionNote: item.orderPayment.codCollectionNote,
       codCollectionStatus: item.orderPayment.codCollectionStatus,
       codCollectedAt: item.orderPayment.codCollectedAt,
+      actualShippingCollected: item.orderPayment.actualShippingCollected,
+      shippingCollectionNote: item.orderPayment.shippingCollectionNote,
+      shippingCollectionStatus: item.orderPayment.shippingCollectionStatus,
+      shippingCollectedAt: item.orderPayment.shippingCollectedAt,
     }));
 
     return {
@@ -834,46 +958,124 @@ export class CodService {
         throw new ConflictException('Phiếu nộp tiền không tồn tại hoặc đã được xử lý trước đó');
       }
 
-      // 6.2. Lấy các OrderPayment thuộc phiếu để cập nhật REMITTED + paymentStatus chuẩn xác
+      // 6.2. Lấy các OrderPayment & CodRemittanceItem thuộc phiếu để cập nhật chuẩn xác theo từng thành phần
+      const remittanceItems = tx.codRemittanceItem?.findMany
+        ? await tx.codRemittanceItem.findMany({ where: { remittanceId: id } })
+        : [];
+
       const orderPayments = await tx.orderPayment.findMany({
-        where: { remittanceId: id },
+        where: {
+          OR: [{ remittanceId: id }, { shippingRemittanceId: id }],
+        },
       });
 
+      const itemsByPaymentId = new Map<string, (typeof remittanceItems)[number]>();
+      for (const it of remittanceItems) {
+        itemsByPaymentId.set(it.orderPaymentId, it);
+      }
+
       for (const op of orderPayments) {
-        // Hotfix: Phiếu nộp COD hiện tại chỉ thu & đối soát phần tiền COD (actualCodCollected / finalCodAmount),
-        // chưa bao gồm tiền cước. Tuyệt đối không tự đặt shippingPaymentStatus = PAID cho đơn RECEIVER.
-        const isShippingPaid = op.shippingPaymentStatus === PaymentStatus.PAID;
+        const item = itemsByPaymentId.get(op.id);
+        const itemCodAmt = item ? new Prisma.Decimal(item.codAmount || 0) : new Prisma.Decimal(0);
+        const itemShipAmt = item ? new Prisma.Decimal(item.shippingAmount || 0) : new Prisma.Decimal(0);
+        // Phiếu cũ (trước khi có cột codAmount/shippingAmount) có codAmount=0 & shippingAmount=0 -> chỉ chốt COD
+        const isLegacyItem =
+          item !== undefined &&
+          itemCodAmt.isZero() &&
+          itemShipAmt.isZero() &&
+          new Prisma.Decimal(item.amount || 0).gt(0);
+
+        const hasCodComponent = item
+          ? (op.remittanceId === undefined || op.remittanceId === id) && (isLegacyItem || itemCodAmt.gt(0))
+          : op.remittanceId === undefined || op.remittanceId === id;
+        const hasShippingComponent = item
+          ? op.shippingRemittanceId === id && itemShipAmt.gt(0)
+          : op.shippingRemittanceId === id;
+
+        const nextShippingPaid =
+          hasShippingComponent || op.shippingPaymentStatus === PaymentStatus.PAID;
+        const finalCodAmt = new Prisma.Decimal(op.finalCodAmount || 0);
+        const nextCodSettled =
+          hasCodComponent ||
+          finalCodAmt.lte(0) ||
+          op.codCollectionStatus === CodCollectionStatus.REMITTED;
+
+        const updatePayload: Prisma.OrderPaymentUpdateInput = {
+          version: { increment: 1 },
+        };
+        if (hasCodComponent) {
+          updatePayload.codCollectionStatus = CodCollectionStatus.REMITTED;
+        }
+        if (hasShippingComponent) {
+          updatePayload.shippingCollectionStatus = CodCollectionStatus.REMITTED;
+          updatePayload.shippingPaymentStatus = PaymentStatus.PAID;
+        }
+        if (nextShippingPaid && nextCodSettled) {
+          updatePayload.paymentStatus = PaymentStatus.PAID;
+        }
 
         await tx.orderPayment.update({
           where: { id: op.id },
-          data: {
-            codCollectionStatus: CodCollectionStatus.REMITTED,
-            ...(isShippingPaid ? { paymentStatus: PaymentStatus.PAID } : {}),
-            version: { increment: 1 },
-          },
+          data: updatePayload,
         });
 
-        const transAmount = op.actualCodCollected || op.finalCodAmount;
-        await tx.paymentTransaction.create({
-          data: {
-            orderPaymentId: op.id,
-            gatewayProvider: GatewayProvider.CASH,
-            merchantTransCode: `${remittance.code}_${op.orderId.substring(0, 8)}`,
-            amount: transAmount,
-            codAmount: transAmount,
-            currency: 'VND',
-            transactionType: TransactionType.COD_COLLECTION,
-            transactionStatus: TransactionStatus.SUCCESS,
-            collectedByDriverId: remittance.shipperId,
-            paidAt: new Date(),
-            providerMetadata: {
-              remittanceId: remittance.id,
-              remittanceCode: remittance.code,
-              confirmedByStaffId: staff?.id ?? null,
-              confirmedByUserId: user.id,
+        const now = new Date();
+        if (hasCodComponent) {
+          const codTransAmount =
+            !itemCodAmt.isZero() ? itemCodAmt : new Prisma.Decimal(op.actualCodCollected || op.finalCodAmount);
+          await tx.paymentTransaction.create({
+            data: {
+              orderPaymentId: op.id,
+              gatewayProvider: GatewayProvider.CASH,
+              merchantTransCode: `${remittance.code}_${op.orderId.substring(0, 8)}`,
+              amount: codTransAmount,
+              codAmount: codTransAmount,
+              currency: 'VND',
+              transactionType: TransactionType.COD_COLLECTION,
+              transactionStatus: TransactionStatus.SUCCESS,
+              collectedByDriverId: remittance.shipperId,
+              paidAt: now,
+              providerMetadata: {
+                remittanceId: remittance.id,
+                remittanceCode: remittance.code,
+                component: 'COD',
+                confirmedByStaffId: staff?.id ?? null,
+                confirmedByUserId: user.id,
+              },
             },
-          },
-        });
+          });
+        }
+
+        if (hasShippingComponent) {
+          const shipTransAmount = !itemShipAmt.isZero()
+            ? itemShipAmt
+            : new Prisma.Decimal(
+                op.actualShippingCollected ??
+                  new Prisma.Decimal(op.finalShippingFee).plus(op.finalInsuranceFee)
+              );
+          await tx.paymentTransaction.create({
+            data: {
+              orderPaymentId: op.id,
+              gatewayProvider: GatewayProvider.CASH,
+              merchantTransCode: `${remittance.code}_SHIP_${op.orderId.substring(0, 8)}`,
+              amount: shipTransAmount,
+              shippingAmount: shipTransAmount,
+              codAmount: new Prisma.Decimal(0),
+              currency: 'VND',
+              transactionType: TransactionType.PREPAY_SHIPPING,
+              transactionStatus: TransactionStatus.SUCCESS,
+              collectedByDriverId: remittance.shipperId,
+              paidAt: now,
+              providerMetadata: {
+                remittanceId: remittance.id,
+                remittanceCode: remittance.code,
+                component: 'SHIPPING',
+                confirmedByStaffId: staff?.id ?? null,
+                confirmedByUserId: user.id,
+              },
+            },
+          });
+        }
       }
 
       return {
@@ -936,12 +1138,13 @@ export class CodService {
         throw new ConflictException('Phiếu nộp tiền không tồn tại hoặc đã được xử lý trước đó');
       }
 
-      // 7.2. Chỉ gỡ remittanceId khỏi các OrderPayment thực sự đang gắn với phiếu này (AND remittanceId: id)
+      // 7.2. Chỉ gỡ remittanceId / shippingRemittanceId khỏi các OrderPayment thực sự đang gắn với phiếu này
       const items = await tx.codRemittanceItem.findMany({
         where: { remittanceId: id },
-        select: { orderPaymentId: true },
+        select: { orderPaymentId: true, shippingAmount: true },
       });
       const paymentIds = items.map((it) => it.orderPaymentId);
+      const hasShippingItems = items.some((it: any) => Number(it.shippingAmount || 0) > 0);
 
       await tx.orderPayment.updateMany({
         where: {
@@ -953,6 +1156,19 @@ export class CodService {
           version: { increment: 1 },
         },
       });
+
+      if (hasShippingItems) {
+        await tx.orderPayment.updateMany({
+          where: {
+            shippingRemittanceId: id,
+            ...(paymentIds.length > 0 ? { id: { in: paymentIds } } : {}),
+          },
+          data: {
+            shippingRemittanceId: null,
+            version: { increment: 1 },
+          },
+        });
+      }
 
       return {
         id: remittance.id,
