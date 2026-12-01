@@ -173,6 +173,14 @@ export class UpdateOrderStatusDto {
   codCollectionNote?: string;
 
   @IsOptional()
+  @IsNumber({}, { message: 'Số tiền cước thực thu phải là số' })
+  actualShippingCollected?: number;
+
+  @IsOptional()
+  @IsString({ message: 'Ghi chú thu tiền cước phải là một chuỗi ký tự' })
+  shippingCollectionNote?: string;
+
+  @IsOptional()
   @IsString({ message: 'URL chứng từ POD phải là một chuỗi ký tự' })
   fileUrl?: string;
 
