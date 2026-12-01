@@ -28,6 +28,7 @@ import {
   isOrderInStaffFacility,
 } from '../utils/order-access.util';
 import { resolveZaloPayFailure } from '../utils/zalopay-codes.util';
+import { evaluatePrepayShippingEligibility } from '../utils/payment-eligibility';
 
 export interface CreateZaloPayOrderParams {
   orderId: string;
@@ -306,12 +307,10 @@ export class ZaloPayService {
 
     // 1.2. Kiểm tra nghiệp vụ trạng thái thanh toán
     if (transactionType === TransactionType.PREPAY_SHIPPING) {
-      if (
-        orderPayment.shippingPaymentStatus === PaymentStatus.PAID ||
-        orderPayment.paymentStatus === PaymentStatus.PAID
-      ) {
+      const eligibility = evaluatePrepayShippingEligibility(order);
+      if (!eligibility.allowed) {
         throw new BadRequestException(
-          `Cước vận chuyển của đơn hàng ${order.orderCode} đã được thanh toán (PAID) trước đó.`
+          `Không thể tạo thanh toán cước cho đơn hàng ${order.orderCode}: ${eligibility.reason}`
         );
       }
     } else if (transactionType === TransactionType.COD_COLLECTION) {

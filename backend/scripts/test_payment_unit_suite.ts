@@ -20,6 +20,10 @@ import {
   ForbiddenException,
   NotFoundException,
 } from '../src/middlewares/error.middleware';
+import {
+  canPrepayShipping,
+  PREPAY_SHIPPING_ALLOWED_STATUSES,
+} from '../src/utils/payment-eligibility';
 
 async function expectError(
   fn: () => Promise<any>,
@@ -1280,6 +1284,122 @@ export async function runMockedPaymentAndCodUnitScenarios(): Promise<number> {
       console.log('   ✅ ĐẠT: Query return_code=1 khôi phục FAILED->SUCCESS (hoặc gắn NEED_REFUND), và chặn sai số tiền (NEED_REVIEW).');
       passed++;
     }
+
+    // ---------------------------------------------------------------------------------
+    // KỊCH BẢN 26: Ma trận điều kiện PREPAY_SHIPPING (feePayer × status × shippingPaymentStatus × ON_PICKUP)
+    // ---------------------------------------------------------------------------------
+    console.log('\n▶️ [Kịch bản 26] Kiểm thử ma trận canPrepayShipping & chặn createPaymentOrder(PREPAY_SHIPPING)...');
+    {
+      const allOrderStatuses = Object.values(OrderStatus);
+      const feePayers = [FeePayer.SENDER, FeePayer.RECEIVER];
+      const shipStatuses = [PaymentStatus.UNPAID, PaymentStatus.PAID, PaymentStatus.REFUNDED];
+
+      let matrixChecks = 0;
+      for (const fp of feePayers) {
+        for (const st of allOrderStatuses) {
+          for (const sp of shipStatuses) {
+            const mockOrder = {
+              status: st,
+              payment: {
+                feePayer: fp,
+                shippingPaymentStatus: sp,
+                paymentStatus: sp === PaymentStatus.PAID ? PaymentStatus.PAID : PaymentStatus.UNPAID,
+              },
+            };
+            const expectedAllowed =
+              fp === FeePayer.SENDER &&
+              sp === PaymentStatus.UNPAID &&
+              PREPAY_SHIPPING_ALLOWED_STATUSES.includes(st);
+
+            const actualAllowed = canPrepayShipping(mockOrder);
+            if (actualAllowed !== expectedAllowed) {
+              throw new Error(
+                `[Ma trận PREPAY_SHIPPING sai] feePayer=${fp}, status=${st}, shippingPaymentStatus=${sp}: kỳ vọng ${expectedAllowed}, nhận ${actualAllowed}`
+              );
+            }
+            matrixChecks++;
+          }
+        }
+      }
+
+      // Kiểm tra thêm tổ hợp SENDER + ON_PICKUP (chuẩn bị cho Phase A.1) -> luôn bị chặn PREPAY_SHIPPING
+      if (
+        canPrepayShipping({
+          status: OrderStatus.CREATED,
+          payment: {
+            feePayer: FeePayer.SENDER,
+            shippingPaymentStatus: PaymentStatus.UNPAID,
+            paymentStatus: PaymentStatus.UNPAID,
+            shippingPaymentTiming: 'ON_PICKUP',
+          },
+        })
+      ) {
+        throw new Error('Đơn SENDER + ON_PICKUP không được phép PREPAY_SHIPPING');
+      }
+
+      // Kiểm tra end-to-end qua zalopayService.createPaymentOrder:
+      // 1) Đơn RECEIVER (kể cả chưa giao hay đã DELIVERED) -> BadRequestException
+      // 2) Đơn SENDER ở trạng thái không nằm trong allowlist (DELIVERED, CANCELLED, COMPLETED, RETURNED) -> BadRequestException
+      const blockedCases: Array<{ label: string; order: any }> = [
+        {
+          label: 'RECEIVER đang OUT_FOR_DELIVERY',
+          order: {
+            ...state.orderB,
+            status: OrderStatus.OUT_FOR_DELIVERY,
+            payment: { ...state.orderB.payment, feePayer: FeePayer.RECEIVER, shippingPaymentStatus: PaymentStatus.UNPAID },
+          },
+        },
+        {
+          label: 'RECEIVER đã DELIVERED',
+          order: {
+            ...state.orderB,
+            status: OrderStatus.DELIVERED,
+            payment: { ...state.orderB.payment, feePayer: FeePayer.RECEIVER, shippingPaymentStatus: PaymentStatus.UNPAID },
+          },
+        },
+        {
+          label: 'SENDER đã DELIVERED',
+          order: {
+            ...state.orderB,
+            status: OrderStatus.DELIVERED,
+            payment: { ...state.orderB.payment, feePayer: FeePayer.SENDER, shippingPaymentStatus: PaymentStatus.UNPAID },
+          },
+        },
+        {
+          label: 'SENDER đã CANCELLED',
+          order: {
+            ...state.orderB,
+            status: OrderStatus.CANCELLED,
+            payment: { ...state.orderB.payment, feePayer: FeePayer.SENDER, shippingPaymentStatus: PaymentStatus.UNPAID },
+          },
+        },
+        {
+          label: 'SENDER đã RETURNED',
+          order: {
+            ...state.orderB,
+            status: OrderStatus.RETURNED,
+            payment: { ...state.orderB.payment, feePayer: FeePayer.SENDER, shippingPaymentStatus: PaymentStatus.UNPAID },
+          },
+        },
+      ];
+
+      for (const tc of blockedCases) {
+        (prisma.order as any).findFirst = async () => tc.order;
+        await expectError(
+          () =>
+            zalopayService.createPaymentOrder({
+              orderId: tc.order.id,
+              transactionType: TransactionType.PREPAY_SHIPPING,
+              user: custB,
+            }),
+          BadRequestException,
+          `createPaymentOrder PREPAY_SHIPPING chặn ${tc.label}`
+        );
+      }
+
+      console.log(`   ✅ ĐẠT: Khẳng định đủ ${matrixChecks} tổ hợp (feePayer × status × shippingPaymentStatus) + ON_PICKUP + chặn API createPaymentOrder.`);
+      passed++;
+    }
   } finally {
     prisma.order.findFirst = origOrderFindFirst;
     prisma.customer.findUnique = origCustomerFindUnique;
@@ -1300,7 +1420,7 @@ export async function runMockedPaymentAndCodUnitScenarios(): Promise<number> {
 if (require.main === module) {
   runMockedPaymentAndCodUnitScenarios()
     .then((count) => {
-      console.log(`\n🎉 UNIT TEST MOCKED SCENARIOS PASSED: ${count}/11`);
+      console.log(`\n🎉 UNIT TEST MOCKED SCENARIOS PASSED: ${count}/12`);
       process.exit(0);
     })
     .catch((err) => {

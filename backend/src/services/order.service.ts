@@ -12,6 +12,7 @@ import {
   PICKUP_WAITING_INITIAL_STATUSES,
   UNPICKED_BLOCKED_STATUSES,
 } from '../utils/pickup-handover.util';
+import { canPrepayShipping } from '../utils/payment-eligibility';
 
 export class OrderService {
   private geocodingService = new GeocodingService();
@@ -577,6 +578,7 @@ export class OrderService {
       ...order,
       senderName,
       senderPhone,
+      canPrepayShipping: canPrepayShipping(order),
     };
   }
 

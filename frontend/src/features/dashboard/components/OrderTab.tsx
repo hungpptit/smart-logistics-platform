@@ -91,6 +91,7 @@ interface Order {
   estimatedDistance?: number;
   estimatedDuration?: number;
   estimatedDeliveryDate?: string;
+  canPrepayShipping?: boolean;
   createdAt: string;
   updatedAt: string;
   service: {
@@ -369,15 +370,33 @@ export const OrderTab: React.FC = () => {
     }
   };
 
+  const PREPAY_ALLOWED_STATUSES = new Set([
+    'CREATED',
+    'READY_FOR_PICKUP',
+    'PICKUP_ASSIGNED',
+    'PICKING',
+    'PICK_FAILED',
+    'PICKED_UP',
+    'ARRIVED_ORIGIN_FACILITY',
+    'READY_FOR_DISPATCH',
+    'IN_TRANSIT',
+    'AT_HUB',
+    'OUT_FOR_DELIVERY',
+  ]);
+
   const isUnpaidShipping = (order: Order) => {
-    if (['CANCELLED', 'RETURNED'].includes(order.status)) return false;
+    if (typeof order.canPrepayShipping === 'boolean') {
+      return order.canPrepayShipping;
+    }
+    if (!PREPAY_ALLOWED_STATUSES.has(order.status)) return false;
+    if (order.payment?.feePayer && order.payment.feePayer !== 'SENDER') return false;
     if (order.payment?.shippingPaymentStatus) {
       return order.payment.shippingPaymentStatus === 'UNPAID';
     }
     if (order.payment?.paymentStatus) {
       return order.payment.paymentStatus === 'UNPAID';
     }
-    return true;
+    return false;
   };
 
   const getShippingPayAmount = (order: Order) => {
