@@ -367,7 +367,13 @@ async function main() {
     const remB = await codService.createRemittance(driverB.user.id, { orderIds: [ord1.order.id] });
     createdIds.remittanceIds.push(remB!.remittance.id);
     await codService.confirmRemittance(
-      { id: staffUser.id, username: staffUser.username, roles: ['STAFF'] },
+      {
+        id: staffUser.id,
+        username: staffUser.username,
+        email: '',
+        roles: ['STAFF'],
+        permissions: [],
+      },
       remB!.remittance.id,
       { actualAmount: 500000 }
     );

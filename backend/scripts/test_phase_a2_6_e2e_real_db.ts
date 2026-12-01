@@ -565,7 +565,13 @@ async function main() {
     await assertPureCashInvariantsForOrders([ordE2e.id], 'E2E after createRemittance');
 
     // Staff duyệt cả 2 phiếu
-    const staffPayload = { id: staffUser.id, username: staffUser.username, roles: ['STAFF'] };
+    const staffPayload = {
+      id: staffUser.id,
+      username: staffUser.username,
+      email: '',
+      roles: ['STAFF'],
+      permissions: [],
+    };
     await codService.confirmRemittance(staffPayload, remA!.remittance.id, {
       actualAmount: expectedShippingFee.toNumber(),
     });
