@@ -82,6 +82,11 @@ enum ShippingPaymentTiming {
   ON_DELIVERY
 }
 
+enum CashCollectionSource {
+  DRIVER_INPUT
+  AUTO_FALLBACK
+}
+
 enum PickupType {
   PICKUP
   DROP_OFF
@@ -324,6 +329,7 @@ model User {
   createdOrders         Order[]              @relation("OrderCreator")
   updatedOrders         Order[]              @relation("OrderUpdater")
   orderStatusHistories  OrderStatusHistory[]
+  orderPaymentAudits    OrderPaymentAudit[]  @relation("OrderPaymentAuditor")
   createdShipments      Shipment[]           @relation("ShipmentCreator")
   updatedShipments      Shipment[]           @relation("ShipmentUpdater")
   receivedTransfers     ShipmentTransfer[]
@@ -649,6 +655,8 @@ model OrderPayment {
   paymentStatus               PaymentStatus         @default(UNPAID) @map("payment_status")
   shippingPaymentStatus       PaymentStatus         @default(UNPAID) @map("shipping_payment_status")
   codCollectionStatus         CodCollectionStatus   @default(NOT_APPLICABLE) @map("cod_collection_status")
+  codCollectionSource         CashCollectionSource  @default(DRIVER_INPUT) @map("cod_collection_source")
+  shippingCollectionSource    CashCollectionSource  @default(DRIVER_INPUT) @map("shipping_collection_source")
   version                     Int                   @default(0)
   createdAt                   DateTime              @default(now()) @map("created_at") @db.Timestamptz
   updatedAt                   DateTime              @updatedAt @map("updated_at") @db.Timestamptz
@@ -660,12 +668,31 @@ model OrderPayment {
   shippingCollectedByDriver   Staff?                @relation("DriverShippingCollections", fields: [shippingCollectedByDriverId], references: [id], onDelete: SetNull)
   remittanceItems             CodRemittanceItem[]
   transactions                PaymentTransaction[]
+  audits                      OrderPaymentAudit[]
 
   @@index([codCollectionStatus, remittanceId], name: "idx_order_payments_cod_remittance")
   @@index([shippingCollectionStatus, shippingRemittanceId], name: "idx_order_payments_shipping_remittance")
   @@index([codCollectedByDriverId], name: "idx_order_payments_cod_driver")
   @@index([shippingCollectedByDriverId], name: "idx_order_payments_ship_driver")
   @@map("order_payments")
+}
+
+model OrderPaymentAudit {
+  id              String       @id @default(uuid()) @db.Uuid
+  orderPaymentId  String       @map("order_payment_id") @db.Uuid
+  field           String       @db.VarChar(80)
+  oldValue        String?      @map("old_value") @db.Text
+  newValue        String?      @map("new_value") @db.Text
+  changedByUserId String?      @map("changed_by_user_id") @db.Uuid
+  reason          String?      @db.Text
+  createdAt       DateTime     @default(now()) @map("created_at") @db.Timestamptz
+
+  orderPayment    OrderPayment @relation(fields: [orderPaymentId], references: [id], onDelete: Cascade)
+  changedBy       User?        @relation("OrderPaymentAuditor", fields: [changedByUserId], references: [id], onDelete: SetNull)
+
+  @@index([orderPaymentId, createdAt], name: "idx_order_payment_audits_payment")
+  @@index([changedByUserId], name: "idx_order_payment_audits_user")
+  @@map("order_payment_audits")
 }
 
 model PaymentTransaction {
