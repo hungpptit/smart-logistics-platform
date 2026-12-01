@@ -11,6 +11,7 @@ import {
   RouteStatus,
   RouteStopStatus,
   RouteStopType,
+  ShippingPaymentTiming,
   TransactionStatus,
   TransactionType,
 } from '@prisma/client';
@@ -223,6 +224,7 @@ async function runRealDbConfirmRemittanceTest() {
             actualCodCollected: 200000,
             codCollectedAt: new Date(),
             feePayer: FeePayer.RECEIVER,
+            shippingPaymentTiming: ShippingPaymentTiming.ON_DELIVERY,
             paymentMethod: PaymentMethod.COD,
             paymentStatus: PaymentStatus.UNPAID,
             shippingPaymentStatus: PaymentStatus.UNPAID,

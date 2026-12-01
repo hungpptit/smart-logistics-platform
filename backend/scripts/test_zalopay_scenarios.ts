@@ -27,7 +27,7 @@ async function runZaloPayScenarioTests() {
   console.log('🧪 ========================================================\n');
 
   let passedTests = 0;
-  const totalTests = 26;
+  const totalTests = 27;
 
   const testKey2 = zalopayConfig.key2 || 'kHqLoSZEAUvdIH3vKNu2F2WbAmDgal1C';
   const testAppId = zalopayConfig.appId || '2553';

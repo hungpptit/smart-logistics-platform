@@ -3,7 +3,7 @@ import { GeocodingService } from './geocoding.service';
 import { PricingService } from './pricing/pricing.service';
 import { CreateOrderDto, UpdateOrderStatusDto } from '../dtos/order.dto';
 import { BadRequestException, NotFoundException, ForbiddenException, ConflictException } from '../middlewares/error.middleware';
-import { OrderStatus, PaymentStatus, CustomerAddressType, RouteStopStatus, RouteStopType, RouteStatus, DriverEmploymentStatus, Prisma, CodCollectionStatus, DeliveryResult } from '@prisma/client';
+import { OrderStatus, PaymentStatus, CustomerAddressType, RouteStopStatus, RouteStopType, RouteStatus, DriverEmploymentStatus, Prisma, CodCollectionStatus, DeliveryResult, ShippingPaymentTiming } from '@prisma/client';
 import { resolveAddressDetails } from '../utils/address-resolver';
 import { getTrackingGateway } from '../gateways/tracking.gateway';
 import { buildOrderRouteChecklist } from './routing/order_route_checklist.service';
@@ -12,7 +12,7 @@ import {
   PICKUP_WAITING_INITIAL_STATUSES,
   UNPICKED_BLOCKED_STATUSES,
 } from '../utils/pickup-handover.util';
-import { canPrepayShipping } from '../utils/payment-eligibility';
+import { canPrepayShipping, resolveAndValidateShippingPaymentTiming } from '../utils/payment-eligibility';
 
 export class OrderService {
   private geocodingService = new GeocodingService();
@@ -168,6 +168,11 @@ export class OrderService {
    * Create a single order (single-hub booking)
    */
   public async createOrder(creatorId: string, userRoles: string[], dto: CreateOrderDto) {
+    const resolvedShippingTiming = resolveAndValidateShippingPaymentTiming(
+      dto.feePayer,
+      dto.shippingPaymentTiming
+    );
+
     let customerId = dto.customerId;
 
     // If the creator is a customer, enforce using their own customer profile
@@ -354,15 +359,31 @@ export class OrderService {
       }
 
       // Create Payment info
+      const finalCodAmountVal = Number(dto.codAmount || 0);
+      const totalShippingFeeVal = Number(pricing.shippingFee || 0) + Number(pricing.insuranceFee || 0);
+      const initialCodCollectionStatus =
+        finalCodAmountVal > 0
+          ? CodCollectionStatus.PENDING_COLLECTION
+          : CodCollectionStatus.NOT_APPLICABLE;
+      const initialShippingCollectionStatus =
+        totalShippingFeeVal > 0 &&
+        (resolvedShippingTiming === ShippingPaymentTiming.ON_PICKUP ||
+          resolvedShippingTiming === ShippingPaymentTiming.ON_DELIVERY)
+          ? CodCollectionStatus.PENDING_COLLECTION
+          : CodCollectionStatus.NOT_APPLICABLE;
+
       await tx.orderPayment.create({
         data: {
           orderId: order.id,
           finalShippingFee: pricing.shippingFee,
           finalInsuranceFee: pricing.insuranceFee,
-          finalCodAmount: dto.codAmount || 0,
+          finalCodAmount: finalCodAmountVal,
           feePayer: dto.feePayer,
+          shippingPaymentTiming: resolvedShippingTiming,
           paymentMethod: dto.paymentMethod,
           paymentStatus: 'UNPAID',
+          codCollectionStatus: initialCodCollectionStatus,
+          shippingCollectionStatus: initialShippingCollectionStatus,
         },
       });
 
