@@ -17,6 +17,7 @@ import cameraRouter from './camera.routes';
 import chatRouter from './chat.routes';
 import codRouter from './cod.routes';
 import paymentRouter from './payment.routes';
+import documentRouter from './document.routes';
 
 const router = Router();
 
@@ -39,5 +40,6 @@ router.use('/cameras', cameraRouter);
 router.use('/chat', chatRouter);
 router.use('/cod', codRouter);
 router.use('/payments', paymentRouter);
+router.use('/documents', documentRouter);
 
 export default router;
