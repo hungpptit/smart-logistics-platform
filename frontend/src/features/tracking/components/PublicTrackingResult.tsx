@@ -1,7 +1,21 @@
 import React from 'react';
-import { Package, Clock, User, Building2, Earth } from 'lucide-react';
+import { Package, Clock, User, Building2, Earth, Phone, Bike, AlertTriangle } from 'lucide-react';
 import { TimelineStepper } from './TimelineStepper';
+import { OrderRouteChecklist } from '../../dashboard/components/OrderRouteChecklist';
 import { MapcnMap } from './MapcnMap';
+
+const formatChecklistDate = (dateStr?: string): string => {
+  if (!dateStr) return '';
+  const d = new Date(dateStr);
+  if (Number.isNaN(d.getTime())) return dateStr;
+  return d.toLocaleString('vi-VN', {
+    hour: '2-digit',
+    minute: '2-digit',
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+  });
+};
 
 interface PublicTrackingResultProps {
   currentTracking: any;
@@ -79,17 +93,20 @@ export const PublicTrackingResult: React.FC<PublicTrackingResultProps> = ({
                         {currentTracking.driverName || 'Shipper giao hàng'}
                       </span>
                       {currentTracking.driverPhone && (
-                        <span className="font-mono text-emerald-700 font-bold text-[11px] block mt-0.5">
-                          📞 SĐT: {currentTracking.driverPhone}
+                        <span className="font-mono text-emerald-700 font-bold text-[11px] flex items-center gap-1 mt-0.5">
+                          <Phone size={11} className="shrink-0" />
+                          <span>SĐT: {currentTracking.driverPhone}</span>
                         </span>
                       )}
                       {currentTracking.vehiclePlate && (
-                        <span className="font-mono text-slate-500 font-medium text-[11px] block mt-0.5">
-                          🏍️ Biển số: {currentTracking.vehiclePlate}
+                        <span className="font-mono text-slate-500 font-medium text-[11px] flex items-center gap-1 mt-0.5">
+                          <Bike size={11} className="shrink-0" />
+                          <span>Biển số: {currentTracking.vehiclePlate}</span>
                         </span>
                       )}
-                      <span className="text-[10px] text-amber-700 font-bold block mt-1">
-                        ⚠️ Quý khách vui lòng chú ý điện thoại
+                      <span className="text-[10px] text-amber-700 font-bold flex items-start gap-1 mt-1">
+                        <AlertTriangle size={11} className="shrink-0 mt-0.5" />
+                        <span>Quý khách vui lòng chú ý điện thoại</span>
                       </span>
                     </div>
                   </div>
@@ -100,7 +117,7 @@ export const PublicTrackingResult: React.FC<PublicTrackingResultProps> = ({
                     </div>
                     <div className="flex-1 min-w-0">
                       <span className="block text-[10px] font-bold text-slate-400 uppercase tracking-wider">
-                        {currentTracking.status === 'IN_TRANSIT' ? 'Vận chuyển liên kho (Xe tải 🚚)' : 'Bưu cục xử lý hiện tại'}
+                        {currentTracking.status === 'IN_TRANSIT' ? 'Vận chuyển liên kho (Xe tải)' : 'Bưu cục xử lý hiện tại'}
                       </span>
                       <span className="font-bold text-slate-800 text-xs block leading-snug break-words">
                         {currentTracking.status === 'IN_TRANSIT'
@@ -124,34 +141,42 @@ export const PublicTrackingResult: React.FC<PublicTrackingResultProps> = ({
             </div>
 
             <div className="card-body p-5 pt-3 max-h-[480px] overflow-y-auto pr-2">
-              <TimelineStepper
-                status={currentTracking.status}
-                timestamps={
-                  (() => {
-                    const timelineItems = (currentTracking.timeline || []).map((t: any) => ({
-                      id: `timeline_${t.status}_${t.timestamp}`,
-                      status: t.status,
-                      label: t.title,
-                      time: t.timestamp,
-                      completed: true,
-                      detail: t.subtitle,
-                      rawDate: t.createdAtRaw ? new Date(t.createdAtRaw).getTime() : 0,
-                    }));
+              {Array.isArray(currentTracking.routeChecklist) && currentTracking.routeChecklist.length > 0 ? (
+                <OrderRouteChecklist
+                  checklist={currentTracking.routeChecklist}
+                  statusMap={{}}
+                  formatDate={formatChecklistDate}
+                />
+              ) : (
+                <TimelineStepper
+                  status={currentTracking.status}
+                  timestamps={
+                    (() => {
+                      const timelineItems = (currentTracking.timeline || []).map((t: any) => ({
+                        id: `timeline_${t.status}_${t.timestamp}`,
+                        status: t.status,
+                        label: t.title,
+                        time: t.timestamp,
+                        completed: true,
+                        detail: t.subtitle,
+                        rawDate: t.createdAtRaw ? new Date(t.createdAtRaw).getTime() : 0,
+                      }));
 
-                    const filteredEvents = (currentTracking.trackingEvents || []).map((te: any) => ({
-                      id: te.id,
-                      status: te.eventType,
-                      label: te.eventType === 'DRIVER_ASSIGNED' ? 'Đã phân công tài xế' : te.eventType,
-                      time: te.timestamp,
-                      completed: true,
-                      detail: te.description,
-                      rawDate: te.createdAtRaw ? new Date(te.createdAtRaw).getTime() : 0,
-                    }));
+                      const filteredEvents = (currentTracking.trackingEvents || []).map((te: any) => ({
+                        id: te.id,
+                        status: te.eventType,
+                        label: te.eventType === 'DRIVER_ASSIGNED' ? 'Đã phân công tài xế' : te.eventType,
+                        time: te.timestamp,
+                        completed: true,
+                        detail: te.description,
+                        rawDate: te.createdAtRaw ? new Date(te.createdAtRaw).getTime() : 0,
+                      }));
 
-                    return [...timelineItems, ...filteredEvents].sort((a, b) => a.rawDate - b.rawDate);
-                  })()
-                }
-              />
+                      return [...timelineItems, ...filteredEvents].sort((a, b) => a.rawDate - b.rawDate);
+                    })()
+                  }
+                />
+              )}
             </div>
           </div>
 
@@ -162,10 +187,10 @@ export const PublicTrackingResult: React.FC<PublicTrackingResultProps> = ({
                 <Earth className="map-icon text-[#bc0100]" size={18} />
                 <span>
                   {currentTracking.status === 'OUT_FOR_DELIVERY'
-                    ? 'Định vị trực tiếp Shipper Giao hàng 🏍️'
+                    ? 'Định vị trực tiếp Shipper giao hàng'
                     : (currentTracking.status === 'PICKING' || currentTracking.status === 'PICKUP_ASSIGNED')
-                    ? 'Định vị Shipper đang đến lấy hàng 🏍️'
-                    : 'Định vị vị trí Bưu cục & Người nhận 🏢'}
+                    ? 'Định vị Shipper đang đến lấy hàng'
+                    : 'Định vị vị trí Bưu cục & Người nhận'}
                 </span>
               </h3>
               {liveDriverPos && (currentTracking.status === 'OUT_FOR_DELIVERY' || currentTracking.status === 'PICKING' || currentTracking.status === 'PICKUP_ASSIGNED') && (
