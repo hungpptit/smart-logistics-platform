@@ -1,5 +1,5 @@
 import React from 'react';
-import { Users, Building2, User, Settings, Package, Truck, UserCheck, Earth, BarChart3, Banknote } from 'lucide-react';
+import { Users, Building2, User, Settings, Package, Truck, UserCheck, UserCog, Earth, BarChart3, Banknote } from 'lucide-react';
 import { DashboardShell } from '../layouts/DashboardShell';
 import type { MenuItem } from '../layouts/Sidebar';
 import { OrderTab } from '../OrderTab';
@@ -32,6 +32,7 @@ export const AdminRoleDashboard: React.FC<AdminRoleDashboardProps> = ({ onBackTo
       icon: Banknote,
       component: CodReportTab,
       allowed: true,
+      hideShellHeader: true,
     },
     {
       id: 'orders',
@@ -64,7 +65,7 @@ export const AdminRoleDashboard: React.FC<AdminRoleDashboardProps> = ({ onBackTo
     {
       id: 'drivers',
       label: 'Quản lý Tài xế',
-      icon: Truck,
+      icon: UserCog,
       component: DriverTab,
       allowed: true,
     },
@@ -88,6 +89,7 @@ export const AdminRoleDashboard: React.FC<AdminRoleDashboardProps> = ({ onBackTo
       icon: Settings,
       component: SystemConfigTab,
       allowed: true,
+      hideShellHeader: true,
     },
     {
       id: 'profile',
@@ -98,7 +100,7 @@ export const AdminRoleDashboard: React.FC<AdminRoleDashboardProps> = ({ onBackTo
     },
   ];
 
-  return <DashboardShell menuItems={menuItems} onBackToHome={onBackToHome} />;
+  return <DashboardShell menuItems={menuItems} defaultTabId="analytics" onBackToHome={onBackToHome} />;
 };
 
 export default AdminRoleDashboard;

@@ -9,6 +9,7 @@ export interface MenuItem {
   icon: LucideIcon;
   component: React.ComponentType<any> | null;
   allowed: boolean;
+  hideShellHeader?: boolean;
 }
 
 interface SidebarProps {

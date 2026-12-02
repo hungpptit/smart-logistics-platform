@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { SettingController } from '../controllers/setting.controller';
-import { authMiddleware } from '../middlewares/auth.middleware';
+import { authMiddleware, requireRoles } from '../middlewares/auth.middleware';
 
 const router = Router();
 const controller = new SettingController();
@@ -34,6 +34,6 @@ router.get('/gps-interval', authMiddleware, controller.getGPSInterval);
  *       200:
  *         description: Trả về danh sách tham số cấu hình
  */
-router.get('/', authMiddleware, controller.getAllSettings);
+router.get('/', authMiddleware, requireRoles(['ADMIN']), controller.getAllSettings);
 
 export default router;
