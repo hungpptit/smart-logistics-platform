@@ -1,7 +1,18 @@
-import React, { useEffect, useMemo, useRef } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Map, MapControls, MapMarker, MapRoute, MarkerContent, MarkerPopup } from '@/components/ui/map';
-import { User, Building2, Store, ArrowRight } from 'lucide-react';
+import { User, Building2, Store } from 'lucide-react';
 import MapLibreGL from 'maplibre-gl';
+
+function haversineMeters(lat1: number, lng1: number, lat2: number, lng2: number): number {
+  const toRad = (deg: number) => (deg * Math.PI) / 180;
+  const R = 6371000;
+  const dLat = toRad(lat2 - lat1);
+  const dLng = toRad(lng2 - lng1);
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2;
+  return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
 
 // Vector SVG Xe Máy Chuẩn Silhouette Side-View
 const MotorbikeIcon = ({ className = "w-6 h-6 text-white" }: { className?: string }) => (
@@ -27,7 +38,7 @@ interface MapcnMapProps {
 }
 
 export const MapcnMap: React.FC<MapcnMapProps> = ({
-  route: _route = [],
+  route = [],
   currentPos,
   destination = 'Địa chỉ người nhận',
   senderAddress = 'Địa chỉ người gửi',
@@ -66,13 +77,89 @@ export const MapcnMap: React.FC<MapcnMapProps> = ({
 
   const isBeforePickup = status === 'CREATED' || status === 'READY_FOR_PICKUP' || status === 'PENDING' || status === 'DRAFT';
   const isPickingUp = status === 'PICKING' || status === 'PICKUP_ASSIGNED';
+  const isActivelyMovingPickup = status === 'PICKING';
+  const isActivelyMovingDelivery = status === 'OUT_FOR_DELIVERY';
+  const isRoadRoutingActive = isActivelyMovingPickup || isActivelyMovingDelivery;
+
+  // Điểm đích chặng tài xế đang chạy (PICKING -> Người gửi, OUT_FOR_DELIVERY -> Người nhận)
+  const activeTargetCoords = useMemo<[number, number] | null>(() => {
+    if (isActivelyMovingPickup) return senderCoords;
+    if (isActivelyMovingDelivery) return receiverCoords;
+    return null;
+  }, [isActivelyMovingPickup, isActivelyMovingDelivery, senderCoords, receiverCoords]);
+
+  const [roadRouteCoords, setRoadRouteCoords] = useState<[number, number][]>([]);
+  const lastFetchedRef = useRef<{ lat: number; lng: number; targetKey: string } | null>(null);
+
+  // Gọi OSRM bám mặt đường chỉ khi PICKING hoặc OUT_FOR_DELIVERY (throttle >= 80m khi GPS realtime cập nhật)
+  useEffect(() => {
+    if (!isRoadRoutingActive || !activeTargetCoords) {
+      setRoadRouteCoords([]);
+      lastFetchedRef.current = null;
+      return;
+    }
+
+    const driverLat = currentPos[0];
+    const driverLng = currentPos[1];
+    const targetLng = activeTargetCoords[0];
+    const targetLat = activeTargetCoords[1];
+
+    if (
+      !Number.isFinite(driverLat) ||
+      !Number.isFinite(driverLng) ||
+      !Number.isFinite(targetLat) ||
+      !Number.isFinite(targetLng)
+    ) {
+      return;
+    }
+
+    const targetKey = `${status}:${targetLng.toFixed(5)},${targetLat.toFixed(5)}`;
+    const prev = lastFetchedRef.current;
+    if (
+      prev &&
+      prev.targetKey === targetKey &&
+      haversineMeters(prev.lat, prev.lng, driverLat, driverLng) < 80
+    ) {
+      return;
+    }
+
+    lastFetchedRef.current = { lat: driverLat, lng: driverLng, targetKey };
+    const controller = new AbortController();
+
+    const fetchOsrmRoad = async () => {
+      try {
+        const url = `https://router.project-osrm.org/route/v1/driving/${driverLng},${driverLat};${targetLng},${targetLat}?overview=full&geometries=geojson`;
+        const res = await fetch(url, { signal: controller.signal });
+        const data = await res.json();
+        if (data?.code === 'Ok' && Array.isArray(data.routes) && data.routes.length > 0) {
+          const coords = data.routes[0]?.geometry?.coordinates as [number, number][] | undefined;
+          if (coords && coords.length >= 2) {
+            setRoadRouteCoords(coords);
+            return;
+          }
+        }
+      } catch (err: any) {
+        if (err?.name === 'AbortError') return;
+        console.warn('[MapcnMap] OSRM road route fallback to straight segment:', err);
+      }
+      // Fallback an toàn về đoạn thẳng nếu OSRM lỗi mạng
+      setRoadRouteCoords([[driverLng, driverLat], [targetLng, targetLat]]);
+    };
+
+    fetchOsrmRoad();
+    return () => controller.abort();
+  }, [isRoadRoutingActive, activeTargetCoords, currentPos[0], currentPos[1], status]);
 
   // All active points for auto-fit bounds
   const allPoints: [number, number][] = [];
-  if (senderCoords) allPoints.push(senderCoords);
-  if (facilityCoords) allPoints.push(facilityCoords);
-  if (receiverCoords) allPoints.push(receiverCoords);
-  if (allPoints.length === 0) allPoints.push(formattedCurrentPos);
+  if (isRoadRoutingActive && activeTargetCoords) {
+    allPoints.push(formattedCurrentPos, activeTargetCoords);
+  } else {
+    if (senderCoords) allPoints.push(senderCoords);
+    if (facilityCoords) allPoints.push(facilityCoords);
+    if (receiverCoords) allPoints.push(receiverCoords);
+    if (allPoints.length === 0) allPoints.push(formattedCurrentPos);
+  }
 
   // Build route coordinates [lng, lat] connecting Sender -> Facility -> Receiver (or backend-supplied route)
   const routeCoordinates = useMemo<[number, number][]>(() => {
@@ -95,13 +182,6 @@ export const MapcnMap: React.FC<MapcnMapProps> = ({
     return pts;
   }, [route, senderCoords, facilityCoords, receiverCoords]);
 
-  const routeFromLabel = senderCoords
-    ? 'Điểm gửi'
-    : facilityName;
-  const routeToLabel = receiverCoords
-    ? 'Người nhận'
-    : facilityName;
-
   // Auto-fit bounds whenever position updates
   useEffect(() => {
     const map = mapRef.current;
@@ -123,43 +203,14 @@ export const MapcnMap: React.FC<MapcnMapProps> = ({
 
   return (
     <div className="relative w-full h-full min-h-[470px] overflow-hidden rounded-xl border border-slate-200 shadow-sm bg-slate-50">
-      {/* Live Badge Banner overlay */}
-      <div className="absolute top-3 left-3 z-10 space-y-1.5 max-w-[calc(100%-24px)]">
-        <div className="bg-slate-900/90 backdrop-blur-md text-white px-3 py-1.5 rounded-lg text-xs flex items-center gap-2 border border-slate-700 shadow-md">
-          <div className={`w-2.5 h-2.5 rounded-full shrink-0 ${isOutForDelivery ? 'bg-red-500 animate-ping' : isPickingUp ? 'bg-amber-400 animate-ping' : isBeforePickup ? 'bg-amber-400 animate-ping' : 'bg-blue-400'}`}></div>
-          <span className="font-bold text-[11px] uppercase tracking-wider text-white">
-            {isOutForDelivery
-              ? 'ĐỊNH VỊ REAL-TIME SHIPPER GIAO HÀNG 🏍️'
-              : isPickingUp
-              ? 'ĐỊNH VỊ SHIPPER ĐANG ĐẾN LẤY HÀNG 🏍️'
-              : isBeforePickup
-              ? 'ĐƠN HÀNG Ở ĐỊA CHỈ NGƯỜI GỬI (CHỜ TÀI XẾ LẤY) 📍'
-              : 'ĐƠN HÀNG LƯU TẠI BƯU CỤC 🏢'}
-          </span>
-        </div>
-
-        {routeCoordinates.length >= 2 && (
-          <div className="inline-flex flex-wrap items-center gap-1.5 bg-white/95 backdrop-blur-md text-slate-700 px-2.5 py-1 rounded-lg text-[10px] font-bold border border-slate-200 shadow-sm">
-            <span className="text-[#bc0100]">{routeFromLabel}</span>
-            {facilityCoords && senderCoords && receiverCoords && (
-              <>
-                <ArrowRight className="h-3 w-3 text-slate-400" />
-                <span className="text-indigo-700 truncate max-w-[160px]">{facilityName}</span>
-              </>
-            )}
-            <ArrowRight className="h-3 w-3 text-slate-400" />
-            <span className="text-emerald-700">{routeToLabel}</span>
-          </div>
-        )}
-      </div>
-
       <Map
         ref={mapRef}
-        center={isOutForDelivery ? formattedCurrentPos : (senderCoords || facilityCoords || formattedCurrentPos)}
+        center={isRoadRoutingActive ? formattedCurrentPos : (senderCoords || facilityCoords || formattedCurrentPos)}
         zoom={14}
         className="w-full h-full min-h-[470px]"
       >
-        {routeCoordinates.length >= 2 && (
+        {/* Đường chim bay tổng quan (chỉ vẽ khi chưa vào chặng tài xế đang chạy thực tế) */}
+        {!isRoadRoutingActive && routeCoordinates.length >= 2 && (
           <MapRoute
             id="tracking-order-route"
             coordinates={routeCoordinates}
@@ -167,6 +218,17 @@ export const MapcnMap: React.FC<MapcnMapProps> = ({
             width={4}
             opacity={0.85}
             dashArray={[3, 2]}
+          />
+        )}
+
+        {/* Đường bám mặt đường phố OSRM khi tài xế đang chạy PICKING hoặc OUT_FOR_DELIVERY */}
+        {isRoadRoutingActive && roadRouteCoords.length >= 2 && (
+          <MapRoute
+            id="tracking-live-road-route"
+            coordinates={roadRouteCoords}
+            color={isActivelyMovingDelivery ? '#059669' : '#bc0100'}
+            width={5}
+            opacity={0.92}
           />
         )}
         {/* 🏪 Sender Marker (Icon Cửa Hàng / Người gửi) */}
