@@ -76,6 +76,17 @@ enum FeePayer {
   RECEIVER
 }
 
+enum ShippingPaymentTiming {
+  PREPAID
+  ON_PICKUP
+  ON_DELIVERY
+}
+
+enum CashCollectionSource {
+  DRIVER_INPUT
+  AUTO_FALLBACK
+}
+
 enum PickupType {
   PICKUP
   DROP_OFF
@@ -104,6 +115,12 @@ enum CodCollectionStatus {
   PENDING_COLLECTION
   COLLECTED
   REMITTED
+}
+
+enum RemittanceStatus {
+  PENDING
+  CONFIRMED
+  REJECTED
 }
 
 enum GatewayProvider {
@@ -312,6 +329,7 @@ model User {
   createdOrders         Order[]              @relation("OrderCreator")
   updatedOrders         Order[]              @relation("OrderUpdater")
   orderStatusHistories  OrderStatusHistory[]
+  orderPaymentAudits    OrderPaymentAudit[]  @relation("OrderPaymentAuditor")
   createdShipments      Shipment[]           @relation("ShipmentCreator")
   updatedShipments      Shipment[]           @relation("ShipmentUpdater")
   receivedTransfers     ShipmentTransfer[]
@@ -320,6 +338,7 @@ model User {
   warehouseScans        WarehouseScan[]
   systemSettings        SystemSetting[]
   refundRequests        RefundTransaction[]  @relation("RefundRequester")
+  chatConversations     ChatConversation[]
 
   @@map("users")
 }
@@ -377,7 +396,6 @@ model Customer {
   user         User           @relation(fields: [userId], references: [id], onDelete: Cascade)
   addresses    CustomerAddress[]
   orders       Order[]
-  chatConversations ChatConversation[]
 
   @@index([email], name: "idx_customer_email")
   @@map("customers")
@@ -475,6 +493,7 @@ model Facility {
   packages          Package[]         @relation("PackageCurrentFacility")
   originShipments   Shipment[]        @relation("ShipmentOriginFacility")
   destShipments     Shipment[]        @relation("ShipmentDestFacility")
+  remittances       CodRemittance[]   @relation("FacilityRemittances")
 
   @@index([parentFacilityId], name: "idx_facilities_parent")
   @@index([provinceCode], name: "idx_facilities_province")
@@ -614,29 +633,71 @@ model Package {
 }
 
 model OrderPayment {
-  id                    String               @id @default(uuid()) @db.Uuid
-  orderId               String               @unique @map("order_id") @db.Uuid
-  finalShippingFee      Decimal              @map("final_shipping_fee") @db.Decimal(12, 2)
-  finalInsuranceFee     Decimal              @map("final_insurance_fee") @db.Decimal(12, 2)
-  finalCodAmount        Decimal              @map("final_cod_amount") @db.Decimal(12, 2)
-  feePayer              FeePayer             @map("fee_payer")
-  paymentMethod         PaymentMethod        @map("payment_method")
-  paymentStatus         PaymentStatus        @default(UNPAID) @map("payment_status")
-  shippingPaymentStatus PaymentStatus        @default(UNPAID) @map("shipping_payment_status")
-  codCollectionStatus   CodCollectionStatus  @default(NOT_APPLICABLE) @map("cod_collection_status")
-  version               Int                  @default(0)
-  createdAt             DateTime             @default(now()) @map("created_at") @db.Timestamptz
-  updatedAt             DateTime             @updatedAt @map("updated_at") @db.Timestamptz
+  id                          String                @id @default(uuid()) @db.Uuid
+  orderId                     String                @unique @map("order_id") @db.Uuid
+  finalShippingFee            Decimal               @map("final_shipping_fee") @db.Decimal(12, 2)
+  finalInsuranceFee           Decimal               @map("final_insurance_fee") @db.Decimal(12, 2)
+  finalCodAmount              Decimal               @map("final_cod_amount") @db.Decimal(12, 2)
+  actualCodCollected          Decimal?              @map("actual_cod_collected") @db.Decimal(12, 2)
+  codCollectedAt              DateTime?             @map("cod_collected_at") @db.Timestamptz
+  codCollectionNote           String?               @map("cod_collection_note") @db.Text
+  codCollectedByDriverId      String?               @map("cod_collected_by_driver_id") @db.Uuid
+  remittanceId                String?               @map("remittance_id") @db.Uuid
+  feePayer                    FeePayer              @map("fee_payer")
+  shippingPaymentTiming       ShippingPaymentTiming @default(PREPAID) @map("shipping_payment_timing")
+  actualShippingCollected     Decimal?              @map("actual_shipping_collected") @db.Decimal(12, 2)
+  shippingCollectionStatus    CodCollectionStatus   @default(NOT_APPLICABLE) @map("shipping_collection_status")
+  shippingCollectedAt         DateTime?             @map("shipping_collected_at") @db.Timestamptz
+  shippingCollectionNote      String?               @map("shipping_collection_note") @db.Text
+  shippingCollectedByDriverId String?               @map("shipping_collected_by_driver_id") @db.Uuid
+  shippingRemittanceId        String?               @map("shipping_remittance_id") @db.Uuid
+  paymentMethod               PaymentMethod         @map("payment_method")
+  paymentStatus               PaymentStatus         @default(UNPAID) @map("payment_status")
+  shippingPaymentStatus       PaymentStatus         @default(UNPAID) @map("shipping_payment_status")
+  codCollectionStatus         CodCollectionStatus   @default(NOT_APPLICABLE) @map("cod_collection_status")
+  codCollectionSource         CashCollectionSource  @default(DRIVER_INPUT) @map("cod_collection_source")
+  shippingCollectionSource    CashCollectionSource  @default(DRIVER_INPUT) @map("shipping_collection_source")
+  version                     Int                   @default(0)
+  createdAt                   DateTime              @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt                   DateTime              @updatedAt @map("updated_at") @db.Timestamptz
 
-  order                 Order                @relation(fields: [orderId], references: [id], onDelete: Restrict)
-  transactions          PaymentTransaction[]
+  order                       Order                 @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  remittance                  CodRemittance?        @relation(fields: [remittanceId], references: [id], onDelete: SetNull)
+  shippingRemittance          CodRemittance?        @relation("ShippingRemittances", fields: [shippingRemittanceId], references: [id], onDelete: SetNull)
+  codCollectedByDriver        Staff?                @relation("DriverCodCollections", fields: [codCollectedByDriverId], references: [id], onDelete: SetNull)
+  shippingCollectedByDriver   Staff?                @relation("DriverShippingCollections", fields: [shippingCollectedByDriverId], references: [id], onDelete: SetNull)
+  remittanceItems             CodRemittanceItem[]
+  transactions                PaymentTransaction[]
+  audits                      OrderPaymentAudit[]
 
+  @@index([codCollectionStatus, remittanceId], name: "idx_order_payments_cod_remittance")
+  @@index([shippingCollectionStatus, shippingRemittanceId], name: "idx_order_payments_shipping_remittance")
+  @@index([codCollectedByDriverId], name: "idx_order_payments_cod_driver")
+  @@index([shippingCollectedByDriverId], name: "idx_order_payments_ship_driver")
   @@map("order_payments")
+}
+
+model OrderPaymentAudit {
+  id              String       @id @default(uuid()) @db.Uuid
+  orderPaymentId  String       @map("order_payment_id") @db.Uuid
+  field           String       @db.VarChar(80)
+  oldValue        String?      @map("old_value") @db.Text
+  newValue        String?      @map("new_value") @db.Text
+  changedByUserId String?      @map("changed_by_user_id") @db.Uuid
+  reason          String?      @db.Text
+  createdAt       DateTime     @default(now()) @map("created_at") @db.Timestamptz
+
+  orderPayment    OrderPayment @relation(fields: [orderPaymentId], references: [id], onDelete: Cascade)
+  changedBy       User?        @relation("OrderPaymentAuditor", fields: [changedByUserId], references: [id], onDelete: SetNull)
+
+  @@index([orderPaymentId, createdAt], name: "idx_order_payment_audits_payment")
+  @@index([changedByUserId], name: "idx_order_payment_audits_user")
+  @@map("order_payment_audits")
 }
 
 model PaymentTransaction {
   id                     String              @id @default(uuid()) @db.Uuid
-  orderPaymentId         String              @map("order_payment_id") @db.Uuid
+  orderPaymentId         String?             @map("order_payment_id") @db.Uuid
   gatewayProvider        GatewayProvider     @map("gateway_provider")
   merchantTransCode      String              @map("merchant_trans_code") @db.VarChar(100)
   gatewayTransCode       String?             @map("gateway_trans_code") @db.VarChar(100)
@@ -659,7 +720,7 @@ model PaymentTransaction {
   createdAt              DateTime            @default(now()) @map("created_at") @db.Timestamptz
   updatedAt              DateTime            @updatedAt @map("updated_at") @db.Timestamptz
 
-  orderPayment           OrderPayment        @relation(fields: [orderPaymentId], references: [id], onDelete: Restrict)
+  orderPayment           OrderPayment?       @relation(fields: [orderPaymentId], references: [id], onDelete: Restrict)
   collectedByDriver      Staff?              @relation("DriverCollectedPayments", fields: [collectedByDriverId], references: [id], onDelete: SetNull)
   refunds                RefundTransaction[]
 
@@ -695,6 +756,52 @@ model RefundTransaction {
   @@index([refundStatus, createdAt], name: "idx_refund_pending_cron")
   @@index([requestedByUserId], name: "idx_refund_requester")
   @@map("refund_transactions")
+}
+
+model CodRemittance {
+  id              String              @id @default(uuid()) @db.Uuid
+  code            String              @unique @map("code") @db.VarChar(50)
+  shipperId       String              @map("shipper_id") @db.Uuid
+  facilityId      String              @map("facility_id") @db.Uuid
+  expectedAmount  Decimal             @map("expected_amount") @db.Decimal(12, 2)
+  actualAmount    Decimal?            @map("actual_amount") @db.Decimal(12, 2)
+  difference      Decimal?            @map("difference") @db.Decimal(12, 2)
+  status          RemittanceStatus    @default(PENDING) @map("status")
+  confirmedById   String?             @map("confirmed_by_id") @db.Uuid
+  confirmedAt     DateTime?           @map("confirmed_at") @db.Timestamptz
+  note            String?             @db.Text
+  rejectReason    String?             @map("reject_reason") @db.Text
+  createdAt       DateTime            @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt       DateTime            @updatedAt @map("updated_at") @db.Timestamptz
+
+  shipper               Staff               @relation("ShipperRemittances", fields: [shipperId], references: [id], onDelete: Restrict)
+  facility              Facility            @relation("FacilityRemittances", fields: [facilityId], references: [id], onDelete: Restrict)
+  confirmedBy           Staff?              @relation("StaffConfirmedRemittances", fields: [confirmedById], references: [id], onDelete: SetNull)
+  orderPayments         OrderPayment[]
+  shippingOrderPayments OrderPayment[]      @relation("ShippingRemittances")
+  items                 CodRemittanceItem[]
+
+  @@index([shipperId, status], name: "idx_remittance_shipper_status")
+  @@index([facilityId, status], name: "idx_remittance_facility_status")
+  @@index([createdAt], name: "idx_remittance_created_at")
+  @@map("cod_remittances")
+}
+
+model CodRemittanceItem {
+  id              String        @id @default(uuid()) @db.Uuid
+  remittanceId    String        @map("remittance_id") @db.Uuid
+  orderPaymentId  String        @map("order_payment_id") @db.Uuid
+  amount          Decimal       @db.Decimal(12, 2)
+  codAmount       Decimal       @default(0) @map("cod_amount") @db.Decimal(12, 2)
+  shippingAmount  Decimal       @default(0) @map("shipping_amount") @db.Decimal(12, 2)
+  createdAt       DateTime      @default(now()) @map("created_at") @db.Timestamptz
+
+  remittance      CodRemittance @relation(fields: [remittanceId], references: [id], onDelete: Cascade)
+  orderPayment    OrderPayment  @relation(fields: [orderPaymentId], references: [id], onDelete: Restrict)
+
+  @@index([remittanceId], name: "idx_remit_items_remittance")
+  @@index([orderPaymentId], name: "idx_remit_items_payment")
+  @@map("cod_remittance_items")
 }
 
 model OrderStatusHistory {
@@ -810,7 +917,11 @@ model Staff {
   assignments          DriverVehicleAssignment[]
   location             DriverLocation?
   dispatchTasks        DispatchTask[]
-  collectedPayments    PaymentTransaction[] @relation("DriverCollectedPayments")
+  collectedPayments       PaymentTransaction[] @relation("DriverCollectedPayments")
+  codCollectedOrders      OrderPayment[]       @relation("DriverCodCollections")
+  shippingCollectedOrders OrderPayment[]       @relation("DriverShippingCollections")
+  remittancesCreated      CodRemittance[]      @relation("ShipperRemittances")
+  remittancesConfirmed    CodRemittance[]      @relation("StaffConfirmedRemittances")
 
   @@index([employmentStatus], name: "idx_staff_status")
   @@index([assignedFacilityId], name: "idx_staff_facility")
@@ -1074,7 +1185,7 @@ model ToteBag {
 
 model DeliveryProof {
   id                String                @id @default(uuid()) @db.Uuid
-  shipmentId        String                @map("shipment_id") @db.Uuid
+  shipmentId        String?               @map("shipment_id") @db.Uuid
   routeStopId       String                @unique @map("route_stop_id") @db.Uuid
   deliveryResult    DeliveryResult        @map("delivery_result")
   actualCodCollected Decimal?             @map("actual_cod_collected") @db.Decimal(12, 2)
@@ -1084,7 +1195,7 @@ model DeliveryProof {
   verifiedLongitude Float?                @map("verified_longitude") @db.DoublePrecision
   createdAt         DateTime              @default(now()) @map("created_at") @db.Timestamptz
 
-  shipment          Shipment              @relation(fields: [shipmentId], references: [id], onDelete: Cascade)
+  shipment          Shipment?             @relation(fields: [shipmentId], references: [id], onDelete: Cascade)
   routeStop         RouteStop             @relation(fields: [routeStopId], references: [id], onDelete: Restrict)
 
   @@map("delivery_proofs")
@@ -1204,18 +1315,18 @@ model TrafficCamera {
 
 model ChatConversation {
   id         String        @id @default(uuid()) @db.Uuid
-  customerId String        @map("customer_id") @db.Uuid
+  userId     String        @map("user_id") @db.Uuid
   title      String?       @db.VarChar(255)
   status     String        @default("ACTIVE") @db.VarChar(30)
   closedAt   DateTime?     @map("closed_at") @db.Timestamptz
   createdAt  DateTime      @default(now()) @map("created_at") @db.Timestamptz
   updatedAt  DateTime      @updatedAt @map("updated_at") @db.Timestamptz
 
-  customer   Customer      @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  user       User          @relation(fields: [userId], references: [id], onDelete: Cascade)
   messages   ChatMessage[]
 
-  @@index([customerId, updatedAt(sort: Desc)], name: "idx_chat_conversations_customer")
-  @@index([customerId, status], name: "idx_chat_conversations_status")
+  @@index([userId, updatedAt(sort: Desc)], name: "idx_chat_conversations_user")
+  @@index([userId, status], name: "idx_chat_conversations_status")
   @@map("chat_conversations")
 }
 

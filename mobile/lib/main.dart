@@ -8,6 +8,7 @@ import 'screens/auth/otp_screen.dart';
 import 'screens/auth/forgot_password_screen.dart';
 import 'screens/auth/reset_password_screen.dart';
 import 'screens/customer/customer_dashboard.dart';
+import 'screens/customer/chat/customer_chat_screen.dart';
 import 'screens/customer/order_detail_screen.dart';
 import 'screens/driver/driver_dashboard.dart';
 
@@ -34,6 +35,7 @@ class MyApp extends StatelessWidget {
         '/forgot-password': (context) => const ForgotPasswordScreen(),
         '/reset-password': (context) => const ResetPasswordScreen(),
         '/customer/dashboard': (context) => const CustomerDashboard(),
+        '/customer/chat': (context) => const CustomerChatScreen(),
         '/customer/order-detail': (context) => const OrderDetailScreen(),
         '/driver/dashboard': (context) => const DriverDashboard(),
       },

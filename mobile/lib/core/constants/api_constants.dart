@@ -60,10 +60,35 @@ class ApiConstants {
   static String orderByCode(String code) => '${AppConfig.baseUrl}/orders/by-code/$code';
   static String cancelOrder(String id) => '${AppConfig.baseUrl}/orders/$id/cancel';
   static String orderStatus(String idOrCode) => '${AppConfig.baseUrl}/orders/$idOrCode/status';
+  static String orderProofPhoto(String idOrCode) => '${AppConfig.baseUrl}/orders/$idOrCode/proof-photo';
   static String get calculateFee => '${AppConfig.baseUrl}/orders/calculate-fee';
   static String get calculatePricing => '${AppConfig.baseUrl}/orders/calculate-pricing';
   static String payOrder(String id) => '${AppConfig.baseUrl}/orders/$id/pay';
 
+  // ZaloPay Gateway Endpoints
+  static String get zalopayCreate => '${AppConfig.baseUrl}/payments/zalopay/create';
+  static String zalopayQuery(String appTransId) =>
+      '${AppConfig.baseUrl}/payments/zalopay/query/${Uri.encodeComponent(appTransId)}';
+
   // Traffic Enforcement Camera Endpoints
   static String get trafficCameras => '${AppConfig.baseUrl}/cameras';
+
+  // AI Driver Chat Endpoints
+  static String get driverChat => '${AppConfig.baseUrl}/chat/driver';
+  static String get driverChatMessages => '${AppConfig.baseUrl}/chat/driver/messages';
+  static String get driverChatNew => '${AppConfig.baseUrl}/chat/driver/new';
+  static String get driverChatTimeoutCheck => '${AppConfig.baseUrl}/chat/driver/timeout-check';
+  static String get driverChatClose => '${AppConfig.baseUrl}/chat/driver/close';
+  static String get driverChatUnreadCount => '${AppConfig.baseUrl}/chat/driver/unread-count';
+  static String get driverChatMarkRead => '${AppConfig.baseUrl}/chat/driver/mark-read';
+  static String get driverChatReplyStaff => '${AppConfig.baseUrl}/chat/driver/reply-staff';
+
+  // AI Customer Chat Endpoints
+  static String get customerChat => '${AppConfig.baseUrl}/chat/customer';
+  static String get customerChatActive => '${AppConfig.baseUrl}/chat/customer/active';
+  static String get customerChatNew => '${AppConfig.baseUrl}/chat/customer/new';
+  static String get customerChatTimeoutCheck => '${AppConfig.baseUrl}/chat/customer/timeout-check';
+  static String get customerChatClose => '${AppConfig.baseUrl}/chat/customer/close';
+  static String get customerChatConfirmAction => '${AppConfig.baseUrl}/chat/customer/confirm-action';
+  static String get customerChatCancelAction => '${AppConfig.baseUrl}/chat/customer/cancel-action';
 }

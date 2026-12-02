@@ -2,17 +2,20 @@ import 'package:flutter/material.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_typography.dart';
 import '../../../core/theme/app_styles.dart';
+import '../../../services/external_map_service.dart';
 
 class StopCard extends StatelessWidget {
   final Map<String, dynamic> stop;
   final VoidCallback? onTap;
   final VoidCallback? onShowToteDetails;
+  final VoidCallback? onOpenGoogleMaps;
 
   const StopCard({
     super.key,
     required this.stop,
     this.onTap,
     this.onShowToteDetails,
+    this.onOpenGoogleMaps,
   });
 
   @override
@@ -29,6 +32,21 @@ class StopCard extends StatelessWidget {
     final List<String> loadedTotes = (stop['loadedTotes'] is List)
         ? List<String>.from(stop['loadedTotes'])
         : <String>[];
+    final bool isDone = stop['isCheckedIn'] == true ||
+        status == 'ĐÃ GIAO' ||
+        status == 'ĐÃ LẤY HÀNG' ||
+        status == 'DA GIAO' ||
+        status == 'DA LAY HANG' ||
+        status == 'ĐÃ HỦY' ||
+        status == 'LẤY THẤT BẠI' ||
+        status == 'ĐÃ XUẤT BƯU CỤC' ||
+        status == 'ĐÃ TỚI KHO ĐÍCH' ||
+        status == 'COMPLETED';
+    final bool hasLocationForMap =
+        (double.tryParse(stop['latitude']?.toString() ?? '') != null &&
+                double.tryParse(stop['longitude']?.toString() ?? '') != null) ||
+            address.trim().isNotEmpty;
+    final bool canOpenDirections = isActive && !isDone && hasLocationForMap;
 
     return GestureDetector(
       onTap: (isActive || (isLinehaul && status != 'ĐÃ XUẤT BƯU CỤC' && status != 'ĐÃ TỚI KHO ĐÍCH' && status != 'COMPLETED')) ? onTap : null,
@@ -162,12 +180,48 @@ class StopCard extends StatelessWidget {
                               ],
                             ),
                             const SizedBox(height: 6.0),
-                            Text(
-                              title,
-                              style: AppTypography.labelLg.copyWith(
-                                fontWeight: FontWeight.bold,
-                                color: AppColors.deepOnyx,
-                              ),
+                            Row(
+                              crossAxisAlignment: CrossAxisAlignment.center,
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    title,
+                                    style: AppTypography.labelLg.copyWith(
+                                      fontWeight: FontWeight.bold,
+                                      color: AppColors.deepOnyx,
+                                    ),
+                                  ),
+                                ),
+                                if (canOpenDirections) ...[
+                                  const SizedBox(width: 8.0),
+                                  Tooltip(
+                                    message: 'Chỉ đường Google Maps',
+                                    child: Material(
+                                      color: const Color(0xFFF0F7FF),
+                                      shape: const CircleBorder(
+                                        side: BorderSide(color: Color(0xFFBFDBFE)),
+                                      ),
+                                      child: InkWell(
+                                        customBorder: const CircleBorder(),
+                                        onTap: onOpenGoogleMaps ??
+                                            () => ExternalMapService.openFromStop(
+                                                  context,
+                                                  stop,
+                                                ),
+                                        child: const SizedBox(
+                                          width: 32.0,
+                                          height: 32.0,
+                                          child: Icon(
+                                            Icons.directions_rounded,
+                                            size: 17.0,
+                                            color: Color(0xFF1A73E8),
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ],
                             ),
                             const SizedBox(height: 4.0),
                             Row(

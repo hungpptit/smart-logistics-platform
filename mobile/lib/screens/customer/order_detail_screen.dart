@@ -3,7 +3,10 @@ import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_typography.dart';
 import '../../core/theme/app_styles.dart';
 import '../../core/utils/currency_formatter.dart';
+import '../../core/utils/payment_eligibility.dart';
 import '../../services/order_service.dart';
+import '../../widgets/zalopay_payment_dialog.dart';
+import 'widgets/order_route_checklist_card.dart';
 
 class OrderDetailScreen extends StatefulWidget {
   const OrderDetailScreen({super.key});
@@ -525,7 +528,8 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
     final double totalAmount = parsedTotal > 0 ? parsedTotal : (shippingFee + insuranceFee + codAmount);
 
     final paymentMethod = paymentInfo != null ? (paymentInfo['paymentMethod'] ?? 'CASH') : 'CASH';
-    final paymentStatus = paymentInfo != null ? (paymentInfo['status'] ?? 'UNPAID') : 'UNPAID';
+    final shippingPaymentStatus = resolveShippingPaymentStatus(_order);
+    final showZaloPayButton = canPrepayShipping(_order) && (shippingFee + insuranceFee) > 0;
 
     return Container(
       width: double.infinity,
@@ -583,15 +587,20 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
               borderRadius: BorderRadius.circular(8.0),
             ),
             child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
                   'Thanh toán bởi:',
                   style: AppTypography.labelLg.copyWith(color: AppColors.secondary, fontWeight: FontWeight.w600),
                 ),
-                Text(
-                  '$feePayerText ($paymentMethod)',
-                  style: AppTypography.labelLg.copyWith(color: AppColors.deepOnyx, fontWeight: FontWeight.bold),
+                const SizedBox(width: 8.0),
+                Expanded(
+                  child: Text(
+                    '$feePayerText ($paymentMethod)',
+                    textAlign: TextAlign.end,
+                    softWrap: true,
+                    style: AppTypography.labelLg.copyWith(color: AppColors.deepOnyx, fontWeight: FontWeight.bold),
+                  ),
                 ),
               ],
             ),
@@ -600,16 +609,72 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Text(
-                'Trạng thái cước:',
-                style: AppTypography.labelLg.copyWith(color: AppColors.secondary),
+              Flexible(
+                child: Text(
+                  'Trạng thái cước:',
+                  style: AppTypography.labelLg.copyWith(color: AppColors.secondary),
+                ),
               ),
-              _buildPaymentStatusChip(paymentStatus),
+              const SizedBox(width: 8.0),
+              _buildPaymentStatusChip(shippingPaymentStatus),
             ],
           ),
+          if (showZaloPayButton) ...[
+            const SizedBox(height: 16.0),
+            SizedBox(
+              width: double.infinity,
+              height: 46.0,
+              child: ElevatedButton.icon(
+                onPressed: () => _handlePayWithZaloPay(shippingFee + insuranceFee),
+                icon: const Icon(Icons.account_balance_wallet_rounded, size: 18.0),
+                label: Text(
+                  'THANH TOÁN CƯỚC ZALOPAY (${formatCurrency(shippingFee + insuranceFee)})',
+                  style: AppTypography.labelLg.copyWith(
+                    color: AppColors.pureWhite,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: const Color(0xFF0068FF),
+                  foregroundColor: AppColors.pureWhite,
+                  shape: RoundedRectangleBorder(borderRadius: AppStyles.roundedLg),
+                  elevation: 0,
+                ),
+              ),
+            ),
+          ],
         ],
       ),
     );
+  }
+
+  Future<void> _handlePayWithZaloPay(double amountToPay) async {
+    final orderId = (_order?['id'] ?? _orderId).toString();
+    final orderCode = (_order?['orderCode'] ?? orderId).toString();
+    if (orderId.isEmpty) return;
+
+    final paid = await showZaloPayPaymentDialog(
+      context: context,
+      orderId: orderId,
+      orderCode: orderCode,
+      transactionType: 'PREPAY_SHIPPING',
+      expectedAmount: amountToPay,
+      onPaymentSuccess: () {
+        if (mounted) {
+          _loadOrderDetail();
+        }
+      },
+    );
+
+    if (paid == true && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Cước vận chuyển đã được thanh toán qua ZaloPay!'),
+          backgroundColor: Color(0xFF16A34A),
+        ),
+      );
+      _loadOrderDetail();
+    }
   }
 
   Widget _buildPriceRow(String label, String value, {bool isHighlight = false}) {
@@ -645,6 +710,15 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
 
   Widget _buildTimelineCard() {
     final historyList = _order!['statusHistory'] as List? ?? [];
+    final checklist = _order!['routeChecklist'] as List? ?? [];
+
+    if (checklist.isNotEmpty) {
+      return OrderRouteChecklistCard(
+        checklist: checklist,
+        statusHistory: historyList,
+        title: 'Lộ trình đơn hàng',
+      );
+    }
 
     return Container(
       width: double.infinity,

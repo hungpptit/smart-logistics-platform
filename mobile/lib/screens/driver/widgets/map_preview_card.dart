@@ -6,6 +6,8 @@ import 'package:latlong2/latlong.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_typography.dart';
 import '../../../core/theme/app_styles.dart';
+import '../mappers/driver_stop_cluster_helper.dart';
+import 'map_stop_pin.dart';
 
 class MapPreviewCard extends StatelessWidget {
   final MapController mapController;
@@ -41,6 +43,14 @@ class MapPreviewCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final bool isLinehaulMode = isLinehaul || (stops.isNotEmpty && stops.first['isLinehaul'] == true);
     final double avgSpeedKmh = isLinehaulMode ? 60.0 : 25.0;
+    final List<DriverStopLocationGroup> groupedStops =
+        groupDriverStopsByLocation(stops, fallbackLocation: currentLocation);
+    final DriverStopLocationGroup? nextGroup = groupedStops.isEmpty
+        ? null
+        : groupedStops.firstWhere(
+            (g) => !g.isAllCompleted,
+            orElse: () => groupedStops.first,
+          );
 
     final bool allCompleted = stops.isNotEmpty &&
         stops.every((s) =>
@@ -115,13 +125,7 @@ class MapPreviewCard extends StatelessWidget {
                           ? roadPolylinePoints
                           : [
                               currentLocation,
-                              ...stops.map((stop) {
-                                final lat = double.tryParse(stop['latitude']?.toString() ?? '') ??
-                                    currentLocation.latitude;
-                                final lng = double.tryParse(stop['longitude']?.toString() ?? '') ??
-                                    currentLocation.longitude;
-                                return LatLng(lat, lng);
-                              }),
+                              ...groupedStops.map((g) => g.point),
                             ],
                       strokeWidth: 3.5,
                       color: AppColors.logisticsRed,
@@ -130,26 +134,18 @@ class MapPreviewCard extends StatelessWidget {
                 ),
                 MarkerLayer(
                   markers: [
-                    ...stops.map((stop) {
-                      final lat = double.tryParse(stop['latitude']?.toString() ?? '') ??
-                          currentLocation.latitude;
-                      final lng = double.tryParse(stop['longitude']?.toString() ?? '') ??
-                          currentLocation.longitude;
+                    ...groupedStops.map((group) {
                       return Marker(
-                        point: LatLng(lat, lng),
-                        width: 24.0,
-                        height: 24.0,
-                        child: Container(
-                          decoration: const BoxDecoration(
-                            color: AppColors.logisticsRed,
-                            shape: BoxShape.circle,
-                          ),
-                          alignment: Alignment.center,
-                          child: Text(
-                            '${stop['index']}',
-                            style: const TextStyle(
-                                color: Colors.white, fontSize: 10, fontWeight: FontWeight.bold),
-                          ),
+                        point: group.point,
+                        width: group.hasMultipleOrders ? 92.0 : 30.0,
+                        height: 30.0,
+                        child: MapStopPin(
+                          label: '${group.pointIndex}',
+                          orderCount: group.orderCount,
+                          isAllCompleted: group.isAllCompleted,
+                          isPartial: group.isPartial,
+                          compact: true,
+                          onTap: () => showDriverStopGroupSheet(context, group),
                         ),
                       );
                     }),
@@ -169,15 +165,17 @@ class MapPreviewCard extends StatelessWidget {
             ),
           ),
           Positioned.fill(
-            child: Container(
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.topCenter,
-                  end: Alignment.bottomCenter,
-                  colors: [
-                    Colors.transparent,
-                    AppColors.deepOnyx.withValues(alpha: 0.5),
-                  ],
+            child: IgnorePointer(
+              child: Container(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: [
+                      Colors.transparent,
+                      AppColors.deepOnyx.withValues(alpha: 0.5),
+                    ],
+                  ),
                 ),
               ),
             ),
@@ -220,7 +218,13 @@ class MapPreviewCard extends StatelessWidget {
                         Text(
                           stops.isEmpty
                               ? 'Chưa có lộ trình phân công'
-                              : (allCompleted ? 'Quay về Bưu cục bàn giao thùng hàng' : 'Dự kiến điểm dừng tiếp'),
+                              : (allCompleted
+                                  ? 'Quay về Bưu cục bàn giao thùng hàng'
+                                  : (nextGroup != null
+                                      ? 'Tới Điểm #${nextGroup.pointIndex}${nextGroup.hasMultipleOrders ? ' (${nextGroup.orderCount} đơn)' : ''}: ${nextGroup.shortAddress}'
+                                      : 'Dự kiến điểm dừng tiếp')),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                           style: AppTypography.labelMd.copyWith(
                             color: stops.isEmpty
                                 ? AppColors.secondary

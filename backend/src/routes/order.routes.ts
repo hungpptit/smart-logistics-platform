@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { OrderController } from '../controllers/order.controller';
 import { validationMiddleware } from '../middlewares/validation.middleware';
 import { authMiddleware, requireRoles } from '../middlewares/auth.middleware';
-import { CreateOrderDto, UpdateOrderStatusDto } from '../dtos/order.dto';
+import { CreateOrderDto, UpdateOrderStatusDto, UploadProofPhotoDto } from '../dtos/order.dto';
 
 const router = Router();
 const orderController = new OrderController();
@@ -281,6 +281,13 @@ router.put(
   requireRoles(['ADMIN', 'STAFF', 'CUSTOMER', 'SHIPPER', 'DRIVER']),
   validationMiddleware(UpdateOrderStatusDto),
   orderController.updateStatus
+);
+
+router.post(
+  '/:id/proof-photo',
+  requireRoles(['ADMIN', 'STAFF', 'SHIPPER', 'DRIVER']),
+  validationMiddleware(UploadProofPhotoDto),
+  orderController.uploadProofPhoto
 );
 
 /**

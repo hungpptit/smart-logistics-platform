@@ -5,6 +5,7 @@ import { PublicTrackingResult } from './features/tracking/components/PublicTrack
 import { ServicesGrid } from './features/pricing/components/ServicesGrid';
 import { PricingCalculator } from './features/pricing/components/PricingCalculator';
 import { AdminDashboard } from './features/dashboard/components/AdminDashboard';
+import { PaymentResultPage } from './features/payment/components/PaymentResultPage';
 import { Toast } from './components/ui/Toast';
 import { Search, ArrowRight, X } from 'lucide-react';
 import { Header } from './components/Header';
@@ -15,7 +16,7 @@ const AppContent: React.FC = () => {
   const { user } = useAuth();
 
   // Virtual Routing State
-  const [view, setView] = useState<'landing' | 'pricing' | 'dashboard'>('landing');
+  const [view, setView] = useState<'landing' | 'pricing' | 'dashboard' | 'payment-result'>('landing');
 
   // Modals & Popups State
   const [isAuthOpen, setIsAuthOpen] = useState(false);
@@ -30,8 +31,14 @@ const AppContent: React.FC = () => {
   const [isTrackingLoading, setIsTrackingLoading] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
 
-  // Auto-redirect to dashboard when logged in, or landing when logged out
+  // Auto-redirect to dashboard when logged in, or landing when logged out, or payment-result if params exist
   useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const pathname = window.location.pathname;
+    if (params.get('apptransid') || params.get('app_trans_id') || pathname.includes('/payment-result')) {
+      setView('payment-result');
+      return;
+    }
     if (user) {
       setView('dashboard');
     } else {
@@ -120,6 +127,29 @@ const AppContent: React.FC = () => {
       handleTrackSubmit();
     }
   };
+
+  // Render Payment Result Page for ZaloPay redirect callback
+  if (view === 'payment-result') {
+    return (
+      <>
+        <PaymentResultPage
+          onGoHome={() => {
+            window.history.replaceState({}, document.title, window.location.pathname.replace(/\/payment-result$/, '') || '/');
+            setView(user ? 'dashboard' : 'landing');
+          }}
+          onGoDashboard={() => {
+            window.history.replaceState({}, document.title, window.location.pathname.replace(/\/payment-result$/, '') || '/');
+            setView(user ? 'dashboard' : 'landing');
+          }}
+        />
+        <Toast
+          message={toastMessage}
+          type={toastType}
+          isVisible={isToastVisible}
+        />
+      </>
+    );
+  }
 
   // Render Admin Dashboard if user is logged in and view mode is dashboard
   if (view === 'dashboard' && user) {
@@ -221,7 +251,10 @@ const AppContent: React.FC = () => {
             <h2 className="section-title text-[#161D25] font-bold uppercase tracking-wider mb-2" style={{ fontFamily: 'Montserrat', fontSize: '24px' }}>Ước Tính Chi Phí</h2>
             <p className="section-subtitle text-gray-500">Xem trước chi phí vận chuyển để đưa ra lựa chọn gói cước phù hợp nhất.</p>
           </div>
-          <PricingCalculator />
+          <PricingCalculator
+            onOpenAuth={() => setIsAuthOpen(true)}
+            onGoToDashboard={() => setView('dashboard')}
+          />
         </section>
       ) : null}
 

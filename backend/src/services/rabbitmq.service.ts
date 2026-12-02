@@ -1,4 +1,5 @@
 import amqp from 'amqplib';
+import { maskUrlCredentials, sanitizeLogMessage } from '../utils/mask.util';
 
 class RabbitMQService {
   private connection: any = null;
@@ -15,18 +16,18 @@ class RabbitMQService {
    */
   private async connect() {
     try {
-      console.log(`[RabbitMQ] Connecting to ${this.url}...`);
+      console.log(`[RabbitMQ] Connecting to ${maskUrlCredentials(this.url)}...`);
       this.connection = await (amqp.connect(this.url) as any);
       this.channel = await this.connection.createChannel();
       this.channel.on('error', (err: any) => {
-        console.error('[RabbitMQ] Channel error:', err.message);
+        console.error('[RabbitMQ] Channel error:', sanitizeLogMessage(err.message));
         this.isConnected = false;
       });
       this.isConnected = true;
       console.log('[RabbitMQ] Connected and channel created successfully.');
 
       this.connection.on('error', (err: any) => {
-        console.error('[RabbitMQ] Connection error:', err.message);
+        console.error('[RabbitMQ] Connection error:', sanitizeLogMessage(err.message));
         this.isConnected = false;
       });
 
@@ -36,7 +37,7 @@ class RabbitMQService {
         setTimeout(() => this.connect(), 5000);
       });
     } catch (error: any) {
-      console.warn(`[RabbitMQ] Failed to connect: ${error.message}. Continuing in offline mode.`);
+      console.warn(`[RabbitMQ] Failed to connect: ${sanitizeLogMessage(error.message)}. Continuing in offline mode.`);
       this.isConnected = false;
     }
   }

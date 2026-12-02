@@ -1,5 +1,5 @@
 import React from 'react';
-import { Package, Users, Building2, User, Earth, Truck, QrCode, Layers } from 'lucide-react';
+import { Package, Users, Building2, User, Earth, Truck, QrCode, Layers, Banknote } from 'lucide-react';
 import { DashboardShell } from '../layouts/DashboardShell';
 import type { MenuItem } from '../layouts/Sidebar';
 import { OrderTab } from '../OrderTab';
@@ -10,6 +10,7 @@ import { DriverTab } from '../DriverTab';
 import { VehicleTab } from '../VehicleTab';
 import { ToteScanTab } from './ToteScanTab';
 import { ZoneSortingTab } from './ZoneSortingTab';
+import { CodRemittanceTab } from './CodRemittanceTab';
 import { useAuth } from '../../../../context/AuthContext';
 
 interface StaffDashboardProps {
@@ -39,6 +40,13 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({ onBackToHome }) 
       label: 'Quản lý Đơn hàng',
       icon: Package,
       component: OrderTab,
+      allowed: true,
+    },
+    {
+      id: 'cod-remittance',
+      label: 'Nộp tiền COD',
+      icon: Banknote,
+      component: CodRemittanceTab,
       allowed: true,
     },
     {

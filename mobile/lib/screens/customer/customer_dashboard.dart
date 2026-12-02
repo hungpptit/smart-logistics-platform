@@ -7,7 +7,9 @@ import 'tabs/create_order_tab.dart';
 import 'tabs/tracking_tab.dart';
 import 'tabs/profile_tab.dart';
 
+import '../../core/utils/app_snackbar.dart';
 import '../../services/auth_service.dart';
+import 'chat/customer_chat_screen.dart';
 
 class CustomerDashboard extends StatefulWidget {
   const CustomerDashboard({super.key});
@@ -30,10 +32,58 @@ class _CustomerDashboardState extends State<CustomerDashboard> {
   }
 
   Future<void> _checkRole() async {
+    final token = await AuthService.getToken();
     final role = await AuthService.getStoredRole();
-    if (mounted && !AuthService.isCustomerRole(role)) {
+    if (!mounted) return;
+    if (token == null || token.isEmpty) {
+      Navigator.pushReplacementNamed(context, '/login');
+      return;
+    }
+    if ((role ?? '').trim().toUpperCase() != 'CUSTOMER') {
       Navigator.pushReplacementNamed(context, '/driver/dashboard');
     }
+  }
+
+  Future<void> _openCustomerChat() async {
+    final token = await AuthService.getToken();
+    final role = await AuthService.getStoredRole();
+    if (!mounted) return;
+
+    if (token == null || token.isEmpty) {
+      AppSnackBar.show(
+        context,
+        content: const Text('Vui lòng đăng nhập tài khoản Khách hàng để dùng Trợ lý AI.'),
+        backgroundColor: AppColors.logisticsRed,
+      );
+      Navigator.pushReplacementNamed(context, '/login');
+      return;
+    }
+
+    if ((role ?? '').trim().toUpperCase() != 'CUSTOMER') {
+      AppSnackBar.show(
+        context,
+        content: const Text('Trợ lý AI CSKH chỉ dành cho tài khoản Khách hàng.'),
+        backgroundColor: AppColors.logisticsRed,
+      );
+      Navigator.pushReplacementNamed(context, '/driver/dashboard');
+      return;
+    }
+
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => CustomerChatScreen(
+          onSwitchToCreateOrder: () {
+            if (!mounted) return;
+            setState(() {
+              _selectedOrderType = 0;
+              _orderTypeKey = DateTime.now().millisecondsSinceEpoch;
+              _selectedIndex = 3;
+            });
+          },
+        ),
+      ),
+    );
   }
 
   List<Widget> get _tabs => [
@@ -106,8 +156,13 @@ class _CustomerDashboardState extends State<CustomerDashboard> {
           ),
         ),
         actions: [
+          IconButton(
+            icon: const Icon(Icons.smart_toy_outlined, color: AppColors.logisticsRed),
+            tooltip: 'Trợ lý AI CSKH',
+            onPressed: _openCustomerChat,
+          ),
           Padding(
-            padding: const EdgeInsets.only(right: 16.0, left: 8.0),
+            padding: const EdgeInsets.only(right: 16.0, left: 4.0),
             child: Container(
               width: 36.0,
               height: 36.0,
@@ -131,6 +186,15 @@ class _CustomerDashboardState extends State<CustomerDashboard> {
           children: _tabs,
         ),
       ),
+      floatingActionButton: _selectedIndex == 3
+          ? null
+          : FloatingActionButton(
+              heroTag: 'customer_ai_chat_fab',
+              onPressed: _openCustomerChat,
+              backgroundColor: AppColors.logisticsRed,
+              tooltip: 'Trợ lý AI CSKH',
+              child: const Icon(Icons.smart_toy_rounded, color: Colors.white, size: 26.0),
+            ),
       bottomNavigationBar: Container(
         decoration: BoxDecoration(
           color: AppColors.pureWhite,
