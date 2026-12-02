@@ -4,6 +4,7 @@ import { AuthModal } from './features/auth/components/AuthModal';
 import { PublicTrackingResult } from './features/tracking/components/PublicTrackingResult';
 import { ServicesGrid } from './features/pricing/components/ServicesGrid';
 import { PricingCalculator } from './features/pricing/components/PricingCalculator';
+import { RegulationsPage } from './features/regulations/components/RegulationsPage';
 import { AdminDashboard } from './features/dashboard/components/AdminDashboard';
 import { PaymentResultPage } from './features/payment/components/PaymentResultPage';
 import { Toast } from './components/ui/Toast';
@@ -16,7 +17,7 @@ const AppContent: React.FC = () => {
   const { user } = useAuth();
 
   // Virtual Routing State
-  const [view, setView] = useState<'landing' | 'pricing' | 'dashboard' | 'payment-result'>('landing');
+  const [view, setView] = useState<'landing' | 'pricing' | 'regulations' | 'dashboard' | 'payment-result'>('landing');
 
   // Modals & Popups State
   const [isAuthOpen, setIsAuthOpen] = useState(false);
@@ -256,6 +257,8 @@ const AppContent: React.FC = () => {
             onGoToDashboard={() => setView('dashboard')}
           />
         </section>
+      ) : view === 'regulations' ? (
+        <RegulationsPage />
       ) : null}
 
       {/* Auth Modal popup */}

@@ -3,8 +3,8 @@ import { useAuth } from '../context/AuthContext';
 import { Truck, LogOut, User as UserIcon, Menu, X } from 'lucide-react';
 
 interface HeaderProps {
-  view: 'landing' | 'pricing' | 'dashboard' | 'payment-result';
-  setView: (view: 'landing' | 'pricing' | 'dashboard' | 'payment-result') => void;
+  view: 'landing' | 'pricing' | 'regulations' | 'dashboard' | 'payment-result';
+  setView: (view: 'landing' | 'pricing' | 'regulations' | 'dashboard' | 'payment-result') => void;
   setIsAuthOpen: (open: boolean) => void;
   triggerToast: (message: string, type: 'success' | 'error') => void;
 }
@@ -62,6 +62,15 @@ export const Header: React.FC<HeaderProps> = ({
               style={{ border: 'none', background: 'none', cursor: 'pointer', fontWeight: 700 }}
             >
               Dịch Vụ
+            </button>
+          </li>
+          <li>
+            <button
+              onClick={() => setView('regulations')}
+              className={`nav-link ${view === 'regulations' ? 'active' : ''}`}
+              style={{ border: 'none', background: 'none', cursor: 'pointer', fontWeight: 700 }}
+            >
+              Quy Định
             </button>
           </li>
           {user && (
@@ -142,6 +151,15 @@ export const Header: React.FC<HeaderProps> = ({
             className="text-left font-bold text-xs uppercase tracking-wider py-2 text-gray-600"
           >
             Dịch Vụ
+          </button>
+          <button
+            onClick={() => {
+              setView('regulations');
+              setIsMobileMenuOpen(false);
+            }}
+            className={`text-left font-bold text-xs uppercase tracking-wider py-2 ${view === 'regulations' ? 'text-[#bc0100]' : 'text-gray-600'}`}
+          >
+            Quy Định
           </button>
           {user && (
             <button

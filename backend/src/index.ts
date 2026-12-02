@@ -6,6 +6,7 @@ import cors from 'cors';
 import dotenv from 'dotenv';
 import apiRouter from './routes';
 import trackingRouter from './routes/tracking.route';
+import documentRouter from './routes/document.routes';
 import { errorMiddleware } from './middlewares/error.middleware';
 import { connectRedis } from './config/redis';
 import swaggerUi from 'swagger-ui-express';
@@ -39,6 +40,7 @@ app.use('/api-docs', swaggerUi.serve, swaggerUi.setup(swaggerSpec));
 // Mount central routing system
 app.use('/api/v1', apiRouter);
 app.use('/api/tracking', trackingRouter);
+app.use('/api/documents', documentRouter);
 
 // Health check endpoint
 app.get('/health', (req, res) => {
