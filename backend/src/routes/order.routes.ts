@@ -10,6 +10,10 @@ const orderController = new OrderController();
 // All order routes require authentication
 router.use(authMiddleware);
 
+// Warehouse / sorting operations are internal-only (never exposed to customers).
+const warehouseOnly = requireRoles(['ADMIN', 'STAFF']);
+const warehouseOrDriver = requireRoles(['ADMIN', 'STAFF', 'SHIPPER', 'DRIVER']);
+
 /**
  * @openapi
  * /orders:
@@ -183,21 +187,25 @@ router.get(
  */
 router.get(
   '/sorting-history',
+  warehouseOnly,
   orderController.getSortingHistory
 );
 
 router.get(
   '/zone-totes',
+  warehouseOnly,
   orderController.getZoneTotes
 );
 
 router.get(
   '/tote/:toteCode/packages',
+  warehouseOrDriver,
   orderController.getTotePackages
 );
 
 router.post(
   '/seal-tote',
+  warehouseOnly,
   orderController.sealTote
 );
 
@@ -378,11 +386,13 @@ router.post(
 
 router.post(
   '/assign-zone',
+  warehouseOnly,
   orderController.assignZone
 );
 
 router.post(
   '/:code/sort-zone',
+  warehouseOnly,
   orderController.assignZone
 );
 

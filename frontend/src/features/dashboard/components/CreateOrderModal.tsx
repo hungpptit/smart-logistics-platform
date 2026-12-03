@@ -7,7 +7,7 @@ import { geocodeAddress } from '../../../lib/geocoding';
 import { Map, MapMarker, MarkerContent, MapControls } from '../../../components/ui/map';
 import { AddressFormFields } from '../../../components/ui/AddressFormFields';
 import { useMapConfirmation } from '../../../hooks/useMapConfirmation';
-import { formatCurrency } from '../../../lib/utils';
+import { formatCurrency, normalizePhone } from '../../../lib/utils';
 
 interface CreateOrderModalProps {
   isOpen: boolean;
@@ -112,7 +112,7 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
       if (senderMapRef.current) {
         try {
           senderMapRef.current.flyTo({ center: [addr.longitude, addr.latitude], zoom: 15 });
-        } catch (e) { }
+        } catch { }
       }
     }
   };
@@ -636,7 +636,7 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
         errs.senderName = true;
         msgs.senderName = 'Vui lòng nhập họ tên người gửi!';
       }
-      const cleanSenderPhone = senderPhone.replace(/[\s\.\-\(\)]/g, '');
+      const cleanSenderPhone = normalizePhone(senderPhone);
       if (!cleanSenderPhone) {
         errs.senderPhone = true;
         msgs.senderPhone = 'Vui lòng nhập số điện thoại người gửi!';
@@ -661,7 +661,7 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
         errs.receiverName = true;
         msgs.receiverName = 'Vui lòng nhập họ tên người nhận!';
       }
-      const cleanReceiverPhone = receiverPhone.replace(/[\s\.\-\(\)]/g, '');
+      const cleanReceiverPhone = normalizePhone(receiverPhone);
       if (!cleanReceiverPhone) {
         errs.receiverPhone = true;
         msgs.receiverPhone = 'Vui lòng nhập số điện thoại người nhận!';
@@ -799,7 +799,7 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
       scheduledPickupAt,
       senderContact: {
         fullName: sanitizedSenderName,
-        phone: senderPhone.replace(/[\s\.\-\(\)]/g, ''),
+        phone: normalizePhone(senderPhone),
       },
       pickupAddress: {
         addressLine1: sanitizedSenderAddress,
@@ -812,7 +812,7 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
       },
       receiverContact: {
         fullName: sanitizedReceiverName,
-        phone: receiverPhone.replace(/[\s\.\-\(\)]/g, ''),
+        phone: normalizePhone(receiverPhone),
       },
       deliveryAddress: {
         addressLine1: sanitizedReceiverAddress,
@@ -1251,7 +1251,7 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
                             curve: 1.42,
                             essential: true
                           });
-                        } catch (e) {
+                        } catch {
                           senderMapRef.current.setCenter([longitude, latitude]);
                         }
                       }
@@ -1412,7 +1412,7 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
                             curve: 1.42,
                             essential: true
                           });
-                        } catch (e) {
+                        } catch {
                           receiverMapRef.current.setCenter([longitude, latitude]);
                         }
                       }

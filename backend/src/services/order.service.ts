@@ -2433,9 +2433,13 @@ export class OrderService {
       where: { toteCode: cleanCode },
     });
 
+    if (!toteObj) {
+      throw new NotFoundException(`Không tìm thấy túi hàng (tote) ${cleanCode}`);
+    }
+
     const scans = await prisma.warehouseScan.findMany({
       where: {
-        toteBagId: toteObj?.id || '',
+        toteBagId: toteObj.id,
       },
       orderBy: { scannedAt: 'desc' },
       include: {
@@ -2484,9 +2488,9 @@ export class OrderService {
 
     return {
       toteCode: cleanCode,
-      zoneCode: toteObj?.zoneCode || 'ZONE-W-LOCAL',
-      status: toteObj?.status || 'OPEN',
-      sealedAt: toteObj?.sealedAt ? new Date(toteObj.sealedAt).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }) : null,
+      zoneCode: toteObj.zoneCode || 'ZONE-W-LOCAL',
+      status: toteObj.status || 'OPEN',
+      sealedAt: toteObj.sealedAt ? new Date(toteObj.sealedAt).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }) : null,
       totalPackages: uniquePackages.size,
       packages: Array.from(uniquePackages.values()),
     };

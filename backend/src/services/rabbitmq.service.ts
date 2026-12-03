@@ -1,11 +1,12 @@
 import amqp from 'amqplib';
+import { env } from '../config/env';
 import { maskUrlCredentials, sanitizeLogMessage } from '../utils/mask.util';
 
 class RabbitMQService {
   private connection: any = null;
   private channel: any = null;
   private isConnected = false;
-  private url = process.env.RABBITMQ_URL || 'amqp://guest:guest@localhost:5672';
+  private url = env.rabbitmqUrl;
 
   constructor() {
     this.connect();
