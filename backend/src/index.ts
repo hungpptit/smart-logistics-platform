@@ -15,6 +15,7 @@ import { prisma } from './config/prisma';
 import { swaggerSpec } from './config/swagger';
 import { mailWorker } from './workers/mail.worker';
 import { TrackingGateway } from './gateways/tracking.gateway';
+import { ragService } from './services/ai/rag.service';
 
 const app = express();
 const httpServer = createServer(app);
@@ -61,6 +62,8 @@ const startServer = async () => {
   await connectRedis();
   // Mail worker is non-critical: do not block HTTP startup while RabbitMQ is (re)connecting.
   void mailWorker.start();
+  // Warm the AI knowledge base (chunking + background embedding sync) so the first chat is fast.
+  ragService.initialize().catch((err) => console.warn('[RagService] warm-up failed:', err?.message));
 
   httpServer.listen(env.port, () => {
     console.log(`🚀 Server running in ${env.nodeEnv} mode on port ${env.port}`);

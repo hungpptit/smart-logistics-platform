@@ -49,6 +49,12 @@ App mobile Flutter **chưa được chạy** trong đợt này (máy review khô
 - `<html lang="en">` cho nội dung tiếng Việt; tiêu đề tab "Velocity" khác logo "Smart Logistics".
 - Mô tả tab phân loại zone hiện nguyên ký tự `**markdown**`.
 
+### Trợ lý AI (RAG)
+- Lần chat đầu tiên khi chưa có cache bị treo khoảng 7 phút: 366 đoạn tài liệu được gửi lên NVIDIA lần lượt từng đoạn,
+  ngay trong request của người dùng, và cache chỉ được lưu khi chạy xong toàn bộ.
+  → Gửi theo lô 32 đoạn/request, lưu cache sau mỗi lô, đồng bộ chạy nền ngay khi server khởi động.
+  Trong lúc đồng bộ, chat dùng tìm kiếm từ khoá. Thời gian đồng bộ từ đầu: ~7 phút → dưới 2 phút.
+
 ### Dọn dẹp
 - Xoá `PricingEngine` + 3 calculator không được dùng; tách `computeShippingFee()` thuần để test.
 - Gộp logic load user trùng lặp giữa `authMiddleware` và `optionalAuthMiddleware`.
@@ -73,4 +79,5 @@ App mobile Flutter **chưa được chạy** trong đợt này (máy review khô
 | 🟡 | 61 script ad-hoc trong `backend/scripts` + `backend/src/scripts`, file `.xlsx`/`.py` ở thư mục gốc | Gom vào `tools/`, xoá script một lần |
 | 🟡 | Rate limiter & Socket.IO lưu trạng thái trong bộ nhớ | Khi chạy nhiều instance cần Redis adapter / Redis store |
 | 🟡 | Goong key hardcode trong `mobile/lib/core/constants/api_constants.dart` | Nên đưa vào `--dart-define` |
+| 🟠 | Tài liệu tri thức của AI nói cước gói Tiêu chuẩn tính theo khoảng cách, nhưng code chỉ tính khoảng cách cho EXPRESS/COLD_CHAIN | AI tư vấn sai cho khách; cần thống nhất tài liệu và logic tính cước |
 | 🟡 | Thương hiệu chưa thống nhất: "Velocity" (dashboard, mobile, email) vs "Smart Logistics" (trang công khai) | Quyết định một tên |
