@@ -30,6 +30,10 @@ import {
 import { resolveZaloPayFailure } from '../utils/zalopay-codes.util';
 import { evaluatePrepayShippingEligibility } from '../utils/payment-eligibility';
 
+/** Thời hạn hiệu lực phiên thanh toán ZaloPay theo loại giao dịch (Phase A.3) */
+export const ZALOPAY_PREPAY_EXPIRE_MS = 15 * 60 * 1000; // 15 phút (900s) cho PREPAY_SHIPPING
+export const ZALOPAY_COD_EXPIRE_MS = 3 * 60 * 1000;     // 3 phút (180s) cho COD_COLLECTION
+
 export interface CreateZaloPayOrderParams {
   orderId: string;
   orderCode?: string;
@@ -305,8 +309,16 @@ export class ZaloPayService {
       throw new BadRequestException(`Đơn hàng ${order.orderCode} chưa có bản ghi thông tin thanh toán (OrderPayment)`);
     }
 
-    // 1.2. Kiểm tra nghiệp vụ trạng thái thanh toán
+    // 1.2. Kiểm tra nghiệp vụ trạng thái thanh toán (Chặn thu trùng chiều Tiền mặt -> Online)
     if (transactionType === TransactionType.PREPAY_SHIPPING) {
+      if (
+        orderPayment.shippingCollectionStatus === CodCollectionStatus.COLLECTED ||
+        orderPayment.shippingCollectionStatus === CodCollectionStatus.REMITTED
+      ) {
+        throw new BadRequestException(
+          `Cước vận chuyển của đơn hàng ${order.orderCode} đã được thu tiền mặt (${orderPayment.shippingCollectionStatus}) trước đó.`
+        );
+      }
       const eligibility = evaluatePrepayShippingEligibility(order);
       if (!eligibility.allowed) {
         throw new BadRequestException(
@@ -322,6 +334,16 @@ export class ZaloPayService {
       if (orderPayment.codCollectionStatus === CodCollectionStatus.COLLECTED) {
         throw new BadRequestException(
           `Tiền COD của đơn hàng ${order.orderCode} đã được thu trước đó.`
+        );
+      }
+      if (
+        Number(orderPayment.finalCodAmount) <= 0 &&
+        (orderPayment.shippingPaymentStatus === PaymentStatus.PAID ||
+          orderPayment.shippingCollectionStatus === CodCollectionStatus.COLLECTED ||
+          orderPayment.shippingCollectionStatus === CodCollectionStatus.REMITTED)
+      ) {
+        throw new BadRequestException(
+          `Cước vận chuyển của đơn hàng ${order.orderCode} đã được thu/thanh toán trước đó.`
         );
       }
     }
@@ -340,8 +362,13 @@ export class ZaloPayService {
     } else if (transactionType === TransactionType.COD_COLLECTION) {
       // Thu COD qua cổng ZaloPay (tiền về thẳng tài khoản công ty)
       const codVal = Number(orderPayment.finalCodAmount) || 0;
-      const shipVal = orderPayment.feePayer === FeePayer.RECEIVER
-        ? (Number(orderPayment.finalShippingFee) + Number(orderPayment.finalInsuranceFee))
+      const shouldIncludeReceiverShip =
+        orderPayment.feePayer === FeePayer.RECEIVER &&
+        orderPayment.shippingPaymentStatus === PaymentStatus.UNPAID &&
+        orderPayment.shippingCollectionStatus !== CodCollectionStatus.COLLECTED &&
+        orderPayment.shippingCollectionStatus !== CodCollectionStatus.REMITTED;
+      const shipVal = shouldIncludeReceiverShip
+        ? Number(orderPayment.finalShippingFee) + Number(orderPayment.finalInsuranceFee)
         : 0;
       finalAmount = codVal + shipVal;
       codAmount = codVal;
@@ -355,7 +382,11 @@ export class ZaloPayService {
     // 1.3. Sinh app_trans_id theo chuẩn ZaloPay (YYMMDD_xxxx)
     const appTransId = ZaloPayService.generateAppTransId(order.orderCode);
     const appTime = Date.now();
-    const expiresAt = new Date(appTime + 15 * 60 * 1000); // Hết hạn sau 15 phút
+    const expireDurationMs =
+      transactionType === TransactionType.COD_COLLECTION
+        ? ZALOPAY_COD_EXPIRE_MS
+        : ZALOPAY_PREPAY_EXPIRE_MS;
+    const expiresAt = new Date(appTime + expireDurationMs);
 
     const embedData = JSON.stringify({
       orderId: order.id,
@@ -455,10 +486,12 @@ export class ZaloPayService {
       if (transactionType === TransactionType.PREPAY_SHIPPING) {
         if (
           freshOrderPayment.shippingPaymentStatus === PaymentStatus.PAID ||
-          freshOrderPayment.paymentStatus === PaymentStatus.PAID
+          freshOrderPayment.paymentStatus === PaymentStatus.PAID ||
+          freshOrderPayment.shippingCollectionStatus === CodCollectionStatus.COLLECTED ||
+          freshOrderPayment.shippingCollectionStatus === CodCollectionStatus.REMITTED
         ) {
           throw new BadRequestException(
-            `Cước vận chuyển của đơn hàng ${order.orderCode} đã được thanh toán (PAID) trước đó.`
+            `Cước vận chuyển của đơn hàng ${order.orderCode} đã được thu hoặc thanh toán trước đó.`
           );
         }
       } else if (transactionType === TransactionType.COD_COLLECTION) {
@@ -470,6 +503,16 @@ export class ZaloPayService {
         if (freshOrderPayment.codCollectionStatus === CodCollectionStatus.COLLECTED) {
           throw new BadRequestException(
             `Tiền COD của đơn hàng ${order.orderCode} đã được thu trước đó.`
+          );
+        }
+        if (
+          Number(freshOrderPayment.finalCodAmount) <= 0 &&
+          (freshOrderPayment.shippingPaymentStatus === PaymentStatus.PAID ||
+            freshOrderPayment.shippingCollectionStatus === CodCollectionStatus.COLLECTED ||
+            freshOrderPayment.shippingCollectionStatus === CodCollectionStatus.REMITTED)
+        ) {
+          throw new BadRequestException(
+            `Cước vận chuyển của đơn hàng ${order.orderCode} đã được thu hoặc thanh toán trước đó.`
           );
         }
       }
@@ -717,7 +760,8 @@ export class ZaloPayService {
     transaction: any,
     gatewayTransCode: string | number,
     serverTime: number = Date.now(),
-    rawPayload?: any
+    rawPayload?: any,
+    existingTx?: Prisma.TransactionClient
   ): Promise<{ return_code: number; return_message: string }> {
     const merchantTransCode = transaction.merchantTransCode;
 
@@ -730,7 +774,8 @@ export class ZaloPayService {
     const orderPayment = transaction.orderPayment;
     if (!orderPayment) {
       console.warn(`⚠️ [ZaloPay] Giao dịch ${merchantTransCode} không gắn đơn (orderPaymentId = null). Cập nhật SUCCESS mà không sửa đơn.`);
-      await prisma.paymentTransaction.update({
+      const dbClient = existingTx || prisma;
+      await dbClient.paymentTransaction.update({
         where: { id: transaction.id },
         data: {
           transactionStatus: TransactionStatus.SUCCESS,
@@ -755,36 +800,73 @@ export class ZaloPayService {
         ? (transaction.providerMetadata as Record<string, any>)
         : {};
 
-    return await prisma.$transaction(async (tx) => {
-      // Đọc lại trạng thái OrderPayment mới nhất bên trong transaction (hỗ trợ cả mock đơn giản)
+    const executeInTx = async (tx: Prisma.TransactionClient) => {
+      // Khóa theo orderPayment.id để tuần tự hóa với luồng thu tiền mặt (hỗ trợ cả mock đơn giản trong unit test)
+      if (typeof (tx as any).$executeRaw === 'function') {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${orderPayment.id}))`;
+      }
+
+      // Đọc lại trạng thái OrderPayment & Order mới nhất bên trong transaction
       const currentOrderPayment =
         typeof (tx as any).orderPayment?.findUnique === 'function'
           ? (await (tx as any).orderPayment.findUnique({ where: { id: orderPayment.id } })) || orderPayment
           : orderPayment;
 
-      // 3.2. Kiểm tra xem đơn hàng đã được thanh toán bởi một giao dịch khác hay chưa
+      const currentOrder =
+        typeof (tx as any).order?.findUnique === 'function' && currentOrderPayment.orderId
+          ? await (tx as any).order.findUnique({
+              where: { id: currentOrderPayment.orderId },
+              select: { status: true },
+            })
+          : orderPayment.order;
+      const currentOrderStatus: OrderStatus | undefined = currentOrder?.status;
+
+      // 3.2. Kiểm tra xem đơn hàng đã được thu tiền mặt / thanh toán trước đó hoặc đã hủy/hoàn chưa
       const isOrderAlreadyPaid =
         transaction.transactionType === TransactionType.PREPAY_SHIPPING
-          ? (currentOrderPayment.shippingPaymentStatus === PaymentStatus.PAID ||
-              currentOrderPayment.paymentStatus === PaymentStatus.PAID)
-          : currentOrderPayment.codCollectionStatus === CodCollectionStatus.REMITTED;
+          ? currentOrderPayment.shippingPaymentStatus === PaymentStatus.PAID ||
+            currentOrderPayment.paymentStatus === PaymentStatus.PAID ||
+            currentOrderPayment.shippingCollectionStatus === CodCollectionStatus.COLLECTED ||
+            currentOrderPayment.shippingCollectionStatus === CodCollectionStatus.REMITTED
+          : Number(currentOrderPayment.finalCodAmount) > 0
+          ? currentOrderPayment.codCollectionStatus === CodCollectionStatus.COLLECTED ||
+            currentOrderPayment.codCollectionStatus === CodCollectionStatus.REMITTED
+          : currentOrderPayment.shippingPaymentStatus === PaymentStatus.PAID ||
+            currentOrderPayment.shippingCollectionStatus === CodCollectionStatus.COLLECTED ||
+            currentOrderPayment.shippingCollectionStatus === CodCollectionStatus.REMITTED;
 
-      // TRƯỜNG HỢP: Giao dịch từng FAILED/CANCELLED/EXPIRED nhưng sau đó được xác nhận SUCCESS,
-      // trong khi đơn hàng ĐÃ ĐƯỢC THANH TOÁN bằng giao dịch khác -> ghi nhận SUCCESS (tiền đã trừ) + gắn NEED_REFUND
-      if (isRecoverableInactiveTrans && isOrderAlreadyPaid) {
-        const needRefundMessage = `Giao dịch từng ở trạng thái ${previousStatus} (${merchantTransCode}) nhưng sau đó được xác nhận thanh toán thành công trong khi đơn hàng đã được thanh toán bằng giao dịch khác. Cần hoàn tiền lại cho khách hàng.`;
-        const needRefundReason =
-          previousStatus === TransactionStatus.FAILED
-            ? 'DUPLICATE_PAYMENT_ON_FAILED_SESSION'
-            : previousStatus === TransactionStatus.EXPIRED
-            ? 'DUPLICATE_PAYMENT_ON_EXPIRED_SESSION'
-            : 'DUPLICATE_PAYMENT_ON_CANCELLED_SESSION';
+      const isOrderTerminalRefundable =
+        currentOrderStatus === OrderStatus.CANCELLED ||
+        currentOrderStatus === OrderStatus.RETURNED ||
+        currentOrderStatus === OrderStatus.DELIVERY_FAILED;
+
+      // TRƯỜNG HỢP: Giao dịch được xác nhận SUCCESS nhưng khoản tương ứng đã được thu tiền mặt/online khác,
+      // HOẶC đơn hàng đã chuyển sang CANCELLED / RETURNED / DELIVERY_FAILED -> ghi nhận SUCCESS (tiền đã trừ) + gắn NEED_REFUND
+      if (isOrderAlreadyPaid || isOrderTerminalRefundable) {
+        const needRefundReason = isOrderTerminalRefundable
+          ? `LATE_PAYMENT_AFTER_${currentOrderStatus}`
+          : previousStatus === TransactionStatus.FAILED
+          ? 'DUPLICATE_PAYMENT_ON_FAILED_SESSION'
+          : previousStatus === TransactionStatus.EXPIRED
+          ? 'DUPLICATE_PAYMENT_ON_EXPIRED_SESSION'
+          : previousStatus === TransactionStatus.CANCELLED
+          ? 'DUPLICATE_PAYMENT_ON_CANCELLED_SESSION'
+          : 'DUPLICATE_PAYMENT_AFTER_CASH_OR_ONLINE';
+
+        const needRefundMessage = isOrderTerminalRefundable
+          ? `Giao dịch ${merchantTransCode} thanh toán thành công nhưng đơn hàng đang ở trạng thái ${currentOrderStatus}. Cần hoàn tiền qua ZaloPay.`
+          : `Giao dịch ${merchantTransCode} (trạng thái cũ: ${previousStatus}) được xác nhận thanh toán thành công trong khi đơn hàng đã được thu tiền mặt hoặc thanh toán bằng giao dịch khác. Cần hoàn tiền lại cho khách hàng.`;
 
         const refundFlagUpdate = await tx.paymentTransaction.updateMany({
           where: {
             id: transaction.id,
             transactionStatus: {
-              in: [TransactionStatus.CANCELLED, TransactionStatus.FAILED, TransactionStatus.EXPIRED],
+              in: [
+                TransactionStatus.PENDING,
+                TransactionStatus.CANCELLED,
+                TransactionStatus.FAILED,
+                TransactionStatus.EXPIRED,
+              ],
             },
           },
           data: {
@@ -797,8 +879,10 @@ export class ZaloPayService {
             providerMetadata: {
               ...existingMetadata,
               needRefund: true,
+              refundChannel: 'ZALOPAY',
               needRefundReason,
               previousStatus,
+              orderStatusAtCallback: currentOrderStatus || null,
               previousFailureCode: transaction.failureCode || null,
               flaggedAt: new Date().toISOString(),
             },
@@ -909,6 +993,13 @@ export class ZaloPayService {
         if (orderPayment.feePayer === FeePayer.RECEIVER) {
           updateData.shippingPaymentStatus = PaymentStatus.PAID;
           updateData.paymentStatus = PaymentStatus.PAID;
+          if (transaction.shippingAmount && Number(transaction.shippingAmount) > 0) {
+            updateData.shippingCollectionStatus = CodCollectionStatus.REMITTED;
+            updateData.shippingRemittanceId = null;
+            updateData.actualShippingCollected = new Prisma.Decimal(transaction.shippingAmount);
+            updateData.shippingCollectedAt = new Date(serverTime);
+            updateData.shippingCollectionNote = 'ZALOPAY_ONLINE: Thu cước người nhận trực tuyến qua cổng ZaloPay';
+          }
         } else if (orderPayment.shippingPaymentStatus === PaymentStatus.PAID) {
           updateData.paymentStatus = PaymentStatus.PAID;
         }
@@ -948,7 +1039,9 @@ export class ZaloPayService {
         );
       }
       return { return_code: 1, return_message: 'success' };
-    });
+    };
+
+    return existingTx ? await executeInTx(existingTx) : await prisma.$transaction(executeInTx);
   }
 
   /**
@@ -1160,6 +1253,32 @@ export class ZaloPayService {
   }
 
   /**
+   * Gọi trực tiếp endpoint /v2/query của ZaloPay Gateway (dùng chung cho queryOrderStatus, cash-guard và cron).
+   */
+  public async requestGatewayQuery(merchantTransCode: string, timeoutMs = 10000): Promise<any | null> {
+    const macData = `${zalopayConfig.appId}|${merchantTransCode}|${zalopayConfig.key1}`;
+    const mac = crypto.createHmac('sha256', zalopayConfig.key1).update(macData).digest('hex');
+
+    const params = {
+      app_id: Number(zalopayConfig.appId),
+      app_trans_id: merchantTransCode,
+      mac,
+    };
+
+    try {
+      const response = await axios.post(`${zalopayConfig.endpoint}/v2/query`, null, {
+        params,
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        timeout: timeoutMs,
+      });
+      return response.data;
+    } catch (error: any) {
+      console.warn('⚠️ [ZaloPay] Query API call failed:', error.message);
+      return null;
+    }
+  }
+
+  /**
    * 5. TRA CỨU TRẠNG THÁI GIAO DỊCH (Query Order Status)
    * Công thức MAC ZaloPay v2: app_id|app_trans_id|key1
    * Kiểm tra phân quyền & sở hữu trước khi gọi gateway/đồng bộ DB; trả 404 nếu không tồn tại hoặc không có quyền.
@@ -1205,27 +1324,7 @@ export class ZaloPayService {
       });
     }
 
-    const macData = `${zalopayConfig.appId}|${merchantTransCode}|${zalopayConfig.key1}`;
-    const mac = crypto.createHmac('sha256', zalopayConfig.key1).update(macData).digest('hex');
-
-    const params = {
-      app_id: Number(zalopayConfig.appId),
-      app_trans_id: merchantTransCode,
-      mac,
-    };
-
-    let resData: any = null;
-
-    try {
-      const response = await axios.post(`${zalopayConfig.endpoint}/v2/query`, null, {
-        params,
-        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        timeout: 10000,
-      });
-      resData = response.data;
-    } catch (error: any) {
-      console.warn('⚠️ [ZaloPay] Query API call failed:', error.message);
-    }
+    let resData: any = await this.requestGatewayQuery(merchantTransCode, 10000);
 
     // Nếu không tìm thấy giao dịch trong CSDL (chỉ ADMIN mới đi tới đây):
     if (!transaction) {
@@ -1770,12 +1869,16 @@ export class ZaloPayService {
     const whereClause: Prisma.PaymentTransactionWhereInput = {};
     if (filterType === 'NEED_REFUND') {
       whereClause.failureCode = 'NEED_REFUND';
+    } else if (filterType === 'NEED_CASH_REFUND') {
+      whereClause.failureCode = 'NEED_CASH_REFUND';
     } else if (filterType === 'NEED_REVIEW') {
       whereClause.failureCode = 'NEED_REVIEW';
     } else if (filterType === 'UNKNOWN_TRANSACTION') {
       whereClause.failureCode = 'UNKNOWN_TRANSACTION';
     } else {
-      whereClause.failureCode = { in: ['NEED_REFUND', 'NEED_REVIEW', 'UNKNOWN_TRANSACTION'] };
+      whereClause.failureCode = {
+        in: ['NEED_REFUND', 'NEED_CASH_REFUND', 'NEED_REVIEW', 'UNKNOWN_TRANSACTION'],
+      };
     }
 
     return await prisma.paymentTransaction.findMany({
