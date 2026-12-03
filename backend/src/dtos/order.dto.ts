@@ -205,3 +205,15 @@ export class UploadProofPhotoDto {
   @IsNotEmpty({ message: 'Vui lòng cung cấp ảnh chụp bằng chứng' })
   imageBase64!: string;
 }
+
+export class DeleteProofPhotoDto {
+  @IsString({ message: 'publicId ảnh phải là một chuỗi ký tự' })
+  @IsNotEmpty({ message: 'Vui lòng cung cấp publicId của ảnh cần xóa' })
+  @MaxLength(255, { message: 'publicId không được vượt quá 255 ký tự' })
+  publicId!: string;
+
+  @IsOptional()
+  @IsString({ message: 'fileUrl phải là một chuỗi ký tự' })
+  @MaxLength(500, { message: 'fileUrl không được vượt quá 500 ký tự' })
+  fileUrl?: string;
+}

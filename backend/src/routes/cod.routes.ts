@@ -23,6 +23,8 @@ router.use((_req, res, next) => {
 // Toàn bộ API Đối soát COD yêu cầu đăng nhập
 router.use(authMiddleware);
 
+router.get('/config', requireRoles(['SHIPPER', 'DRIVER', 'STAFF', 'ADMIN']), codController.getConfig);
+
 /**
  * @openapi
  * /cod/collect/{orderId}:

@@ -4,7 +4,12 @@ import { PricingService } from '../services/pricing/pricing.service';
 import { CloudinaryService } from '../services/cloudinary.service';
 import { RequestWithUser } from '../middlewares/auth.middleware';
 import { prisma } from '../config/prisma';
-import { UnauthorizedException, NotFoundException } from '../middlewares/error.middleware';
+import {
+  BadRequestException,
+  ConflictException,
+  NotFoundException,
+  UnauthorizedException,
+} from '../middlewares/error.middleware';
 
 export class OrderController {
   private orderService = new OrderService();
@@ -123,6 +128,52 @@ export class OrderController {
         success: true,
         message: 'Tải ảnh chứng minh lên Cloudinary thành công',
         data: uploaded,
+      });
+    } catch (error) {
+      next(error);
+    }
+  };
+
+  public deleteProofPhoto = async (req: RequestWithUser, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const idOrCode = req.params.id;
+      const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(idOrCode);
+      const order = await prisma.order.findFirst({
+        where: isUuid ? { id: idOrCode } : { orderCode: idOrCode },
+        select: { id: true, orderCode: true },
+      });
+
+      if (!order) {
+        throw new NotFoundException(`Không tìm thấy đơn hàng ${idOrCode}`);
+      }
+
+      const publicId = String(req.body.publicId || '').trim();
+      const fileUrl = req.body.fileUrl ? String(req.body.fileUrl).trim() : '';
+      const safeOrderTag = order.orderCode.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 40) || 'order';
+      if (!publicId.startsWith(`velocity/delivery-proofs/proof_${safeOrderTag}_`)) {
+        throw new BadRequestException('publicId ảnh không khớp với đơn hàng hiện tại');
+      }
+
+      const existingProof = await prisma.deliveryProof.findFirst({
+        where: {
+          routeStop: { orderId: order.id },
+          OR: [
+            { fileUrl: { contains: publicId } },
+            ...(fileUrl ? [{ fileUrl }] : []),
+          ],
+        },
+        select: { id: true },
+      });
+      if (existingProof) {
+        throw new ConflictException('Ảnh này đã được lưu làm bằng chứng giao nhận của đơn, không thể xóa');
+      }
+
+      const deleted = await CloudinaryService.deleteProofImage(publicId);
+      console.log(`[ProofPhoto] Deleted temp image for ${order.orderCode}: ${publicId} -> ${deleted.result}`);
+      res.status(200).json({
+        success: true,
+        message: 'Đã xóa ảnh chứng minh tạm trên Cloudinary',
+        data: deleted,
       });
     } catch (error) {
       next(error);
