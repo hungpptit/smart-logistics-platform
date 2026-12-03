@@ -113,4 +113,47 @@ export class CloudinaryService {
       throw new BadRequestException(`Lỗi upload ảnh Cloudinary: ${errMsg}`);
     }
   }
+
+  /**
+   * Xóa ảnh chứng minh tạm trên Cloudinary theo public_id (khi shipper hủy thao tác giao/lấy)
+   */
+  public static async deleteProofImage(publicId: string): Promise<{ result: string }> {
+    const cleanPublicId = publicId.trim();
+    if (!cleanPublicId || !cleanPublicId.startsWith('velocity/delivery-proofs/')) {
+      throw new BadRequestException('publicId ảnh chứng minh không hợp lệ');
+    }
+
+    const { cloudName, apiKey, apiSecret } = this.getConfig();
+    const timestamp = Math.floor(Date.now() / 1000);
+    const signature = this.buildSignature({ public_id: cleanPublicId, timestamp }, apiSecret);
+
+    const form = new URLSearchParams({
+      public_id: cleanPublicId,
+      api_key: apiKey,
+      timestamp: String(timestamp),
+      signature,
+    });
+
+    try {
+      const response = await axios.post(
+        `https://api.cloudinary.com/v1_1/${cloudName}/image/destroy`,
+        form.toString(),
+        {
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          timeout: 15000,
+        }
+      );
+
+      return {
+        result: String(response.data?.result || 'ok'),
+      };
+    } catch (error: any) {
+      if (error instanceof BadRequestException) throw error;
+      const errMsg =
+        error?.response?.data?.error?.message ||
+        error?.message ||
+        'Không thể xóa ảnh trên Cloudinary';
+      throw new BadRequestException(`Lỗi xóa ảnh Cloudinary: ${errMsg}`);
+    }
+  }
 }

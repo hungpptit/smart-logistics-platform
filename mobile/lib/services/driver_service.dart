@@ -122,20 +122,20 @@ class DriverService {
     return false;
   }
 
-  /// Upload proof photo to Cloudinary via backend API and return secure_url
-  static Future<({bool success, String? fileUrl, String? errorMessage})> uploadProofPhoto(
+  /// Upload proof photo to Cloudinary via backend API and return secure_url + publicId
+  static Future<({bool success, String? fileUrl, String? publicId, String? errorMessage})> uploadProofPhoto(
     String orderIdOrCode,
     String filePath,
   ) async {
     try {
       final token = await AuthService.getToken();
       if (token == null || token.isEmpty) {
-        return (success: false, fileUrl: null, errorMessage: 'Phiên đăng nhập hết hạn.');
+        return (success: false, fileUrl: null, publicId: null, errorMessage: 'Phiên đăng nhập hết hạn.');
       }
 
       final file = File(filePath);
       if (!await file.exists()) {
-        return (success: false, fileUrl: null, errorMessage: 'Không tìm thấy file ảnh vừa chụp.');
+        return (success: false, fileUrl: null, publicId: null, errorMessage: 'Không tìm thấy file ảnh vừa chụp.');
       }
 
       final bytes = await file.readAsBytes();
@@ -160,17 +160,63 @@ class DriverService {
       final body = jsonDecode(response.body);
       if (response.statusCode == 200 && body['success'] == true) {
         final fileUrl = body['data']?['fileUrl']?.toString();
+        final publicId = body['data']?['publicId']?.toString();
         if (fileUrl != null && fileUrl.isNotEmpty) {
-          return (success: true, fileUrl: fileUrl, errorMessage: null);
+          return (
+            success: true,
+            fileUrl: fileUrl,
+            publicId: (publicId != null && publicId.isNotEmpty) ? publicId : null,
+            errorMessage: null,
+          );
         }
       }
 
       final errMsg = body['message']?.toString() ?? 'Không thể tải ảnh lên Cloudinary (${response.statusCode}).';
       debugPrint('⚠️ [DriverService] uploadProofPhoto lỗi: ${response.statusCode} - ${response.body}');
-      return (success: false, fileUrl: null, errorMessage: errMsg);
+      return (success: false, fileUrl: null, publicId: null, errorMessage: errMsg);
     } catch (e) {
       debugPrint('💥 [DriverService] uploadProofPhoto exception: $e');
-      return (success: false, fileUrl: null, errorMessage: 'Lỗi kết nối khi tải ảnh lên: $e');
+      return (success: false, fileUrl: null, publicId: null, errorMessage: 'Lỗi kết nối khi tải ảnh lên: $e');
+    }
+  }
+
+  /// Delete an unpersisted proof photo on Cloudinary when driver cancels or reports failure
+  static Future<bool> deleteProofPhoto(
+    String orderIdOrCode, {
+    required String publicId,
+    String? fileUrl,
+  }) async {
+    try {
+      final token = await AuthService.getToken();
+      if (token == null || token.isEmpty || publicId.trim().isEmpty) {
+        return false;
+      }
+
+      final baseUri = Uri.parse(ApiConstants.orderProofPhoto(orderIdOrCode));
+      final url = baseUri.replace(queryParameters: {
+        'publicId': publicId.trim(),
+        if (fileUrl != null && fileUrl.isNotEmpty) 'fileUrl': fileUrl,
+      });
+      final response = await http
+          .delete(
+            url,
+            headers: {
+              'Content-Type': 'application/json',
+              'Authorization': 'Bearer $token',
+              'ngrok-skip-browser-warning': 'true',
+            },
+            body: jsonEncode({
+              'publicId': publicId.trim(),
+              if (fileUrl != null && fileUrl.isNotEmpty) 'fileUrl': fileUrl,
+            }),
+          )
+          .timeout(const Duration(seconds: 15));
+
+      debugPrint('🗑️ [DriverService] deleteProofPhoto($orderIdOrCode, $publicId) -> ${response.statusCode}: ${response.body}');
+      return response.statusCode == 200;
+    } catch (e) {
+      debugPrint('⚠️ [DriverService] deleteProofPhoto exception: $e');
+      return false;
     }
   }
 
@@ -182,40 +228,119 @@ class DriverService {
     String? fileUrl,
     double? verifiedLatitude,
     double? verifiedLongitude,
+    double? actualCodCollected,
+    String? codCollectionNote,
+    double? actualShippingCollected,
+    String? shippingCollectionNote,
+    String? requestId,
+  }) async {
+    final detail = await updateOrderStatusWithDetail(
+      orderIdOrCode,
+      status,
+      reason: reason,
+      fileUrl: fileUrl,
+      verifiedLatitude: verifiedLatitude,
+      verifiedLongitude: verifiedLongitude,
+      actualCodCollected: actualCodCollected,
+      codCollectionNote: codCollectionNote,
+      actualShippingCollected: actualShippingCollected,
+      shippingCollectionNote: shippingCollectionNote,
+      requestId: requestId,
+    );
+    return detail.success;
+  }
+
+  /// Update order status returning HTTP status code and server error message for B2 guards (409 ZaloPay pending / 400).
+  static Future<({bool success, int? statusCode, String? message})>
+      updateOrderStatusWithDetail(
+    String orderIdOrCode,
+    String status, {
+    String? reason,
+    String? fileUrl,
+    double? verifiedLatitude,
+    double? verifiedLongitude,
+    double? actualCodCollected,
+    String? codCollectionNote,
+    double? actualShippingCollected,
+    String? shippingCollectionNote,
+    String? requestId,
   }) async {
     try {
       final token = await AuthService.getToken();
-      if (token == null || token.isEmpty) return false;
+      if (token == null || token.isEmpty) {
+        return (
+          success: false,
+          statusCode: 401,
+          message: 'Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.',
+        );
+      }
 
       final url = Uri.parse(ApiConstants.orderStatus(orderIdOrCode));
       final Map<String, dynamic> payload = {
         'status': status,
-        if (reason != null) 'reason': reason,
+        if (reason != null && reason.trim().isNotEmpty) 'reason': reason.trim(),
         if (fileUrl != null && fileUrl.isNotEmpty) 'fileUrl': fileUrl,
-        if (verifiedLatitude != null) 'verifiedLatitude': verifiedLatitude,
-        if (verifiedLongitude != null) 'verifiedLongitude': verifiedLongitude,
+        'verifiedLatitude': ?verifiedLatitude,
+        'verifiedLongitude': ?verifiedLongitude,
+        'actualCodCollected': ?actualCodCollected,
+        if (codCollectionNote != null && codCollectionNote.trim().isNotEmpty)
+          'codCollectionNote': codCollectionNote.trim(),
+        'actualShippingCollected': ?actualShippingCollected,
+        if (shippingCollectionNote != null && shippingCollectionNote.trim().isNotEmpty)
+          'shippingCollectionNote': shippingCollectionNote.trim(),
+        if (requestId != null && requestId.trim().isNotEmpty)
+          'requestId': requestId.trim(),
       };
 
-      final response = await http.put(
-        url,
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': 'Bearer $token',
-          'ngrok-skip-browser-warning': 'true',
-        },
-        body: jsonEncode(payload),
-      );
+      final response = await http
+          .put(
+            url,
+            headers: {
+              'Content-Type': 'application/json',
+              'Authorization': 'Bearer $token',
+              'ngrok-skip-browser-warning': 'true',
+            },
+            body: jsonEncode(payload),
+          )
+          .timeout(const Duration(seconds: 20));
+
+      Map<String, dynamic>? body;
+      try {
+        final decoded = jsonDecode(response.body);
+        if (decoded is Map) {
+          body = Map<String, dynamic>.from(decoded);
+        }
+      } catch (_) {}
 
       if (response.statusCode == 200) {
         debugPrint('✅ [DriverService] Đã cập nhật trạng thái Đơn hàng $orderIdOrCode -> $status');
-        return true;
-      } else {
-        debugPrint('⚠️ [DriverService] Lỗi response updateOrderStatus: ${response.statusCode} - ${response.body}');
+        return (
+          success: true,
+          statusCode: 200,
+          message: body?['message']?.toString(),
+        );
       }
+
+      if (response.statusCode == 401) {
+        await AuthService.tryRefreshToken();
+      }
+
+      final errMsg = body?['message']?.toString() ??
+          'Không thể cập nhật trạng thái đơn hàng (${response.statusCode}).';
+      debugPrint('⚠️ [DriverService] Lỗi response updateOrderStatus: ${response.statusCode} - ${response.body}');
+      return (
+        success: false,
+        statusCode: response.statusCode,
+        message: errMsg,
+      );
     } catch (e) {
       debugPrint('💥 [DriverService] Lỗi updateOrderStatus: $e');
+      return (
+        success: false,
+        statusCode: null,
+        message: 'Lỗi kết nối máy chủ khi cập nhật đơn hàng.',
+      );
     }
-    return false;
   }
 
   /// Update driver duty status (ACTIVE / OFFLINE)

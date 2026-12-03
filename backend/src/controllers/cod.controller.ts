@@ -9,9 +9,26 @@ import {
   GetRemittancesQueryDto,
   CodReportQueryDto,
 } from '../dtos/cod.dto';
+import { isStrictDriverCashCollectionEnabled } from '../config/payment-feature-flags';
 
 export class CodController {
   private codService = new CodService();
+
+  /**
+   * 0. Lấy cấu hình Feature Flag thu tiền tài xế (GET /cod/config)
+   */
+  public getConfig = async (_req: RequestWithUser, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      res.status(200).json({
+        success: true,
+        data: {
+          strictDriverCashCollection: isStrictDriverCashCollectionEnabled(),
+        },
+      });
+    } catch (error) {
+      next(error);
+    }
+  };
 
   /**
    * 1. Shipper ghi nhận thu tiền COD (POST /cod/collect/:orderId)

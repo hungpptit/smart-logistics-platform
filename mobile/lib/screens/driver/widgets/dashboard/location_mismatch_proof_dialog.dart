@@ -87,6 +87,7 @@ class _LocationMismatchProofDialogState
     if (res.success && res.fileUrl != null) {
       Navigator.pop(context, {
         'fileUrl': res.fileUrl!,
+        if (res.publicId != null && res.publicId!.isNotEmpty) 'publicId': res.publicId!,
         'localPath': path,
       });
       return;
