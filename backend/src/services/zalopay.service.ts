@@ -32,6 +32,7 @@ import {
 import { resolveZaloPayFailure } from '../utils/zalopay-codes.util';
 import {
   evaluatePrepayShippingEligibility,
+  formatOrderStatusVi,
   PrepayShippingInitiatedBy,
 } from '../utils/payment-eligibility';
 
@@ -160,11 +161,11 @@ export class ZaloPayService {
       throw new UnauthorizedException('Yêu cầu đăng nhập để thực hiện thao tác này');
     }
 
-    const deny = (forbiddenMsg: string): never => {
+    const deny = (forbiddenMsg: string, errorCode?: string): never => {
       if (mode === 'query') {
-        throw new NotFoundException(denyMessageForNotFound || 'Không tìm thấy giao dịch');
+        throw new NotFoundException(denyMessageForNotFound || 'Không tìm thấy giao dịch', errorCode);
       }
-      throw new ForbiddenException(forbiddenMsg);
+      throw new ForbiddenException(forbiddenMsg, errorCode);
     };
 
     const roles = user.roles || [];
@@ -180,14 +181,17 @@ export class ZaloPayService {
     if (transactionType === TransactionType.PREPAY_SHIPPING) {
       if (mode === 'create' && initiatedBy === 'DRIVER_AT_PICKUP') {
         if (!isShipper) {
-          return deny('Chỉ Shipper được phân công chuyến lấy hàng mới được tạo QR chế độ DRIVER_AT_PICKUP');
+          return deny(
+            'Chỉ tài xế được phân công chuyến lấy hàng mới được tạo mã QR thu cước tại điểm lấy.',
+            'ZALOPAY_PICKUP_QR_SHIPPER_ONLY'
+          );
         }
         const staff = await prisma.staff.findUnique({
           where: { userId: user.id },
           select: { id: true },
         });
         if (!staff) {
-          return deny('Tài khoản của bạn không có hồ sơ tài xế');
+          return deny('Tài khoản của bạn chưa có hồ sơ tài xế.', 'ZALOPAY_DRIVER_PROFILE_MISSING');
         }
         const assignedPickup = await isDriverAssignedToOrder(
           prisma,
@@ -196,7 +200,10 @@ export class ZaloPayService {
           RouteStopType.PICKUP
         );
         if (!assignedPickup) {
-          return deny('Đơn hàng này không thuộc lộ trình lấy hàng (PICKUP) được phân công cho bạn');
+          return deny(
+            'Đơn hàng này không thuộc lộ trình lấy hàng được phân công cho bạn.',
+            'ZALOPAY_PICKUP_NOT_ASSIGNED'
+          );
         }
         return { callerStaffId: staff.id };
       }
@@ -207,7 +214,7 @@ export class ZaloPayService {
           select: { id: true, assignedFacilityId: true },
         });
         if (!staff?.assignedFacilityId) {
-          return deny('Tài khoản nhân viên chưa được gán bưu cục quản lý');
+          return deny('Tài khoản nhân viên chưa được gán bưu cục quản lý.', 'ZALOPAY_STAFF_NO_FACILITY');
         }
         const belongsToFacility = await isOrderInStaffFacility(
           prisma,
@@ -216,7 +223,7 @@ export class ZaloPayService {
           staff.assignedFacilityId
         );
         if (!belongsToFacility) {
-          return deny('Đơn hàng không thuộc bưu cục quản lý của bạn');
+          return deny('Đơn hàng không thuộc bưu cục quản lý của bạn.', 'ZALOPAY_ORDER_ACCESS_DENIED');
         }
         return { callerStaffId: staff.id };
       }
@@ -227,7 +234,10 @@ export class ZaloPayService {
           select: { id: true },
         });
         if (!customer || order.customerId !== customer.id) {
-          return deny('Bạn không có quyền thao tác với đơn hàng của khách hàng khác');
+          return deny(
+            'Bạn không có quyền thao tác với đơn hàng của khách hàng khác.',
+            'ZALOPAY_ORDER_ACCESS_DENIED'
+          );
         }
         return { callerStaffId: null };
       }
@@ -238,7 +248,7 @@ export class ZaloPayService {
           select: { id: true },
         });
         if (!staff) {
-          return deny('Tài khoản của bạn không có hồ sơ tài xế');
+          return deny('Tài khoản của bạn chưa có hồ sơ tài xế.', 'ZALOPAY_DRIVER_PROFILE_MISSING');
         }
         const assignedPickup = await isDriverAssignedToOrder(
           prisma,
@@ -247,12 +257,18 @@ export class ZaloPayService {
           RouteStopType.PICKUP
         );
         if (!assignedPickup) {
-          return deny('Đơn hàng này không thuộc lộ trình lấy hàng (PICKUP) được phân công cho bạn');
+          return deny(
+            'Đơn hàng này không thuộc lộ trình lấy hàng được phân công cho bạn.',
+            'ZALOPAY_PICKUP_NOT_ASSIGNED'
+          );
         }
         return { callerStaffId: staff.id };
       }
 
-      return deny('Vai trò hiện tại không được phép thực hiện thanh toán cước (PREPAY_SHIPPING)');
+      return deny(
+        'Vai trò hiện tại không được phép thực hiện thanh toán cước trực tuyến.',
+        'ZALOPAY_ROLE_NOT_ALLOWED'
+      );
     }
 
     // COD_COLLECTION
@@ -326,7 +342,11 @@ export class ZaloPayService {
       transactionType === TransactionType.COD_COLLECTION &&
       effectiveInitiatedBy === 'DRIVER_AT_PICKUP'
     ) {
-      throw new BadRequestException('Chế độ DRIVER_AT_PICKUP chỉ áp dụng cho giao dịch PREPAY_SHIPPING');
+      throw new BadRequestException(
+        'Chế độ thu cước tại điểm lấy hàng chỉ áp dụng cho thanh toán cước vận chuyển.',
+        undefined,
+        'ZALOPAY_DRIVER_PICKUP_ONLY_PREPAY'
+      );
     }
 
     // 1.1. Lấy thông tin Order & OrderPayment trực tiếp từ CSDL (Không tin số tiền từ client)
@@ -342,7 +362,7 @@ export class ZaloPayService {
     });
 
     if (!order) {
-      throw new NotFoundException(`Không tìm thấy đơn hàng với mã: ${orderId}`);
+      throw new NotFoundException(`Không tìm thấy đơn hàng với mã: ${orderId}`, 'ZALOPAY_ORDER_NOT_FOUND');
     }
 
     // 1.1b. Kiểm tra phân quyền & sở hữu đơn hàng
@@ -362,14 +382,20 @@ export class ZaloPayService {
       ];
       if (!allowedCodOrderStatuses.includes(order.status)) {
         throw new BadRequestException(
-          `Chỉ được tạo thanh toán COD trực tuyến khi đơn hàng đang giao (OUT_FOR_DELIVERY) hoặc đã giao (DELIVERED). Trạng thái hiện tại: ${order.status}`
+          `Chỉ được tạo mã QR thu tiền khi đơn hàng đang giao hoặc đã giao hàng (trạng thái hiện tại: ${formatOrderStatusVi(order.status)}).`,
+          undefined,
+          'ZALOPAY_INVALID_COD_ORDER_STATUS'
         );
       }
     }
 
     const orderPayment = order.payment;
     if (!orderPayment) {
-      throw new BadRequestException(`Đơn hàng ${order.orderCode} chưa có bản ghi thông tin thanh toán (OrderPayment)`);
+      throw new BadRequestException(
+        `Đơn hàng ${order.orderCode} chưa có thông tin thanh toán.`,
+        undefined,
+        'ORDER_PAYMENT_MISSING'
+      );
     }
 
     // 1.2. Kiểm tra nghiệp vụ trạng thái thanh toán (Chặn thu trùng chiều Tiền mặt -> Online)
@@ -379,24 +405,32 @@ export class ZaloPayService {
         orderPayment.shippingCollectionStatus === CodCollectionStatus.REMITTED
       ) {
         throw new BadRequestException(
-          `Cước vận chuyển của đơn hàng ${order.orderCode} đã được thu tiền mặt (${orderPayment.shippingCollectionStatus}) trước đó.`
+          `Cước vận chuyển của đơn hàng ${order.orderCode} đã được thu trước đó.`,
+          undefined,
+          'ZALOPAY_SHIPPING_ALREADY_COLLECTED'
         );
       }
       const eligibility = evaluatePrepayShippingEligibility(order, effectiveInitiatedBy);
       if (!eligibility.allowed) {
         throw new BadRequestException(
-          `Không thể tạo thanh toán cước cho đơn hàng ${order.orderCode}: ${eligibility.reason}`
+          `Không thể tạo thanh toán cước cho đơn hàng ${order.orderCode}: ${eligibility.reason}`,
+          undefined,
+          eligibility.errorCode
         );
       }
     } else if (transactionType === TransactionType.COD_COLLECTION) {
       if (orderPayment.codCollectionStatus === CodCollectionStatus.REMITTED) {
         throw new BadRequestException(
-          `Tiền COD của đơn hàng ${order.orderCode} đã được thanh toán / đối soát nộp quỹ (REMITTED) trước đó.`
+          `Tiền thu hộ COD của đơn hàng ${order.orderCode} đã được thanh toán hoặc đối soát trước đó.`,
+          undefined,
+          'ZALOPAY_COD_ALREADY_REMITTED'
         );
       }
       if (orderPayment.codCollectionStatus === CodCollectionStatus.COLLECTED) {
         throw new BadRequestException(
-          `Tiền COD của đơn hàng ${order.orderCode} đã được thu trước đó.`
+          `Tiền thu hộ COD của đơn hàng ${order.orderCode} đã được thu trước đó.`,
+          undefined,
+          'ZALOPAY_COD_ALREADY_COLLECTED'
         );
       }
       if (
@@ -406,7 +440,9 @@ export class ZaloPayService {
           orderPayment.shippingCollectionStatus === CodCollectionStatus.REMITTED)
       ) {
         throw new BadRequestException(
-          `Cước vận chuyển của đơn hàng ${order.orderCode} đã được thu/thanh toán trước đó.`
+          `Cước vận chuyển của đơn hàng ${order.orderCode} đã được thu hoặc thanh toán trước đó.`,
+          undefined,
+          'ZALOPAY_SHIPPING_ALREADY_COLLECTED'
         );
       }
     }
@@ -544,7 +580,11 @@ export class ZaloPayService {
       });
 
       if (!freshOrderPayment) {
-        throw new BadRequestException(`Đơn hàng ${order.orderCode} không còn thông tin thanh toán`);
+        throw new BadRequestException(
+          `Đơn hàng ${order.orderCode} không còn thông tin thanh toán.`,
+          undefined,
+          'ORDER_PAYMENT_MISSING'
+        );
       }
 
       if (transactionType === TransactionType.PREPAY_SHIPPING) {
@@ -555,18 +595,24 @@ export class ZaloPayService {
           freshOrderPayment.shippingCollectionStatus === CodCollectionStatus.REMITTED
         ) {
           throw new BadRequestException(
-            `Cước vận chuyển của đơn hàng ${order.orderCode} đã được thu hoặc thanh toán trước đó.`
+            `Cước vận chuyển của đơn hàng ${order.orderCode} đã được thu hoặc thanh toán trước đó.`,
+            undefined,
+            'ZALOPAY_SHIPPING_ALREADY_COLLECTED'
           );
         }
       } else if (transactionType === TransactionType.COD_COLLECTION) {
         if (freshOrderPayment.codCollectionStatus === CodCollectionStatus.REMITTED) {
           throw new BadRequestException(
-            `Tiền COD của đơn hàng ${order.orderCode} đã được thanh toán / đối soát nộp quỹ (REMITTED) trước đó.`
+            `Tiền thu hộ COD của đơn hàng ${order.orderCode} đã được thanh toán hoặc đối soát trước đó.`,
+            undefined,
+            'ZALOPAY_COD_ALREADY_REMITTED'
           );
         }
         if (freshOrderPayment.codCollectionStatus === CodCollectionStatus.COLLECTED) {
           throw new BadRequestException(
-            `Tiền COD của đơn hàng ${order.orderCode} đã được thu trước đó.`
+            `Tiền thu hộ COD của đơn hàng ${order.orderCode} đã được thu trước đó.`,
+            undefined,
+            'ZALOPAY_COD_ALREADY_COLLECTED'
           );
         }
         if (
@@ -576,7 +622,9 @@ export class ZaloPayService {
             freshOrderPayment.shippingCollectionStatus === CodCollectionStatus.REMITTED)
         ) {
           throw new BadRequestException(
-            `Cước vận chuyển của đơn hàng ${order.orderCode} đã được thu hoặc thanh toán trước đó.`
+            `Cước vận chuyển của đơn hàng ${order.orderCode} đã được thu hoặc thanh toán trước đó.`,
+            undefined,
+            'ZALOPAY_SHIPPING_ALREADY_COLLECTED'
           );
         }
       }

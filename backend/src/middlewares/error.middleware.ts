@@ -5,48 +5,57 @@ import { Prisma } from '@prisma/client';
 export class HttpException extends Error {
   public status: number;
   public errors?: any[];
+  public errorCode?: string;
 
-  constructor(status: number, message: string, errors?: any[]) {
+  constructor(status: number, message: string, errors?: any[], errorCode?: string) {
     super(message);
     this.status = status;
     this.errors = errors;
+    this.errorCode = errorCode;
     Object.setPrototypeOf(this, new.target.prototype);
   }
 }
 
 export class BadRequestException extends HttpException {
-  constructor(message: string = 'Yêu cầu không hợp lệ', errors?: any[]) {
-    super(400, message, errors);
+  constructor(message: string = 'Yêu cầu không hợp lệ', errors?: any[], errorCode?: string) {
+    super(400, message, errors, errorCode);
   }
 }
 
 export class UnauthorizedException extends HttpException {
-  constructor(message: string = 'Không có quyền truy cập (Chưa đăng nhập hoặc phiên làm việc hết hạn)') {
-    super(401, message);
+  constructor(
+    message: string = 'Không có quyền truy cập (Chưa đăng nhập hoặc phiên làm việc hết hạn)',
+    errorCode?: string
+  ) {
+    super(401, message, undefined, errorCode);
   }
 }
 
 export class ForbiddenException extends HttpException {
-  constructor(message: string = 'Bạn không có quyền truy cập tài nguyên này') {
-    super(403, message);
+  constructor(message: string = 'Bạn không có quyền truy cập tài nguyên này', errorCode?: string) {
+    super(403, message, undefined, errorCode);
   }
 }
 
 export class NotFoundException extends HttpException {
-  constructor(message: string = 'Không tìm thấy tài nguyên yêu cầu') {
-    super(404, message);
+  constructor(message: string = 'Không tìm thấy tài nguyên yêu cầu', errorCode?: string) {
+    super(404, message, undefined, errorCode);
   }
 }
 
 export class ConflictException extends HttpException {
-  constructor(message: string = 'Xung đột dữ liệu (Conflict)', errors?: any[]) {
-    super(409, message, errors);
+  constructor(message: string = 'Xung đột dữ liệu (Conflict)', errors?: any[], errorCode?: string) {
+    super(409, message, errors, errorCode);
   }
 }
 
 export class BadGatewayException extends HttpException {
-  constructor(message: string = 'Lỗi kết nối cổng thanh toán đối tác (Bad Gateway)', errors?: any[]) {
-    super(502, message, errors);
+  constructor(
+    message: string = 'Lỗi kết nối cổng thanh toán đối tác (Bad Gateway)',
+    errors?: any[],
+    errorCode?: string
+  ) {
+    super(502, message, errors, errorCode);
   }
 }
 
@@ -84,6 +93,7 @@ export const errorMiddleware = (
     return res.status(status).json({
       success: false,
       message: error.message || 'Yêu cầu không hợp lệ',
+      ...(error.errorCode ? { errorCode: error.errorCode } : {}),
       data: null,
       errors: error.errors || [],
     });

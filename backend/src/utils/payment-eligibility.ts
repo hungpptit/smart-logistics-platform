@@ -1,6 +1,32 @@
 import { FeePayer, OrderStatus, PaymentStatus, ShippingPaymentTiming } from '@prisma/client';
 import { BadRequestException } from '../middlewares/error.middleware';
 
+export const ORDER_STATUS_LABELS_VI: Record<OrderStatus, string> = {
+  [OrderStatus.CREATED]: 'Mới tạo',
+  [OrderStatus.READY_FOR_PICKUP]: 'Chờ lấy hàng',
+  [OrderStatus.PICKUP_ASSIGNED]: 'Đã phân công lấy hàng',
+  [OrderStatus.PICKING]: 'Đang lấy hàng',
+  [OrderStatus.PICK_FAILED]: 'Lấy hàng thất bại',
+  [OrderStatus.PICKED_UP]: 'Đã lấy hàng',
+  [OrderStatus.ARRIVED_ORIGIN_FACILITY]: 'Đã về bưu cục gửi',
+  [OrderStatus.READY_FOR_DISPATCH]: 'Chờ điều phối',
+  [OrderStatus.IN_TRANSIT]: 'Đang trung chuyển',
+  [OrderStatus.AT_HUB]: 'Đã tới bưu cục',
+  [OrderStatus.OUT_FOR_DELIVERY]: 'Đang giao hàng',
+  [OrderStatus.DELIVERED]: 'Đã giao hàng',
+  [OrderStatus.DELIVERY_FAILED]: 'Giao hàng thất bại',
+  [OrderStatus.RETURNING]: 'Đang hoàn hàng',
+  [OrderStatus.RETURNED]: 'Đã hoàn hàng',
+  [OrderStatus.COMPLETED]: 'Hoàn tất',
+  [OrderStatus.CANCELLED]: 'Đã hủy',
+};
+
+/** Chuyển mã trạng thái đơn hàng sang nhãn tiếng Việt dễ hiểu cho người dùng cuối. */
+export function formatOrderStatusVi(status: OrderStatus | string | null | undefined): string {
+  if (!status) return 'Không xác định';
+  return ORDER_STATUS_LABELS_VI[status as OrderStatus] ?? String(status);
+}
+
 /**
  * Chuẩn hóa và kiểm tra tính hợp lệ của tổ hợp (feePayer × shippingPaymentTiming):
  * - SENDER   : chỉ hợp lệ PREPAID (mặc định) hoặc ON_PICKUP
@@ -22,13 +48,17 @@ export function resolveAndValidateShippingPaymentTiming(
       timing !== ShippingPaymentTiming.ON_PICKUP
     ) {
       throw new BadRequestException(
-        `Tổ hợp không hợp lệ: Người gửi trả cước (SENDER) chỉ hỗ trợ PREPAID hoặc ON_PICKUP, không hỗ trợ ${timing}.`
+        'Khi người gửi trả cước, chỉ hỗ trợ thanh toán trước hoặc thanh toán khi lấy hàng.',
+        undefined,
+        'INVALID_SHIPPING_PAYMENT_TIMING'
       );
     }
   } else if (feePayer === FeePayer.RECEIVER) {
     if (timing !== ShippingPaymentTiming.ON_DELIVERY) {
       throw new BadRequestException(
-        `Tổ hợp không hợp lệ: Người nhận trả cước (RECEIVER) chỉ hỗ trợ ON_DELIVERY, không hỗ trợ ${timing}.`
+        'Khi người nhận trả cước, chỉ hỗ trợ thanh toán khi nhận hàng.',
+        undefined,
+        'INVALID_SHIPPING_PAYMENT_TIMING'
       );
     }
   }
@@ -76,6 +106,7 @@ export interface PrepayShippingOrderLike {
 export interface PrepayShippingEligibility {
   allowed: boolean;
   reason?: string;
+  errorCode?: string;
 }
 
 /**
@@ -92,7 +123,8 @@ export function evaluatePrepayShippingEligibility(
   if (!order || !payment) {
     return {
       allowed: false,
-      reason: 'Đơn hàng chưa có thông tin thanh toán (OrderPayment).',
+      errorCode: 'ORDER_PAYMENT_MISSING',
+      reason: 'Đơn hàng chưa có thông tin thanh toán.',
     };
   }
 
@@ -104,23 +136,24 @@ export function evaluatePrepayShippingEligibility(
   ) {
     return {
       allowed: false,
-      reason: `Cước vận chuyển của đơn hàng không ở trạng thái chờ thanh toán (shippingPaymentStatus=${payment.shippingPaymentStatus}, paymentStatus=${payment.paymentStatus}).`,
+      errorCode: 'SHIPPING_NOT_UNPAID',
+      reason: 'Cước vận chuyển của đơn hàng đã được thanh toán hoặc không còn ở trạng thái chờ thanh toán.',
     };
   }
 
   if (payment.feePayer !== FeePayer.SENDER) {
     return {
       allowed: false,
-      reason:
-        'Đơn hàng do người nhận thanh toán cước (RECEIVER), không hỗ trợ thanh toán trước (PREPAY_SHIPPING).',
+      errorCode: 'RECEIVER_PAYS_SHIPPING',
+      reason: 'Đơn hàng do người nhận thanh toán cước nên không hỗ trợ thanh toán trước.',
     };
   }
 
   if (payment.shippingPaymentTiming === 'ON_PICKUP' && initiatedBy !== 'DRIVER_AT_PICKUP') {
     return {
       allowed: false,
-      reason:
-        'Đơn hàng chọn thu cước tiền mặt khi lấy hàng (ON_PICKUP), không hỗ trợ thanh toán trước (PREPAY_SHIPPING).',
+      errorCode: 'SHIPPING_PAY_ON_PICKUP_ONLY',
+      reason: 'Đơn hàng này được chọn thanh toán cước khi lấy hàng nên không hỗ trợ thanh toán trước.',
     };
   }
 
@@ -128,7 +161,8 @@ export function evaluatePrepayShippingEligibility(
     if (!DRIVER_AT_PICKUP_PREPAY_ALLOWED_STATUSES.includes(order.status as OrderStatus)) {
       return {
         allowed: false,
-        reason: `Shipper chỉ được tạo mã QR ZaloPay thu cước khi đơn đang ở trạng thái lấy hàng hợp lệ (hiện tại: ${order.status}).`,
+        errorCode: 'INVALID_PICKUP_STATUS_FOR_QR',
+        reason: `Chỉ có thể tạo mã QR thu cước khi đơn đang ở trạng thái lấy hàng (hiện tại: ${formatOrderStatusVi(order.status)}).`,
       };
     }
     return { allowed: true };
@@ -137,7 +171,8 @@ export function evaluatePrepayShippingEligibility(
   if (!PREPAY_SHIPPING_ALLOWED_STATUSES.includes(order.status as OrderStatus)) {
     return {
       allowed: false,
-      reason: `Không thể thanh toán trước cước vận chuyển khi đơn hàng đang ở trạng thái ${order.status}.`,
+      errorCode: 'INVALID_ORDER_STATUS_FOR_PREPAY',
+      reason: `Không thể thanh toán trước cước vận chuyển khi đơn hàng đang ở trạng thái "${formatOrderStatusVi(order.status)}".`,
     };
   }
 

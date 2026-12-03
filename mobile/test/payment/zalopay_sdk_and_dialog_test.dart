@@ -359,4 +359,42 @@ void main() {
       },
     );
   });
+
+  test('resolveZaloPayApiErrorMessage map errorCode sang tiếng Việt thân thiện và fallback đúng', () {
+    expect(
+      resolveZaloPayApiErrorMessage(
+        errorCode: 'RECEIVER_PAYS_SHIPPING',
+        backendMessage: 'raw msg',
+        defaultFallback: 'fallback',
+      ),
+      'Đơn hàng do người nhận trả cước nên không hỗ trợ thanh toán trước.',
+    );
+
+    expect(
+      resolveZaloPayApiErrorMessage(
+        errorCode: 'ZALOPAY_PICKUP_NOT_ASSIGNED',
+        backendMessage: 'raw msg',
+        defaultFallback: 'fallback',
+      ),
+      'Đơn hàng này không thuộc lộ trình lấy hàng được phân công cho bạn.',
+    );
+
+    expect(
+      resolveZaloPayApiErrorMessage(
+        errorCode: 'UNKNOWN_FUTURE_CODE',
+        backendMessage: 'Thông báo trực tiếp từ máy chủ',
+        defaultFallback: 'fallback',
+      ),
+      'Thông báo trực tiếp từ máy chủ',
+    );
+
+    expect(
+      resolveZaloPayApiErrorMessage(
+        errorCode: null,
+        backendMessage: '   ',
+        defaultFallback: 'Lỗi mặc định',
+      ),
+      'Lỗi mặc định',
+    );
+  });
 }
