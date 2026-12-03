@@ -15,9 +15,14 @@ export interface SearchResult {
   score: number;
 }
 
+/** Chunks per embedding request. */
+const EMBEDDING_BATCH_SIZE = 32;
+
 export class RagService {
   private chunks: KnowledgeChunk[] = [];
   private isInitialized = false;
+  /** In-flight embedding sync, shared so concurrent callers never start a second one. */
+  private embeddingSync: Promise<void> | null = null;
 
   constructor() {}
 
@@ -78,8 +83,13 @@ export class RagService {
       process.env.NVIDIA_API_KEY.trim() !== '' &&
       process.env.NVIDIA_API_KEY !== 'your_nvidia_api_key_here';
 
-    if (hasKey) {
-      await this.generateEmbeddings();
+    if (hasKey && !this.embeddingSync) {
+      // Run in the background: a cold cache means hundreds of API calls, and the
+      // first user's chat request must not wait for them. Until vectors are ready,
+      // search() transparently uses keyword fallback.
+      this.embeddingSync = this.generateEmbeddings().finally(() => {
+        this.embeddingSync = null;
+      });
     }
   }
 
@@ -111,23 +121,31 @@ export class RagService {
 
     console.log('[RagService] Đang kiểm tra và đồng bộ vector embedding cho các chunks...');
     try {
-      for (let i = 0; i < this.chunks.length; i++) {
-        const chunk = this.chunks[i];
+      const pending: Array<{ chunk: KnowledgeChunk; text: string; hash: string }> = [];
+      for (const chunk of this.chunks) {
         const text = `${chunk.title}\n${chunk.content}`;
         const hash = this.simpleHash(text);
-
         if (cache[chunk.id] && cache[chunk.id].hash === hash && cache[chunk.id].embedding) {
           chunk.embedding = cache[chunk.id].embedding;
           cacheHits++;
         } else {
-          const embedding = await nvidiaEmbeddingService.createEmbedding(text, 'passage');
-          chunk.embedding = embedding;
-          cache[chunk.id] = { hash, embedding };
-          newlyComputed++;
+          pending.push({ chunk, text, hash });
         }
       }
 
-      if (newlyComputed > 0) {
+      // Batch requests (the NIM endpoint accepts an array input) and persist the
+      // cache after every batch so an interrupted sync does not lose progress.
+      for (let i = 0; i < pending.length; i += EMBEDDING_BATCH_SIZE) {
+        const batch = pending.slice(i, i + EMBEDDING_BATCH_SIZE);
+        const vectors = await nvidiaEmbeddingService.createEmbeddings(
+          batch.map((b) => b.text),
+          'passage'
+        );
+        batch.forEach((item, idx) => {
+          item.chunk.embedding = vectors[idx];
+          cache[item.chunk.id] = { hash: item.hash, embedding: vectors[idx] };
+        });
+        newlyComputed += batch.length;
         this.saveCache(cache);
       }
 
@@ -195,7 +213,9 @@ export class RagService {
     if (candidateChunks.length === 0) return [];
 
     // Kiểm tra xem đã có vector embedding chưa
-    const hasEmbeddings = candidateChunks.some((c) => c.embedding && c.embedding.length > 0);
+    // Only rank semantically once every candidate has a vector; a partially synced
+    // index would score un-embedded chunks as 0 and hide relevant documents.
+    const hasEmbeddings = candidateChunks.every((c) => c.embedding && c.embedding.length > 0);
     const hasKey =
       !!process.env.NVIDIA_API_KEY &&
       process.env.NVIDIA_API_KEY.trim() !== '' &&
