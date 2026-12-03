@@ -1,6 +1,7 @@
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { prisma } from '../config/prisma';
+import { env } from '../config/env';
 import { redis } from '../config/redis';
 import { RegisterDto, LoginDto, RefreshTokenDto, ChangePasswordDto, ForgotPasswordDto, ResetPasswordDto, VerifyForgotOtpDto } from '../dtos/auth.dto';
 import { BadRequestException, NotFoundException, UnauthorizedException } from '../middlewares/error.middleware';
@@ -230,8 +231,8 @@ export class AuthService {
 
     await redis.del(`otp:email:${email}`);
 
-    const jwtSecret = process.env.JWT_SECRET || 'super_secret_key_slp_2026';
-    const jwtRefreshSecret = process.env.JWT_REFRESH_SECRET || 'super_refresh_secret_key_slp_2026';
+    const jwtSecret = env.jwtSecret;
+    const jwtRefreshSecret = env.jwtRefreshSecret;
 
     const accessToken = jwt.sign(
       {
@@ -334,8 +335,8 @@ export class AuthService {
       throw new UnauthorizedException('Tài khoản hoặc mật khẩu không chính xác');
     }
 
-    const jwtSecret = process.env.JWT_SECRET || 'super_secret_key_slp_2026';
-    const jwtRefreshSecret = process.env.JWT_REFRESH_SECRET || 'super_refresh_secret_key_slp_2026';
+    const jwtSecret = env.jwtSecret;
+    const jwtRefreshSecret = env.jwtRefreshSecret;
 
     const profileEmail = user.staff?.email || user.customer?.email || '';
     const profileFullName = user.staff?.fullName || user.customer?.fullName || user.username;
@@ -390,8 +391,8 @@ export class AuthService {
    * Refresh JWT
    */
   public async refresh(dto: RefreshTokenDto) {
-    const jwtSecret = process.env.JWT_SECRET || 'super_secret_key_slp_2026';
-    const jwtRefreshSecret = process.env.JWT_REFRESH_SECRET || 'super_refresh_secret_key_slp_2026';
+    const jwtSecret = env.jwtSecret;
+    const jwtRefreshSecret = env.jwtRefreshSecret;
 
     let decoded: any;
     try {

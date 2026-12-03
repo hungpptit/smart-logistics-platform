@@ -58,7 +58,7 @@ export const ToteScanTab: React.FC = () => {
             }
           }
         }
-      } catch (err) { }
+      } catch { }
     };
     fetchStaffFacility();
   }, []);
@@ -129,7 +129,7 @@ export const ToteScanTab: React.FC = () => {
           setScanHistory(toteScans);
         }
       }
-    } catch (err) {
+    } catch {
       console.log('Không thể tải lịch sử quét sọt từ máy chủ.');
     }
   };
@@ -324,7 +324,7 @@ export const ToteScanTab: React.FC = () => {
           if (barcodes && barcodes.length > 0 && barcodes[0].rawValue) {
             detectedValue = barcodes[0].rawValue.trim();
           }
-        } catch (e) {
+        } catch {
           // ignore
         }
       }

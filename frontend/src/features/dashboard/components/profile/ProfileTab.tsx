@@ -126,7 +126,7 @@ export const ProfileTab: React.FC = () => {
       } else {
         setPasswordAlert({ message: result.message, type: 'error' });
       }
-    } catch (err) {
+    } catch {
       setPasswordAlert({ message: 'Có lỗi kết nối xảy ra. Vui lòng thử lại.', type: 'error' });
     } finally {
       setIsLoading(false);

@@ -60,3 +60,8 @@ export function formatVietnamDate(date: string | Date | null | undefined): strin
     year: 'numeric',
   }).format(d);
 }
+
+/** Strip spaces, dots, dashes and parentheses from a phone number (e.g. "090 123-4567" → "0901234567"). */
+export function normalizePhone(phone: string | null | undefined): string {
+  return (phone || '').replace(/[\s.()-]/g, '');
+}

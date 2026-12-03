@@ -8,6 +8,7 @@ import {
   PaymentStatus,
   Prisma,
   RemittanceStatus,
+  ShippingPaymentTiming,
   TransactionStatus,
   TransactionType,
 } from '@prisma/client';
@@ -23,6 +24,7 @@ import {
 import {
   canPrepayShipping,
   PREPAY_SHIPPING_ALLOWED_STATUSES,
+  resolveAndValidateShippingPaymentTiming,
 } from '../src/utils/payment-eligibility';
 
 async function expectError(
@@ -1400,6 +1402,82 @@ export async function runMockedPaymentAndCodUnitScenarios(): Promise<number> {
       console.log(`   ✅ ĐẠT: Khẳng định đủ ${matrixChecks} tổ hợp (feePayer × status × shippingPaymentStatus) + ON_PICKUP + chặn API createPaymentOrder.`);
       passed++;
     }
+
+    // ---------------------------------------------------------------------------------
+    // KỊCH BẢN 27: Phase A.1 — Ma trận resolveAndValidateShippingPaymentTiming & enum ShippingPaymentTiming
+    // ---------------------------------------------------------------------------------
+    console.log('\n▶️ [Kịch bản 27] Kiểm thử ma trận (feePayer × shippingPaymentTiming) & enum ShippingPaymentTiming...');
+    {
+      const timingMatrix: Array<{
+        feePayer: FeePayer;
+        requested: ShippingPaymentTiming | undefined;
+        expected?: ShippingPaymentTiming;
+        shouldThrow?: boolean;
+      }> = [
+        { feePayer: FeePayer.SENDER, requested: undefined, expected: ShippingPaymentTiming.PREPAID },
+        { feePayer: FeePayer.RECEIVER, requested: undefined, expected: ShippingPaymentTiming.ON_DELIVERY },
+        { feePayer: FeePayer.SENDER, requested: ShippingPaymentTiming.PREPAID, expected: ShippingPaymentTiming.PREPAID },
+        { feePayer: FeePayer.SENDER, requested: ShippingPaymentTiming.ON_PICKUP, expected: ShippingPaymentTiming.ON_PICKUP },
+        { feePayer: FeePayer.SENDER, requested: ShippingPaymentTiming.ON_DELIVERY, shouldThrow: true },
+        { feePayer: FeePayer.RECEIVER, requested: ShippingPaymentTiming.ON_DELIVERY, expected: ShippingPaymentTiming.ON_DELIVERY },
+        { feePayer: FeePayer.RECEIVER, requested: ShippingPaymentTiming.PREPAID, shouldThrow: true },
+        { feePayer: FeePayer.RECEIVER, requested: ShippingPaymentTiming.ON_PICKUP, shouldThrow: true },
+      ];
+
+      for (const tc of timingMatrix) {
+        if (tc.shouldThrow) {
+          let threw = false;
+          try {
+            resolveAndValidateShippingPaymentTiming(tc.feePayer, tc.requested);
+          } catch (err) {
+            if (err instanceof BadRequestException) threw = true;
+          }
+          if (!threw) {
+            throw new Error(`Kỳ vọng BadRequestException cho (${tc.feePayer}, ${tc.requested})`);
+          }
+        } else {
+          const actual = resolveAndValidateShippingPaymentTiming(tc.feePayer, tc.requested);
+          if (actual !== tc.expected) {
+            throw new Error(`Sai timing cho (${tc.feePayer}, ${tc.requested}): kỳ vọng ${tc.expected}, nhận ${actual}`);
+          }
+        }
+      }
+
+      if (
+        !canPrepayShipping({
+          status: OrderStatus.CREATED,
+          payment: {
+            feePayer: FeePayer.SENDER,
+            shippingPaymentTiming: ShippingPaymentTiming.PREPAID,
+            shippingPaymentStatus: PaymentStatus.UNPAID,
+            paymentStatus: PaymentStatus.UNPAID,
+          },
+        }) ||
+        canPrepayShipping({
+          status: OrderStatus.CREATED,
+          payment: {
+            feePayer: FeePayer.SENDER,
+            shippingPaymentTiming: ShippingPaymentTiming.ON_PICKUP,
+            shippingPaymentStatus: PaymentStatus.UNPAID,
+            paymentStatus: PaymentStatus.UNPAID,
+          },
+        }) ||
+        canPrepayShipping({
+          status: OrderStatus.CREATED,
+          payment: {
+            feePayer: FeePayer.RECEIVER,
+            shippingPaymentTiming: ShippingPaymentTiming.ON_DELIVERY,
+            shippingPaymentStatus: PaymentStatus.UNPAID,
+            paymentStatus: PaymentStatus.UNPAID,
+          },
+        })
+      ) {
+        throw new Error('canPrepayShipping xử lý sai enum ShippingPaymentTiming');
+      }
+
+      console.log('   ✅ ĐẠT: Đủ 8 tổ hợp (feePayer × shippingPaymentTiming) & canPrepayShipping theo enum thật.');
+      passed++;
+    }
   } finally {
     prisma.order.findFirst = origOrderFindFirst;
     prisma.customer.findUnique = origCustomerFindUnique;
@@ -1420,7 +1498,7 @@ export async function runMockedPaymentAndCodUnitScenarios(): Promise<number> {
 if (require.main === module) {
   runMockedPaymentAndCodUnitScenarios()
     .then((count) => {
-      console.log(`\n🎉 UNIT TEST MOCKED SCENARIOS PASSED: ${count}/12`);
+      console.log(`\n🎉 UNIT TEST MOCKED SCENARIOS PASSED: ${count}/13`);
       process.exit(0);
     })
     .catch((err) => {

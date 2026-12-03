@@ -1,4 +1,40 @@
-import { FeePayer, OrderStatus, PaymentStatus } from '@prisma/client';
+import { FeePayer, OrderStatus, PaymentStatus, ShippingPaymentTiming } from '@prisma/client';
+import { BadRequestException } from '../middlewares/error.middleware';
+
+/**
+ * Chuẩn hóa và kiểm tra tính hợp lệ của tổ hợp (feePayer × shippingPaymentTiming):
+ * - SENDER   : chỉ hợp lệ PREPAID (mặc định) hoặc ON_PICKUP
+ * - RECEIVER : chỉ hợp lệ ON_DELIVERY (mặc định)
+ */
+export function resolveAndValidateShippingPaymentTiming(
+  feePayer: FeePayer,
+  requestedTiming?: ShippingPaymentTiming | null
+): ShippingPaymentTiming {
+  const timing =
+    requestedTiming ??
+    (feePayer === FeePayer.RECEIVER
+      ? ShippingPaymentTiming.ON_DELIVERY
+      : ShippingPaymentTiming.PREPAID);
+
+  if (feePayer === FeePayer.SENDER) {
+    if (
+      timing !== ShippingPaymentTiming.PREPAID &&
+      timing !== ShippingPaymentTiming.ON_PICKUP
+    ) {
+      throw new BadRequestException(
+        `Tổ hợp không hợp lệ: Người gửi trả cước (SENDER) chỉ hỗ trợ PREPAID hoặc ON_PICKUP, không hỗ trợ ${timing}.`
+      );
+    }
+  } else if (feePayer === FeePayer.RECEIVER) {
+    if (timing !== ShippingPaymentTiming.ON_DELIVERY) {
+      throw new BadRequestException(
+        `Tổ hợp không hợp lệ: Người nhận trả cước (RECEIVER) chỉ hỗ trợ ON_DELIVERY, không hỗ trợ ${timing}.`
+      );
+    }
+  }
+
+  return timing;
+}
 
 /**
  * Allowlist các trạng thái đơn hàng ĐƯỢC PHÉP thanh toán trước cước vận chuyển (PREPAY_SHIPPING).
@@ -24,8 +60,7 @@ export interface PrepayShippingOrderLike {
     feePayer?: FeePayer | string | null;
     shippingPaymentStatus?: PaymentStatus | string | null;
     paymentStatus?: PaymentStatus | string | null;
-    // Chuẩn bị sẵn cho Phase A.1: khi có cột shippingPaymentTiming, đơn SENDER + ON_PICKUP sẽ tự động bị chặn PREPAY_SHIPPING
-    shippingPaymentTiming?: string | null;
+    shippingPaymentTiming?: ShippingPaymentTiming | string | null;
   } | null;
 }
 

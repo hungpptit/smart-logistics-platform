@@ -1,8 +1,9 @@
 import React, { useState, useEffect } from 'react';
 import {
   BarChart3, DollarSign, PackageCheck, Truck, Clock,
-  ArrowUpRight, Award, PieChart, LineChart, Sparkles, Loader2, RefreshCw
+  ArrowUpRight, ArrowDownRight, Award, PieChart, LineChart, Route as RouteIcon, Loader2, RefreshCw
 } from 'lucide-react';
+import { formatVND } from '../../../../lib/utils';
 import { useAuth } from '../../../../context/AuthContext';
 import { CONFIG } from '../../../../config';
 
@@ -11,6 +12,10 @@ interface AnalyticsData {
   facilityId: string;
   kpis: {
     totalRevenueVnd: number;
+    previousRevenueVnd: number;
+    /** null when the previous period had no revenue to compare against. */
+    revenueChangePercent: number | null;
+    routesCount: number;
     totalRevenueMillion: number;
     totalOrdersCount: number;
     completedOrdersCount: number;
@@ -136,6 +141,9 @@ export const AnalyticsTab: React.FC = () => {
 
   const kpis: AnalyticsData['kpis'] = data?.kpis || {
     totalRevenueVnd: 0,
+    previousRevenueVnd: 0,
+    revenueChangePercent: null,
+    routesCount: 0,
     totalRevenueMillion: 0,
     totalOrdersCount: 0,
     completedOrdersCount: 0,
@@ -233,12 +241,23 @@ export const AnalyticsTab: React.FC = () => {
           </div>
           <div className="mt-3">
             <h3 className="text-2xl font-black tracking-tight text-white">
-              {kpis.totalRevenueMillion.toLocaleString('vi-VN', { minimumFractionDigits: 2 })} Tr.đ
+              {formatVND(kpis.totalRevenueVnd)}
             </h3>
-            <div className="flex items-center gap-1.5 mt-2 text-[11px] text-emerald-400 font-semibold">
-              <ArrowUpRight size={14} />
-              <span>+18.4% so với kỳ trước</span>
-            </div>
+            {kpis.revenueChangePercent === null ? (
+              <div className="mt-2 text-[11px] text-slate-400 font-semibold">Chưa có dữ liệu kỳ trước để so sánh</div>
+            ) : (
+              <div
+                className={`flex items-center gap-1.5 mt-2 text-[11px] font-semibold ${
+                  kpis.revenueChangePercent >= 0 ? 'text-emerald-400' : 'text-red-400'
+                }`}
+              >
+                {kpis.revenueChangePercent >= 0 ? <ArrowUpRight size={14} /> : <ArrowDownRight size={14} />}
+                <span>
+                  {kpis.revenueChangePercent >= 0 ? '+' : ''}
+                  {kpis.revenueChangePercent.toLocaleString('vi-VN')}% so với kỳ trước
+                </span>
+              </div>
+            )}
           </div>
         </div>
 
@@ -255,7 +274,9 @@ export const AnalyticsTab: React.FC = () => {
               {kpis.completedOrdersCount.toLocaleString('vi-VN')} Đơn
             </h3>
             <div className="flex items-center gap-1.5 mt-2 text-[11px] text-emerald-600 font-semibold">
-              <span>✓ Tỷ lệ giao thành công: <strong>{kpis.deliverySuccessRate}%</strong></span>
+              <span>
+                ✓ {kpis.deliverySuccessRate}% tổng đơn · {kpis.inProgressOrdersCount.toLocaleString('vi-VN')} đơn đang xử lý
+              </span>
             </div>
           </div>
         </div>
@@ -273,8 +294,10 @@ export const AnalyticsTab: React.FC = () => {
               {kpis.totalDistanceKm.toLocaleString('vi-VN')} KM
             </h3>
             <div className="flex items-center gap-1.5 mt-2 text-[11px] text-blue-600 font-semibold">
-              <Sparkles size={12} />
-              <span>Tiết kiệm <strong>+15.8%</strong> nhờ AI GA</span>
+              <RouteIcon size={12} />
+              <span>
+                Trên <strong>{kpis.routesCount.toLocaleString('vi-VN')}</strong> tuyến đã lập
+              </span>
             </div>
           </div>
         </div>
@@ -282,7 +305,7 @@ export const AnalyticsTab: React.FC = () => {
         {/* VRPTW On-Time Rate Card */}
         <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm">
           <div className="flex justify-between items-start">
-            <span className="text-[11px] font-bold uppercase tracking-wider text-gray-400">Tỷ lệ VRPTW Đúng Hạn</span>
+            <span className="text-[11px] font-bold uppercase tracking-wider text-gray-400">Tỷ lệ giao thành công</span>
             <div className="p-2 bg-amber-50 text-amber-600 rounded-lg">
               <Clock size={18} />
             </div>
@@ -290,8 +313,7 @@ export const AnalyticsTab: React.FC = () => {
           <div className="mt-3">
             <h3 className="text-2xl font-black text-slate-800">{kpis.vrptwOnTimeRate}%</h3>
             <div className="flex items-center gap-1.5 mt-2 text-[11px] text-amber-600 font-semibold">
-              <ArrowUpRight size={14} />
-              <span>Đạt chuẩn khung giờ hẹn</span>
+              <span>Trên các đơn đã kết thúc (giao xong / thất bại / hủy)</span>
             </div>
           </div>
         </div>
@@ -354,7 +376,7 @@ export const AnalyticsTab: React.FC = () => {
           </div>
           <div className="flex justify-between items-center text-[11px] text-gray-400 font-mono pt-1">
             <span></span>
-            <span>Tổng cộng: {kpis.totalRevenueMillion.toLocaleString('vi-VN')} Tr.đ</span>
+            <span>Tổng cộng: {formatVND(kpis.totalRevenueVnd)}</span>
           </div>
         </div>
 
