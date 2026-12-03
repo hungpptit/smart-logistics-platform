@@ -1,20 +1,41 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, lazy, Suspense } from 'react';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { AuthModal } from './features/auth/components/AuthModal';
-import { PublicTrackingResult } from './features/tracking/components/PublicTrackingResult';
 import { ServicesGrid } from './features/pricing/components/ServicesGrid';
 import { PricingCalculator } from './features/pricing/components/PricingCalculator';
-import { RegulationsPage } from './features/regulations/components/RegulationsPage';
-import { AdminDashboard } from './features/dashboard/components/AdminDashboard';
-import { PaymentResultPage } from './features/payment/components/PaymentResultPage';
 import { Toast } from './components/ui/Toast';
 import { Search, ArrowRight, X } from 'lucide-react';
 import { Header } from './components/Header';
 import { CONFIG } from './config';
 import { io as socketIoClient } from 'socket.io-client';
 
+// Heavy, role-specific screens are code-split so visitors of the public tracking
+// page do not download the whole dashboard (maps, charts, xlsx, markdown...).
+const AdminDashboard = lazy(() =>
+  import('./features/dashboard/components/AdminDashboard').then((m) => ({ default: m.AdminDashboard }))
+);
+const PaymentResultPage = lazy(() =>
+  import('./features/payment/components/PaymentResultPage').then((m) => ({ default: m.PaymentResultPage }))
+);
+const RegulationsPage = lazy(() =>
+  import('./features/regulations/components/RegulationsPage').then((m) => ({ default: m.RegulationsPage }))
+);
+
+const PublicTrackingResult = lazy(() =>
+  import('./features/tracking/components/PublicTrackingResult').then((m) => ({ default: m.PublicTrackingResult }))
+);
+
+const PageLoader: React.FC<{ label?: string }> = ({ label = 'Đang tải…' }) => (
+  <div className="min-h-[50vh] flex items-center justify-center bg-slate-50" role="status" aria-live="polite">
+    <div className="flex flex-col items-center gap-3 text-slate-500">
+      <div className="h-8 w-8 rounded-full border-2 border-red-600 border-t-transparent animate-spin" />
+      <span className="text-xs font-semibold tracking-wide">{label}</span>
+    </div>
+  </div>
+);
+
 const AppContent: React.FC = () => {
-  const { user } = useAuth();
+  const { user, isLoading: isAuthLoading } = useAuth();
 
   // Virtual Routing State
   const [view, setView] = useState<'landing' | 'pricing' | 'regulations' | 'dashboard' | 'payment-result'>('landing');
@@ -59,8 +80,8 @@ const AppContent: React.FC = () => {
   const fetchTrackingData = async (codeToSearch: string) => {
     const cleanCode = codeToSearch.trim().toUpperCase();
     if (!cleanCode) {
+      // Inline error under the search box is enough; a toast would duplicate it.
       setSearchError('Vui lòng nhập mã vận đơn để tra cứu!');
-      triggerToast('Vui lòng nhập mã vận đơn để tra cứu!', 'error');
       return;
     }
 
@@ -69,7 +90,7 @@ const AppContent: React.FC = () => {
 
     try {
       // Query Backend Public Tracking API
-      const res = await fetch(`${CONFIG.API_BASE_URL}/tracking/public/${cleanCode}`);
+      const res = await fetch(`${CONFIG.API_BASE_URL}/tracking/public/${encodeURIComponent(cleanCode)}`);
       const data = await res.json();
 
       if (res.ok && data.success && data.data) {
@@ -85,7 +106,6 @@ const AppContent: React.FC = () => {
         setCurrentTracking(null);
         setLiveDriverPos(null);
         setSearchError(err);
-        triggerToast(err, 'error');
       }
     } catch (err) {
       console.error('Error fetching tracking data:', err);
@@ -93,7 +113,6 @@ const AppContent: React.FC = () => {
       setCurrentTracking(null);
       setLiveDriverPos(null);
       setSearchError(networkErr);
-      triggerToast(networkErr, 'error');
     } finally {
       setIsTrackingLoading(false);
     }
@@ -129,10 +148,17 @@ const AppContent: React.FC = () => {
     }
   };
 
+  // While a stored token is being verified, avoid flashing the public landing page
+  // (with its "Đăng nhập" button) before switching to the dashboard.
+  if (isAuthLoading && view !== 'payment-result') {
+    return <PageLoader label="Đang tải phiên làm việc…" />;
+  }
+
   // Render Payment Result Page for ZaloPay redirect callback
   if (view === 'payment-result') {
     return (
       <>
+        <Suspense fallback={<PageLoader />}>
         <PaymentResultPage
           onGoHome={() => {
             window.history.replaceState({}, document.title, window.location.pathname.replace(/\/payment-result$/, '') || '/');
@@ -143,6 +169,7 @@ const AppContent: React.FC = () => {
             setView(user ? 'dashboard' : 'landing');
           }}
         />
+        </Suspense>
         <Toast
           message={toastMessage}
           type={toastType}
@@ -156,7 +183,9 @@ const AppContent: React.FC = () => {
   if (view === 'dashboard' && user) {
     return (
       <>
-        <AdminDashboard onBackToHome={() => setView('landing')} />
+        <Suspense fallback={<PageLoader label="Đang tải bảng điều khiển…" />}>
+          <AdminDashboard onBackToHome={() => setView('landing')} />
+        </Suspense>
         <Toast
           message={toastMessage}
           type={toastType}
@@ -238,10 +267,11 @@ const AppContent: React.FC = () => {
           </section>
 
           {/* Tracking Results Area (Modularized Component) */}
-          <PublicTrackingResult
-            currentTracking={currentTracking}
-            liveDriverPos={liveDriverPos}
-          />
+          {currentTracking && (
+            <Suspense fallback={<PageLoader label="Đang tải bản đồ hành trình…" />}>
+              <PublicTrackingResult currentTracking={currentTracking} liveDriverPos={liveDriverPos} />
+            </Suspense>
+          )}
 
           {/* Services offerings */}
           <ServicesGrid />
@@ -258,7 +288,9 @@ const AppContent: React.FC = () => {
           />
         </section>
       ) : view === 'regulations' ? (
-        <RegulationsPage />
+        <Suspense fallback={<PageLoader />}>
+          <RegulationsPage />
+        </Suspense>
       ) : null}
 
       {/* Auth Modal popup */}

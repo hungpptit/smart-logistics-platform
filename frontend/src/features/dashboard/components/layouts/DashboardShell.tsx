@@ -5,6 +5,14 @@ import type { MenuItem } from './Sidebar';
 import { MobileHeader } from './MobileHeader';
 import { ProfileTab } from '../profile/ProfileTab';
 
+/** Context label shown next to the role badge, adapted to who is signed in. */
+const getWorkspaceLabel = (roles: string[]): string => {
+  if (roles.includes('ADMIN')) return 'Bảng quản trị hệ thống';
+  if (roles.includes('STAFF')) return 'Bảng điều hành bưu cục';
+  if (roles.includes('SHIPPER') || roles.includes('DRIVER')) return 'Không gian tài xế';
+  return 'Tài khoản khách hàng';
+};
+
 interface DashboardShellProps {
   menuItems: MenuItem[];
   defaultTabId?: string;
@@ -77,7 +85,7 @@ export const DashboardShell: React.FC<DashboardShellProps> = ({
                   </>
                 )}
                 <span className="text-gray-300">|</span>
-                <span className="text-xs text-gray-400 font-medium">Bảng quản trị hệ thống</span>
+                <span className="text-xs text-gray-400 font-medium">{getWorkspaceLabel(user.roles)}</span>
               </div>
               <h2 className="text-xl md:text-2xl font-extrabold text-[#161D25] uppercase tracking-wider">
                 {currentTabItem.label}

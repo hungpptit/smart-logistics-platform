@@ -220,7 +220,7 @@ export const ZoneSortingTab: React.FC = () => {
         },
         body: JSON.stringify({ toteCode: currentCode }),
       });
-    } catch (e) { }
+    } catch { }
 
     setSelectedToteModal((prev: any) => (prev ? { ...prev, status: 'SEALED' } : null));
 
@@ -322,7 +322,7 @@ export const ZoneSortingTab: React.FC = () => {
       if (data.success && Array.isArray(data.data)) {
         setSortingHistory(data.data);
       }
-    } catch (err) {
+    } catch {
       console.log('Không thể tải lịch sử phân loại từ máy chủ.');
     }
   };
@@ -398,7 +398,7 @@ export const ZoneSortingTab: React.FC = () => {
             if (facData.success && facData.data) {
               setCurrentFacility(facData.data);
             }
-          } catch (e) { }
+          } catch { }
 
           const zonesRes = await fetch(`${CONFIG.API_BASE_URL}/facilities/${facilityId}/zones`, {
             headers: { Authorization: `Bearer ${token}` },
@@ -421,7 +421,7 @@ export const ZoneSortingTab: React.FC = () => {
 
         fetchSortingHistory(facilityId);
         fetchZoneTotes(facilityId);
-      } catch (err) {
+      } catch {
         console.log('Sử dụng danh sách Zone mặc định của bưu cục.');
         fetchSortingHistory();
         fetchZoneTotes();
@@ -484,7 +484,7 @@ export const ZoneSortingTab: React.FC = () => {
             if (barcodes && barcodes.length > 0 && barcodes[0].rawValue) {
               detectedValue = barcodes[0].rawValue.trim();
             }
-          } catch (e) { }
+          } catch { }
         }
 
         if (detectedValue) {
@@ -496,7 +496,7 @@ export const ZoneSortingTab: React.FC = () => {
             handleLiveCameraScan(detectedValue);
           }
         }
-      } catch (frameErr) { }
+      } catch { }
     };
 
     intervalId = setInterval(processFrame, 150);
@@ -966,7 +966,7 @@ export const ZoneSortingTab: React.FC = () => {
             </div>
             <h2 className="text-2xl font-extrabold tracking-tight">Phân Loại Hàng Vào Zone Kho</h2>
             <p className="text-slate-400 text-xs mt-1">
-              Nhân viên kho quét mã bưu kiện ➔ Hệ thống tự động đề xuất **Khu Vực Phân Loại (Zone)** thích hợp ➔ Bấm xác nhận phân loại vào kệ/sọt kho.
+              Nhân viên kho quét mã bưu kiện ➔ Hệ thống tự động đề xuất <strong className="text-white">Khu Vực Phân Loại (Zone)</strong> thích hợp ➔ Bấm xác nhận phân loại vào kệ/sọt kho.
             </p>
           </div>
           <div className="flex items-center gap-3">

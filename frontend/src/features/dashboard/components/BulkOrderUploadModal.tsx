@@ -149,7 +149,7 @@ export const BulkOrderUploadModal: React.FC<BulkOrderUploadModalProps> = ({
         } else {
           setParsedRows(rows);
         }
-      } catch (err) {
+      } catch {
         setErrorMessage('Lỗi đọc file Excel: Vui lòng dùng đúng định dạng file mẫu .xlsx / .csv');
       } finally {
         setLoading(false);
