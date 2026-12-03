@@ -3,6 +3,7 @@ import { prisma } from '../config/prisma';
 import { redis } from '../config/redis';
 import { PUBLIC_ORDER_STATUS_MAP, getOrderStatusSubtitle, IGNORED_PUBLIC_TRACKING_EVENTS } from '../constants/status.constant';
 import { buildOrderRouteChecklist } from '../services/routing/order_route_checklist.service';
+import { maskPhone, coarsenCoordinate } from '../utils/mask.util';
 
 export class TrackingController {
   /**
@@ -361,10 +362,10 @@ export class TrackingController {
           ? new Date(order.estimatedDeliveryDate).toLocaleDateString('vi-VN')
           : (order.scheduledPickupAt ? new Date(order.scheduledPickupAt).toLocaleDateString('vi-VN') : 'Dự kiến trong ngày'),
         senderName: senderName,
-        senderPhone: senderPhone,
+        senderPhone: maskPhone(senderPhone),
         senderAddress: order.pickupAddressText || order.pickupAddress?.addressLine1 || '',
         receiverName: order.receiverName,
-        receiverPhone: order.receiverPhone,
+        receiverPhone: maskPhone(order.receiverPhone),
         receiverAddress: order.deliveryAddressText || order.deliveryAddress?.addressLine1 || '',
         originFacilityName: order.originFacility?.facilityName || 'Bưu cục tiếp nhận',
         destinationFacilityName: order.destinationFacility?.facilityName || 'Bưu cục phân phối',
@@ -375,11 +376,11 @@ export class TrackingController {
         routeId: activeRouteId,
         liveGps,
         coordinates: {
-          sender: { lat: senderLat, lng: senderLng },
+          sender: { lat: coarsenCoordinate(senderLat), lng: coarsenCoordinate(senderLng) },
           originFacility: { lat: originFacilityLat, lng: originFacilityLng },
           destFacility: { lat: destFacilityLat, lng: destFacilityLng },
           currentFacility: { name: currentFacilityName, lat: currentFacilityLat, lng: currentFacilityLng },
-          receiver: { lat: receiverLat, lng: receiverLng },
+          receiver: { lat: coarsenCoordinate(receiverLat), lng: coarsenCoordinate(receiverLng) },
           currentDriver: { lat: currentDriverLat, lng: currentDriverLng },
         },
         timeline: timelineEvents,

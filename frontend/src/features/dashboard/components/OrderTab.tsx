@@ -8,7 +8,7 @@ import { RouteOptimizationModal } from './RouteOptimizationModal';
 import { OrderRouteChecklist, type RouteChecklistStep } from './OrderRouteChecklist';
 import { ZaloPayPaymentModal } from '../../../features/payment/components/ZaloPayPaymentModal';
 import { paymentService, type ZaloPayCreateOrderData } from '../../../services/payment.service';
-import { formatVND, formatCurrency } from '../../../lib/utils';
+import { formatVND } from '../../../lib/utils';
 import {
   Search,
   Filter,

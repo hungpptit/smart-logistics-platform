@@ -66,64 +66,62 @@ export class AnalyticsService {
       routeWhere.startFacilityId = targetFacilityUuid;
     }
 
-    // --- KPI 1: Revenue Aggregation ---
-    const revenueAgg = await prisma.order.aggregate({
-      where: orderWhere,
-      _sum: {
-        estimatedShippingFee: true,
-      },
-      _count: {
-        id: true,
-      },
-    });
+    // Previous period of equal length, used for the revenue trend indicator.
+    const periodMs = now.getTime() - startDate.getTime();
+    const previousStart = new Date(startDate.getTime() - periodMs);
+    const notCancelled = { status: { not: 'CANCELLED' as const } };
+
+    const IN_PROGRESS_STATUSES = [
+      'CREATED', 'READY_FOR_PICKUP', 'PICKUP_ASSIGNED', 'PICKING', 'PICKED_UP',
+      'ARRIVED_ORIGIN_FACILITY', 'READY_FOR_DISPATCH', 'IN_TRANSIT', 'AT_HUB',
+      'OUT_FOR_DELIVERY',
+    ] as const;
+    const FAILED_STATUSES = ['DELIVERY_FAILED', 'PICK_FAILED', 'CANCELLED', 'RETURNING', 'RETURNED'] as const;
+
+    // Independent aggregates run in parallel instead of sequential round-trips.
+    const [
+      revenueAgg,
+      previousRevenueAgg,
+      completedOrdersCount,
+      inProgressOrdersCount,
+      failedOrdersCount,
+      distanceAgg,
+    ] = await Promise.all([
+      // --- KPI 1: Shipping revenue (cancelled orders excluded) ---
+      prisma.order.aggregate({
+        where: { ...orderWhere, ...notCancelled },
+        _sum: { estimatedShippingFee: true },
+      }),
+      prisma.order.aggregate({
+        where: { ...orderWhere, ...notCancelled, createdAt: { gte: previousStart, lt: startDate } },
+        _sum: { estimatedShippingFee: true },
+      }),
+      // --- KPI 2: Completed / in-progress / failed orders ---
+      prisma.order.count({ where: { ...orderWhere, status: { in: ['COMPLETED', 'DELIVERED'] } } }),
+      prisma.order.count({ where: { ...orderWhere, status: { in: [...IN_PROGRESS_STATUSES] } } }),
+      prisma.order.count({ where: { ...orderWhere, status: { in: [...FAILED_STATUSES] } } }),
+      // --- KPI 3: Planned route distance ---
+      prisma.route.aggregate({
+        where: routeWhere,
+        _sum: { plannedDistanceKm: true },
+        _count: { id: true },
+      }),
+    ]);
 
     const totalRevenueVnd = Number(revenueAgg._sum.estimatedShippingFee || 0);
-    const totalOrdersCount = revenueAgg._count.id || 0;
+    const previousRevenueVnd = Number(previousRevenueAgg._sum.estimatedShippingFee || 0);
+    const revenueChangePercent =
+      previousRevenueVnd > 0
+        ? Number((((totalRevenueVnd - previousRevenueVnd) / previousRevenueVnd) * 100).toFixed(1))
+        : null;
 
-    // --- KPI 2: Completed Orders & Success Rate ---
-    const completedOrdersCount = await prisma.order.count({
-      where: {
-        ...orderWhere,
-        status: {
-          in: ['COMPLETED', 'DELIVERED'],
-        },
-      },
-    });
-
-    const inProgressOrdersCount = await prisma.order.count({
-      where: {
-        ...orderWhere,
-        status: {
-          in: [
-            'CREATED', 'READY_FOR_PICKUP', 'PICKUP_ASSIGNED', 'PICKING', 'PICKED_UP',
-            'ARRIVED_ORIGIN_FACILITY', 'READY_FOR_DISPATCH', 'IN_TRANSIT', 'AT_HUB',
-            'OUT_FOR_DELIVERY',
-          ],
-        },
-      },
-    });
-
-    const failedOrdersCount = await prisma.order.count({
-      where: {
-        ...orderWhere,
-        status: {
-          in: ['DELIVERY_FAILED', 'PICK_FAILED', 'CANCELLED', 'RETURNING', 'RETURNED'],
-        },
-      },
-    });
+    const totalOrdersCount = completedOrdersCount + inProgressOrdersCount + failedOrdersCount;
 
     const deliverySuccessRate = totalOrdersCount > 0
       ? Number(((completedOrdersCount / totalOrdersCount) * 100).toFixed(1))
       : 0;
 
-    // --- KPI 3: Distance & VRPTW On-Time Rate ---
-    const distanceAgg = await prisma.route.aggregate({
-      where: routeWhere,
-      _sum: {
-        plannedDistanceKm: true,
-      },
-    });
-
+    const routesCount = distanceAgg._count.id || 0;
     const totalDistanceKm = Number((distanceAgg._sum.plannedDistanceKm || 0).toFixed(1));
 
     // Calculate real on-time delivery rate from routes/orders
@@ -253,6 +251,9 @@ export class AnalyticsService {
       facilityId,
       kpis: {
         totalRevenueVnd,
+        previousRevenueVnd,
+        revenueChangePercent,
+        routesCount,
         totalRevenueMillion: Number((totalRevenueVnd / 1000000).toFixed(3)),
         totalOrdersCount,
         completedOrdersCount,

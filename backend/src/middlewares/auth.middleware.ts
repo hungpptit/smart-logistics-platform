@@ -1,6 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
 import jwt from 'jsonwebtoken';
 import { prisma } from '../config/prisma';
+import { env } from '../config/env';
 import { UnauthorizedException, ForbiddenException } from './error.middleware';
 
 export interface UserPayload {
@@ -15,192 +16,122 @@ export interface RequestWithUser extends Request {
   user?: UserPayload;
 }
 
-export const authMiddleware = async (
-  req: RequestWithUser,
-  res: Response,
-  next: NextFunction
-) => {
+function extractBearerToken(req: Request): string | null {
+  const authHeader = req.headers.authorization;
+  if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
+  const token = authHeader.slice(7).trim();
+  return token || null;
+}
+
+function verifyToken(token: string): { id?: string } | null {
   try {
-    const authHeader = req.headers.authorization;
-    if (!authHeader || !authHeader.startsWith('Bearer ')) {
+    return jwt.verify(token, env.jwtSecret) as { id?: string };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Load an ACTIVE user with role + flattened permissions and map it to the
+ * request payload. Returns null when the user does not exist or is inactive.
+ */
+async function loadUserPayload(userId: string): Promise<UserPayload | null> {
+  const user = await prisma.user.findFirst({
+    where: { id: userId, status: 'ACTIVE' },
+    include: {
+      staff: { select: { email: true } },
+      customer: { select: { email: true } },
+      role: {
+        include: {
+          rolePermissions: { include: { permission: { select: { permissionCode: true } } } },
+        },
+      },
+    },
+  });
+
+  if (!user) return null;
+
+  const permissions = user.role
+    ? Array.from(new Set(user.role.rolePermissions.map((rp) => rp.permission.permissionCode)))
+    : [];
+
+  return {
+    id: user.id,
+    username: user.username,
+    email: user.staff?.email || user.customer?.email || '',
+    roles: user.role ? [user.role.roleCode] : [],
+    permissions,
+  };
+}
+
+export const authMiddleware = async (req: RequestWithUser, _res: Response, next: NextFunction) => {
+  try {
+    const token = extractBearerToken(req);
+    if (!token) {
       throw new UnauthorizedException('Thiếu token xác thực hoặc token không hợp lệ');
     }
 
-    const token = authHeader.split(' ')[1];
-    const jwtSecret = process.env.JWT_SECRET || 'super_secret_key_slp_2026';
-
-    let decoded: any;
-    try {
-      decoded = jwt.verify(token, jwtSecret);
-    } catch (err) {
+    const decoded = verifyToken(token);
+    if (!decoded?.id) {
       throw new UnauthorizedException('Token xác thực không hợp lệ hoặc đã hết hạn');
     }
 
-    // Fetch user details with roles and permissions to ensure they are active and valid
-    const user = await prisma.user.findFirst({
-      where: { id: decoded.id, status: 'ACTIVE' },
-      include: {
-        staff: true,
-        customer: true,
-        role: {
-          include: {
-            rolePermissions: {
-              include: {
-                permission: true,
-              },
-            },
-          },
-        },
-      },
-    });
-
-    if (!user) {
+    const payload = await loadUserPayload(decoded.id);
+    if (!payload) {
       throw new UnauthorizedException('Người dùng không tồn tại hoặc đã bị ngừng hoạt động');
     }
 
-    if (user.status !== 'ACTIVE') {
-      throw new ForbiddenException('Tài khoản người dùng đã bị khóa hoặc bị vô hiệu hóa');
-    }
-
-    // Extract roles and flat map permissions
-    const roles = user.role ? [user.role.roleCode] : [];
-    const permissions: string[] = user.role?.rolePermissions
-      ? Array.from(
-          new Set(
-            user.role.rolePermissions.map((rp: any) => rp.permission.permissionCode)
-          )
-        )
-      : [];
-
-    const profileEmail = user.staff?.email || user.customer?.email || '';
-
-    req.user = {
-      id: user.id,
-      username: user.username,
-      email: profileEmail,
-      roles,
-      permissions,
-    };
-
+    req.user = payload;
     next();
   } catch (error) {
     next(error);
   }
 };
 
-// Check if user has ALL specified permissions
-export const requirePermissions = (requiredPermissions: string[]) => {
-  return (req: RequestWithUser, res: Response, next: NextFunction) => {
-    try {
-      if (!req.user) {
-        throw new UnauthorizedException('Yêu cầu xác thực tài khoản người dùng');
-      }
-
-      // Admin has absolute access bypass
-      if (req.user.roles.includes('ADMIN')) {
-        return next();
-      }
-
-      const hasAllPermissions = requiredPermissions.every((perm) =>
-        req.user?.permissions.includes(perm)
-      );
-
-      if (!hasAllPermissions) {
-        throw new ForbiddenException('Bạn không có đủ quyền hạn để thực hiện hành động này');
-      }
-
-      next();
-    } catch (error) {
-      next(error);
-    }
-  };
-};
-
-// Check if user has ANY of the specified roles
-export const requireRoles = (allowedRoles: string[]) => {
-  return (req: RequestWithUser, res: Response, next: NextFunction) => {
-    try {
-      if (!req.user) {
-        throw new UnauthorizedException('Yêu cầu xác thực tài khoản người dùng');
-      }
-
-      const hasRole = allowedRoles.some((role) => req.user?.roles.includes(role));
-
-      if (!hasRole) {
-        throw new ForbiddenException('Bạn không có vai trò phù hợp để truy cập tài nguyên này');
-      }
-
-      next();
-    } catch (error) {
-      next(error);
-    }
-  };
-};
-
 /**
- * Middleware xác thực tùy chọn (Optional Auth):
- * Nếu có Bearer token hợp lệ thì giải mã gắn req.user, nếu không có token hoặc token sai thì vẫn cho đi tiếp mà không chặn lỗi.
+ * Optional auth: attaches req.user when a valid Bearer token is present,
+ * otherwise continues anonymously without raising an error.
  */
-export const optionalAuthMiddleware = async (
-  req: RequestWithUser,
-  res: Response,
-  next: NextFunction
-) => {
+export const optionalAuthMiddleware = async (req: RequestWithUser, _res: Response, next: NextFunction) => {
   try {
-    const authHeader = req.headers.authorization;
-    if (!authHeader || !authHeader.startsWith('Bearer ')) {
-      return next();
+    const token = extractBearerToken(req);
+    const decoded = token ? verifyToken(token) : null;
+    if (decoded?.id) {
+      const payload = await loadUserPayload(decoded.id);
+      if (payload) req.user = payload;
     }
-
-    const token = authHeader.split(' ')[1];
-    const jwtSecret = process.env.JWT_SECRET || 'super_secret_key_slp_2026';
-
-    let decoded: any;
-    try {
-      decoded = jwt.verify(token, jwtSecret);
-    } catch {
-      return next();
-    }
-
-    const user = await prisma.user.findFirst({
-      where: { id: decoded.id, status: 'ACTIVE' },
-      include: {
-        staff: true,
-        customer: true,
-        role: {
-          include: {
-            rolePermissions: {
-              include: {
-                permission: true,
-              },
-            },
-          },
-        },
-      },
-    });
-
-    if (user && user.status === 'ACTIVE') {
-      const roles = user.role ? [user.role.roleCode] : [];
-      const permissions: string[] = user.role?.rolePermissions
-        ? Array.from(
-            new Set(
-              user.role.rolePermissions.map((rp: any) => rp.permission.permissionCode)
-            )
-          )
-        : [];
-      const profileEmail = user.staff?.email || user.customer?.email || '';
-
-      req.user = {
-        id: user.id,
-        username: user.username,
-        email: profileEmail,
-        roles,
-        permissions,
-      };
-    }
-
-    next();
   } catch {
-    next();
+    // Anonymous access is allowed; swallow lookup errors.
   }
+  next();
+};
+
+/** Require ALL listed permissions (ADMIN bypasses). */
+export const requirePermissions = (requiredPermissions: string[]) => {
+  return (req: RequestWithUser, _res: Response, next: NextFunction) => {
+    if (!req.user) {
+      return next(new UnauthorizedException('Yêu cầu xác thực tài khoản người dùng'));
+    }
+    if (req.user.roles.includes('ADMIN')) {
+      return next();
+    }
+    const hasAll = requiredPermissions.every((perm) => req.user!.permissions.includes(perm));
+    if (!hasAll) {
+      return next(new ForbiddenException('Bạn không có đủ quyền hạn để thực hiện hành động này'));
+    }
+    next();
+  };
+};
+
+/** Require ANY of the listed roles. */
+export const requireRoles = (allowedRoles: string[]) => {
+  return (req: RequestWithUser, _res: Response, next: NextFunction) => {
+    if (!req.user) {
+      return next(new UnauthorizedException('Yêu cầu xác thực tài khoản người dùng'));
+    }
+    if (!allowedRoles.some((role) => req.user!.roles.includes(role))) {
+      return next(new ForbiddenException('Bạn không có vai trò phù hợp để truy cập tài nguyên này'));
+    }
+    next();
+  };
 };

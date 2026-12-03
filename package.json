@@ -4,10 +4,18 @@
   "description": "Smart Logistics Platform with AI Optimization Microservice",
   "private": true,
   "scripts": {
-    "dev:all": "concurrently \"npm --prefix backend run dev\" \"npm --prefix ai-service run dev\" \"npm --prefix frontend run dev\"",
+    "infra:up": "docker compose up -d",
+    "infra:down": "docker compose stop",
+    "install:all": "npm --prefix backend install && npm --prefix ai-service install && npm --prefix frontend install",
+    "dev:all": "concurrently -n be,ai,fe -c blue,magenta,green \"npm --prefix backend run dev\" \"npm --prefix ai-service run dev\" \"npm --prefix frontend run dev\"",
     "dev:backend": "npm --prefix backend run dev",
     "dev:ai": "npm --prefix ai-service run dev",
-    "dev:frontend": "npm --prefix frontend run dev"
+    "dev:frontend": "npm --prefix frontend run dev",
+    "typecheck": "npm --prefix backend run typecheck && npm --prefix ai-service run typecheck && npm --prefix frontend run typecheck",
+    "lint": "npm --prefix frontend run lint",
+    "test": "npm --prefix backend test",
+    "build": "npm --prefix backend run build && npm --prefix ai-service run build && npm --prefix frontend run build",
+    "verify": "npm run typecheck && npm test && npm run build"
   },
   "devDependencies": {
     "concurrently": "^9.1.0"
