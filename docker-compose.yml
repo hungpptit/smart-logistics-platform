@@ -1,35 +1,40 @@
-version: '3.8'
+# Local infrastructure for Smart Logistics Platform.
+# Host ports can be overridden (e.g. when 5432/6379 are taken by another stack):
+#   SLP_POSTGRES_PORT=5442 SLP_REDIS_PORT=6389 SLP_RABBITMQ_PORT=5682 docker compose up -d
+# Remember to update DATABASE_URL / REDIS_PORT / RABBITMQ_URL in backend/.env accordingly.
 
 services:
-  # Database PostgreSQL với tính năng Bản đồ số PostGIS
+  # PostgreSQL 15 + PostGIS (geospatial queries for routing)
   postgres:
-    image: postgis/postgis:15-3.4-alpine # Nâng cấp lên PostGIS chuyên dụng cho Logistics
+    image: postgis/postgis:15-3.4-alpine
     container_name: slp-postgres
-    restart: always
+    restart: unless-stopped
     environment:
-      POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: admin_password
-      POSTGRES_DB: smart_logistics_db
+      POSTGRES_USER: ${SLP_POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${SLP_POSTGRES_PASSWORD:-admin_password}
+      POSTGRES_DB: ${SLP_POSTGRES_DB:-smart_logistics_db}
     ports:
-      - "5432:5432"
+      - "${SLP_POSTGRES_PORT:-5432}:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     networks:
       - slp-network
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres -d smart_logistics_db"]
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
       interval: 10s
       timeout: 5s
       retries: 5
 
-  # Redis Cache & Real-time Stream
+  # Redis: GPS cache, pub/sub, short-lived tokens
   redis:
     image: redis:7-alpine
     container_name: slp-redis
-    restart: always
-    command: redis-server --requirepass redis_password --appendonly yes
+    restart: unless-stopped
+    command: redis-server --requirepass ${SLP_REDIS_PASSWORD:-redis_password} --appendonly yes
+    environment:
+      REDISCLI_AUTH: ${SLP_REDIS_PASSWORD:-redis_password}
     ports:
-      - "6379:6379"
+      - "${SLP_REDIS_PORT:-6379}:6379"
     volumes:
       - redis_data:/data
     networks:
@@ -40,19 +45,24 @@ services:
       timeout: 5s
       retries: 5
 
-  # RabbitMQ Message Broker
+  # RabbitMQ: async mail / background jobs
   rabbitmq:
     image: rabbitmq:3-management-alpine
     container_name: slp-rabbitmq
-    restart: always
+    restart: unless-stopped
     environment:
-      RABBITMQ_DEFAULT_USER: guest
-      RABBITMQ_DEFAULT_PASS: guest
+      RABBITMQ_DEFAULT_USER: ${SLP_RABBITMQ_USER:-guest}
+      RABBITMQ_DEFAULT_PASS: ${SLP_RABBITMQ_PASSWORD:-guest}
     ports:
-      - "5672:5672"
-      - "15672:15672"
+      - "${SLP_RABBITMQ_PORT:-5672}:5672"
+      - "${SLP_RABBITMQ_UI_PORT:-15672}:15672"
     networks:
       - slp-network
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 15s
+      timeout: 10s
+      retries: 5
 
 volumes:
   postgres_data:
