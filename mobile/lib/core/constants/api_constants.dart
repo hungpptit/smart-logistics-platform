@@ -70,6 +70,12 @@ class ApiConstants {
   static String zalopayQuery(String appTransId) =>
       '${AppConfig.baseUrl}/payments/zalopay/query/${Uri.encodeComponent(appTransId)}';
 
+  // Driver COD & Cash Wallet Endpoints (Phase B2)
+  static String get codConfig => '${AppConfig.baseUrl}/cod/config';
+  static String get codMyBalance => '${AppConfig.baseUrl}/cod/my-balance';
+  static String get codRemittances => '${AppConfig.baseUrl}/cod/remittances';
+  static String codRemittanceDetail(String id) => '${AppConfig.baseUrl}/cod/remittances/$id';
+
   // Traffic Enforcement Camera Endpoints
   static String get trafficCameras => '${AppConfig.baseUrl}/cameras';
 

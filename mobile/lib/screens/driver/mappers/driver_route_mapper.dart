@@ -1,5 +1,7 @@
 import 'package:flutter/foundation.dart';
+import '../../../core/config/feature_flags.dart';
 import '../../../core/constants/app_constants.dart';
+import '../utils/driver_payment_helper.dart';
 
 const Set<String> kPickupHandedOverOrderStatuses = {
   'ARRIVED_ORIGIN_FACILITY',
@@ -169,19 +171,15 @@ _ToteAndPackages _extractToteAndPackages(
 }
 
 class _StopMoney {
-  final String feePayer;
-  final num codAmount;
-  final num shippingFee;
-  final bool isReceiverPayFee;
-  final num totalToCollect;
+  final DriverStopPaymentBreakdown breakdown;
 
-  const _StopMoney({
-    required this.feePayer,
-    required this.codAmount,
-    required this.shippingFee,
-    required this.isReceiverPayFee,
-    required this.totalToCollect,
-  });
+  const _StopMoney({required this.breakdown});
+
+  String get feePayer => breakdown.feePayer;
+  num get codAmount => breakdown.codAmount;
+  num get shippingFee => breakdown.shippingFee;
+  bool get isReceiverPayFee => breakdown.isReceiverPayFee;
+  num get totalToCollect => breakdown.totalToCollect;
 }
 
 _StopMoney _resolveStopMoney(
@@ -190,24 +188,21 @@ _StopMoney _resolveStopMoney(
   dynamic stopType,
 ) {
   final paymentInfo = firstOrder?['payment'] ?? stop['payment'];
-  final String feePayer = (paymentInfo?['feePayer'] ?? firstOrder?['feePayer'] ?? stop['feePayer'] ?? 'SENDER').toString().toUpperCase();
   final num codAmount = num.tryParse(paymentInfo?['finalCodAmount']?.toString() ?? firstOrder?['estimatedCodAmount']?.toString() ?? firstOrder?['codAmount']?.toString() ?? stop['estimatedCodAmount']?.toString() ?? stop['codAmount']?.toString() ?? '0') ?? 0;
   final num baseFee = num.tryParse(paymentInfo?['finalShippingFee']?.toString() ?? firstOrder?['estimatedShippingFee']?.toString() ?? firstOrder?['estimatedTotalAmount']?.toString() ?? firstOrder?['shippingFee']?.toString() ?? stop['estimatedShippingFee']?.toString() ?? stop['shippingFee']?.toString() ?? '0') ?? 0;
   final num insuranceFee = num.tryParse(paymentInfo?['finalInsuranceFee']?.toString() ?? firstOrder?['estimatedInsuranceFee']?.toString() ?? firstOrder?['insuranceFee']?.toString() ?? stop['estimatedInsuranceFee']?.toString() ?? stop['insuranceFee']?.toString() ?? '0') ?? 0;
   final num shippingFee = (baseFee + insuranceFee) > 0 ? (baseFee + insuranceFee) : (baseFee > 0 ? baseFee : AppConstants.defaultShippingFee);
-  final bool isReceiverPayFee = (feePayer == 'RECEIVER');
-  final bool isSenderPayFee = (feePayer == 'SENDER');
-  final num totalToCollect = (stopType == 'PICKUP')
-      ? (isSenderPayFee ? shippingFee : 0)
-      : (codAmount + (isReceiverPayFee ? shippingFee : 0));
 
-  return _StopMoney(
-    feePayer: feePayer,
+  final breakdown = resolveDriverStopPayment(
+    firstOrder: firstOrder,
+    stop: stop,
+    stopType: (stopType ?? 'DELIVERY').toString(),
     codAmount: codAmount,
     shippingFee: shippingFee,
-    isReceiverPayFee: isReceiverPayFee,
-    totalToCollect: totalToCollect,
+    enableDriverCashCollection: AppFeatureFlags.enableMobileDriverCashCollection,
   );
+
+  return _StopMoney(breakdown: breakdown);
 }
 
 bool _resolveIsDispatched(
@@ -462,12 +457,14 @@ DriverRouteMapResult mapRouteToStops({
           stop['receiverName']?.toString() ??
           (facilityObj?['facilityName'] != null ? 'Bưu cục: ${facilityObj['facilityName']}' : 'Chuyến xe trung chuyển');
       final String receiverPhone = firstOrder?['receiverPhone']?.toString() ?? stop['receiverPhone']?.toString() ?? '';
+      final String orderId = (firstOrder?['id'] ?? stop['orderId'] ?? '').toString();
       final money = _resolveStopMoney(firstOrder, stop, stopType);
       final String feePayer = money.feePayer;
       final num codAmount = money.codAmount;
       final num shippingFee = money.shippingFee;
       final bool isReceiverPayFee = money.isReceiverPayFee;
       final num totalToCollect = money.totalToCollect;
+      final paymentBreakdown = money.breakdown;
       final String rawStopStatus = (stop['status']?.toString() ?? '').toUpperCase();
       final String rawOrderStatus = (firstOrder?['status']?.toString() ?? '').toUpperCase();
       final shipmentObj = stop['shipment'];
@@ -524,6 +521,7 @@ DriverRouteMapResult mapRouteToStops({
         'index': i + 1,
         'id': stop['id'] ?? '$i',
         'shipmentId': shipmentId,
+        'orderId': orderId.isNotEmpty ? orderId : null,
         'orderCode': orderCode,
         'receiverName': receiverPhone.isNotEmpty ? '$receiverName ($receiverPhone)' : receiverName,
         'codAmount': codAmount,
@@ -531,6 +529,18 @@ DriverRouteMapResult mapRouteToStops({
         'feePayer': feePayer,
         'isReceiverPayFee': isReceiverPayFee,
         'totalToCollect': totalToCollect,
+        'shippingPaymentTiming': paymentBreakdown.shippingPaymentTiming,
+        'shippingPaymentStatus': paymentBreakdown.shippingPaymentStatus,
+        'codCollectionStatus': paymentBreakdown.codCollectionStatus,
+        'shippingCollectionStatus': paymentBreakdown.shippingCollectionStatus,
+        'pickupShippingToCollect': paymentBreakdown.pickupShippingToCollect,
+        'deliveryCodToCollect': paymentBreakdown.deliveryCodToCollect,
+        'deliveryShippingToCollect': paymentBreakdown.deliveryShippingToCollect,
+        'totalDeliveryToCollect': paymentBreakdown.totalDeliveryToCollect,
+        'requiresPickupCashCollection': paymentBreakdown.requiresPickupCashCollection,
+        'isUnpaidPrepaidPlanA': paymentBreakdown.isUnpaidPrepaidPlanA,
+        'requiresDeliveryCollection': paymentBreakdown.requiresDeliveryCollection,
+        'isDeliveryOnlineSettled': paymentBreakdown.isDeliveryOnlineSettled,
         'stopType': stopType,
         'isPickup': (stopType == 'PICKUP'),
         'isFirstStop': isFirstStop,
@@ -566,4 +576,180 @@ DriverRouteMapResult mapRouteToStops({
     loadedToteCodes: loadedToteCodes,
     totalPkgCount: totalPkgCount,
   );
+}
+
+/// Returns a stable identifier for a stop across periodic route refreshes.
+String stopProgressKey(Map<String, dynamic> stop) {
+  final orderCode = stop['orderCode']?.toString().trim() ?? '';
+  final stopType = stop['stopType']?.toString().trim() ?? '';
+  final id = stop['id']?.toString().trim() ?? '';
+  if (id.isNotEmpty && orderCode.isNotEmpty) {
+    return 'id:$id|order:$orderCode|$stopType';
+  }
+  if (id.isNotEmpty) return 'id:$id';
+  return 'order:$orderCode|$stopType';
+}
+
+bool isStopTerminalForLocalDraft(Map<String, dynamic> stop) {
+  if (stop['isCheckedIn'] == true) return true;
+  final orderStatus = (stop['orderStatus'] ?? '').toString().toUpperCase();
+  if (const {
+    'DELIVERED',
+    'PICKED_UP',
+    'PICK_FAILED',
+    'DELIVERY_FAILED',
+    'CANCELLED',
+    'RETURNED',
+    'COMPLETED',
+  }.contains(orderStatus)) {
+    return true;
+  }
+  final displayStatus = (stop['status'] ?? '').toString().toUpperCase();
+  return const {
+    'ĐÃ GIAO',
+    'ĐÃ LẤY HÀNG',
+    'LẤY THẤT BẠI',
+    'THẤT BẠI',
+    'THAT BAI',
+    'ĐÃ HỦY',
+    'COMPLETED',
+  }.contains(displayStatus);
+}
+
+void _applyProgressFields(
+  Map<String, dynamic> target,
+  Map<String, dynamic> source,
+) {
+  if (source['isQrVerified'] == true) {
+    target['isQrVerified'] = true;
+  }
+  if (source['photo'] != null && source['photo'].toString().isNotEmpty) {
+    target['photo'] = source['photo'];
+  }
+  if (source['proofFileUrl'] != null &&
+      source['proofFileUrl'].toString().isNotEmpty) {
+    target['proofFileUrl'] = source['proofFileUrl'];
+  }
+  if (source['proofPublicId'] != null &&
+      source['proofPublicId'].toString().isNotEmpty) {
+    target['proofPublicId'] = source['proofPublicId'];
+  }
+}
+
+/// Saves local QR check-in / photo proof state into both the persistent cache and any
+/// matching active stop map (protecting against route refresh replacing list maps mid-dialog).
+void saveLocalStopProgress({
+  required Map<String, Map<String, dynamic>> cache,
+  required Map<String, dynamic> stop,
+  List<Map<String, dynamic>>? activeStops,
+  bool? isQrVerified,
+  String? photo,
+  String? proofFileUrl,
+  String? proofPublicId,
+}) {
+  final key = stopProgressKey(stop);
+  final entry = cache.putIfAbsent(key, () => <String, dynamic>{});
+  if (isQrVerified == true) {
+    entry['isQrVerified'] = true;
+  }
+  if (photo != null && photo.isNotEmpty) {
+    entry['photo'] = photo;
+  }
+  if (proofFileUrl != null && proofFileUrl.isNotEmpty) {
+    entry['proofFileUrl'] = proofFileUrl;
+  }
+  if (proofPublicId != null && proofPublicId.isNotEmpty) {
+    entry['proofPublicId'] = proofPublicId;
+  }
+
+  _applyProgressFields(stop, entry);
+  if (activeStops != null) {
+    for (final active in activeStops) {
+      if (stopProgressKey(active) == key && !isStopTerminalForLocalDraft(active)) {
+        _applyProgressFields(active, entry);
+      }
+    }
+  }
+}
+
+/// Populates any missing local QR / proof fields onto [stop] from [cache].
+void hydrateStopFromLocalCache({
+  required Map<String, Map<String, dynamic>> cache,
+  required Map<String, dynamic> stop,
+}) {
+  if (isStopTerminalForLocalDraft(stop)) return;
+  final cached = cache[stopProgressKey(stop)];
+  if (cached != null) {
+    _applyProgressFields(stop, cached);
+  }
+}
+
+/// Clears cached local progress once a stop succeeds or is reported failed.
+void clearLocalStopProgress({
+  required Map<String, Map<String, dynamic>> cache,
+  required Map<String, dynamic> stop,
+  List<Map<String, dynamic>>? activeStops,
+}) {
+  final key = stopProgressKey(stop);
+  cache.remove(key);
+  stop['isQrVerified'] = false;
+  stop.remove('photo');
+  stop.remove('proofFileUrl');
+  stop.remove('proofPublicId');
+  if (activeStops != null) {
+    for (final active in activeStops) {
+      if (stopProgressKey(active) == key) {
+        active['isQrVerified'] = false;
+        active.remove('photo');
+        active.remove('proofFileUrl');
+        active.remove('proofPublicId');
+      }
+    }
+  }
+}
+
+/// Preserves transient QR check-in and uploaded proof photo fields across periodic route refreshes
+/// while a stop is still active (for example when waiting out a 409 ZaloPay PENDING window).
+void mergePreservedStopProgress({
+  required List<Map<String, dynamic>> previousStops,
+  required List<Map<String, dynamic>> freshStops,
+  Map<String, Map<String, dynamic>>? progressCache,
+}) {
+  final Map<String, Map<String, dynamic>> combined = {};
+  if (progressCache != null) {
+    progressCache.forEach((key, value) {
+      combined[key] = Map<String, dynamic>.from(value);
+    });
+  }
+
+  for (final prev in previousStops) {
+    if (isStopTerminalForLocalDraft(prev)) continue;
+    final hasQr = prev['isQrVerified'] == true;
+    final hasPhoto = prev['photo'] != null && prev['photo'].toString().isNotEmpty;
+    final hasProofUrl =
+        prev['proofFileUrl'] != null && prev['proofFileUrl'].toString().isNotEmpty;
+    final hasProofPublicId =
+        prev['proofPublicId'] != null && prev['proofPublicId'].toString().isNotEmpty;
+    if (!hasQr && !hasPhoto && !hasProofUrl && !hasProofPublicId) continue;
+    final key = stopProgressKey(prev);
+    final entry = combined.putIfAbsent(key, () => <String, dynamic>{});
+    _applyProgressFields(entry, prev);
+    if (progressCache != null) {
+      progressCache[key] = Map<String, dynamic>.from(entry);
+    }
+  }
+
+  if (freshStops.isEmpty) return;
+
+  for (final fresh in freshStops) {
+    final key = stopProgressKey(fresh);
+    if (isStopTerminalForLocalDraft(fresh)) {
+      progressCache?.remove(key);
+      continue;
+    }
+    final saved = combined[key];
+    if (saved != null) {
+      _applyProgressFields(fresh, saved);
+    }
+  }
 }

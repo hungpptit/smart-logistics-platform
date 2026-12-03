@@ -7,6 +7,7 @@ class DriverDrawer extends StatelessWidget {
   final String name;
   final String email;
   final VoidCallback onOpenChat;
+  final VoidCallback? onOpenCodWallet;
   final VoidCallback onLogout;
 
   const DriverDrawer({
@@ -14,6 +15,7 @@ class DriverDrawer extends StatelessWidget {
     required this.name,
     required this.email,
     required this.onOpenChat,
+    this.onOpenCodWallet,
     required this.onLogout,
   });
 
@@ -54,6 +56,12 @@ class DriverDrawer extends StatelessWidget {
             leading: const Icon(Icons.smart_toy_rounded, color: AppColors.logisticsRed),
             title: const Text('Trợ lý Tài xế AI'),
             onTap: onOpenChat,
+          ),
+          ListTile(
+            leading: const Icon(Icons.account_balance_wallet_rounded, color: Color(0xFF15803D)),
+            title: const Text('Ví tiền mặt'),
+            subtitle: const Text('COD & Cước thu hộ', style: TextStyle(fontSize: 11)),
+            onTap: onOpenCodWallet,
           ),
           ListTile(
             leading: const Icon(Icons.history, color: AppColors.secondary),

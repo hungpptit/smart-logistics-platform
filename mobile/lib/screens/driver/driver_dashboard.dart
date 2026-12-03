@@ -4,6 +4,7 @@ import 'package:flutter_map/flutter_map.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:latlong2/latlong.dart';
+import '../../core/config/feature_flags.dart';
 import '../../core/theme/app_colors.dart';
 import '../../core/theme/app_typography.dart';
 import '../../core/theme/app_styles.dart';
@@ -15,6 +16,11 @@ import '../../services/auth_service.dart';
 import '../../services/driver_chat_service.dart';
 import '../../services/driver_service.dart';
 import '../../services/socket_service.dart';
+import 'driver_cod_wallet_screen.dart';
+import 'utils/driver_payment_helper.dart';
+import 'widgets/cod_collection_dialog.dart';
+import 'widgets/pickup_cash_collection_dialog.dart';
+import 'widgets/report_failure_dialog.dart';
 import 'widgets/dashboard/ai_assistant_fab.dart';
 import 'widgets/dashboard/dashboard_app_bar.dart';
 import 'widgets/dashboard/delivery_scan_banner.dart';
@@ -75,6 +81,7 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
   List<String> _loadedTotes = [];
 
   final List<Map<String, dynamic>> _driverStops = [];
+  final Map<String, Map<String, dynamic>> _localStopProgressCache = {};
   String _driverName = 'Tài xế';
   String _driverEmail = 'driver@velocity.vn';
   String? _activeRouteId;
@@ -204,6 +211,7 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
             _plannedDurationMin = null;
             _awaitingHandoverRouteId = null;
             _driverStops.clear();
+            _localStopProgressCache.clear();
             _roadPolylinePoints.clear();
             _isRouteFinished = false;
             _isRouteStarted = false;
@@ -295,8 +303,15 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
                 }
               }
 
+              mergePreservedStopProgress(
+                previousStops: _driverStops,
+                freshStops: mappedStops,
+                progressCache: _localStopProgressCache,
+              );
+
               setState(() {
                 _driverStops.clear();
+            _localStopProgressCache.clear();
                 _driverStops.addAll(mappedStops);
                 _plannedDistanceKm = parsedDistKm;
                 _plannedDurationMin = parsedDurMin;
@@ -593,6 +608,8 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
       return;
     }
 
+    hydrateStopFromLocalCache(cache: _localStopProgressCache, stop: stop);
+
     StopDetailsDialog.show(
       context,
       stop: stop,
@@ -604,6 +621,7 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
       onFailureConfirmed: () {
         final bool isPickupStop =
             stop['stopType'] == 'PICKUP' || stop['isPickup'] == true;
+        _discardPendingStopDraft(stop);
         setState(() {
           if (isPickupStop) {
             stop['isCheckedIn'] = true;
@@ -671,8 +689,25 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
         }
       },
       onRefreshRoutes: () => _initSocketAndFetchRoutes(force: true),
-      onStopCheckedIn: (stop) {
-        _completeStop(stop);
+      onStopCheckedIn: (scannedStop) {
+        if (mounted) {
+          setState(() {
+            saveLocalStopProgress(
+              cache: _localStopProgressCache,
+              stop: scannedStop,
+              activeStops: _driverStops,
+              isQrVerified: true,
+            );
+          });
+        } else {
+          saveLocalStopProgress(
+            cache: _localStopProgressCache,
+            stop: scannedStop,
+            activeStops: _driverStops,
+            isQrVerified: true,
+          );
+        }
+        _completeStop(scannedStop);
       },
     );
   }
@@ -706,15 +741,106 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
         source: ImageSource.camera, maxWidth: 1024, maxHeight: 1024, imageQuality: 80,
       );
       if (image != null) {
-        setState(() => stop['photo'] = image.path);
+        setState(() {
+          saveLocalStopProgress(
+            cache: _localStopProgressCache,
+            stop: stop,
+            activeStops: _driverStops,
+            photo: image.path,
+          );
+        });
         onCaptured();
         return;
       }
     } catch (e) {
       debugPrint('[Camera] Loi may anh thiet bi: $e');
     }
-    setState(() => stop['photo'] = 'captured_photo_url');
+    setState(() {
+      saveLocalStopProgress(
+        cache: _localStopProgressCache,
+        stop: stop,
+        activeStops: _driverStops,
+        photo: 'captured_photo_url',
+      );
+    });
     onCaptured();
+  }
+
+  void _advanceToNextStopInUi(
+    Map<String, dynamic> stop, {
+    required bool isPickupStop,
+    required String nextStatus,
+  }) {
+    setState(() {
+      stop['isCheckedIn'] = true;
+      clearLocalStopProgress(
+        cache: _localStopProgressCache,
+        stop: stop,
+        activeStops: _driverStops,
+      );
+      stop['status'] = isPickupStop ? 'ĐÃ LẤY HÀNG' : 'ĐÃ GIAO';
+      stop['orderStatus'] = nextStatus;
+      stop['isActive'] = false;
+      if (isPickupStop &&
+          !_isLinehaulDriverProfile &&
+          !_isLinehaulRoute &&
+          _activeRouteId != null) {
+        _awaitingHandoverRouteId = _activeRouteId;
+      }
+      final currentIndex = stop['index'] as int;
+      final nextStop = _driverStops.firstWhere(
+        (s) => s['index'] == currentIndex + 1,
+        orElse: () => <String, dynamic>{},
+      );
+      if (nextStop.isNotEmpty) {
+        nextStop['isActive'] = true;
+        nextStop['status'] = 'ĐANG THỰC HIỆN';
+      }
+    });
+  }
+
+  void _openCodWallet() {
+    Navigator.push(
+      context,
+      MaterialPageRoute(builder: (_) => const DriverCodWalletScreen()),
+    );
+  }
+
+  void _discardPendingStopDraft(Map<String, dynamic> stop) {
+    hydrateStopFromLocalCache(cache: _localStopProgressCache, stop: stop);
+    final String? pendingPublicId = stop['proofPublicId']?.toString();
+    final String? pendingFileUrl = stop['proofFileUrl']?.toString();
+    final String? orderCode = stop['orderCode']?.toString();
+
+    if (mounted) {
+      setState(() {
+        clearLocalStopProgress(
+          cache: _localStopProgressCache,
+          stop: stop,
+          activeStops: _driverStops,
+        );
+      });
+    } else {
+      clearLocalStopProgress(
+        cache: _localStopProgressCache,
+        stop: stop,
+        activeStops: _driverStops,
+      );
+    }
+
+    debugPrint('🧹 [_discardPendingStopDraft] order=$orderCode, publicId=$pendingPublicId');
+    if (pendingPublicId != null &&
+        pendingPublicId.isNotEmpty &&
+        orderCode != null &&
+        orderCode.isNotEmpty) {
+      unawaited(
+        DriverService.deleteProofPhoto(
+          orderCode,
+          publicId: pendingPublicId,
+          fileUrl: pendingFileUrl,
+        ),
+      );
+    }
   }
 
   Future<void> _completeStop(Map<String, dynamic> stop) async {
@@ -749,6 +875,8 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
       stopLng: stopLng,
     );
 
+    hydrateStopFromLocalCache(cache: _localStopProgressCache, stop: stop);
+
     String? proofFileUrl = stop['proofFileUrl']?.toString();
     if (locationCheck.isOutOfRange && (proofFileUrl == null || proofFileUrl.isEmpty)) {
       // Đợi dialog QR (nếu có) đóng hoàn tất trước khi mở hộp thoại cảnh báo vị trí
@@ -762,16 +890,22 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
         isPickupStop: isPickupStop,
         formattedDistance: locationCheck.formattedDistance,
       );
-      if (proofResult == null || !mounted) {
-        return; // Tài xế hủy xác nhận để kiểm tra lại vị trí
+      if (proofResult == null) {
+        _discardPendingStopDraft(stop);
+        return; // Tài xế bấm Hủy: reset bước check-in & dọn ảnh tạm (nếu có)
       }
+      if (!mounted) return;
       proofFileUrl = proofResult['fileUrl'];
-      if (proofResult['localPath'] != null && proofResult['localPath']!.isNotEmpty) {
-        stop['photo'] = proofResult['localPath'];
-      }
-      if (proofFileUrl != null && proofFileUrl.isNotEmpty) {
-        stop['proofFileUrl'] = proofFileUrl;
-      }
+      setState(() {
+        saveLocalStopProgress(
+          cache: _localStopProgressCache,
+          stop: stop,
+          activeStops: _driverStops,
+          photo: proofResult['localPath'],
+          proofFileUrl: proofFileUrl,
+          proofPublicId: proofResult['publicId'],
+        );
+      });
     } else if ((proofFileUrl == null || proofFileUrl.isEmpty) &&
         stop['photo'] != null &&
         stop['photo'].toString().isNotEmpty &&
@@ -785,42 +919,144 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
       );
       if (uploadRes.success && uploadRes.fileUrl != null) {
         proofFileUrl = uploadRes.fileUrl;
-        stop['proofFileUrl'] = proofFileUrl;
+        if (mounted) {
+          setState(() {
+            saveLocalStopProgress(
+              cache: _localStopProgressCache,
+              stop: stop,
+              activeStops: _driverStops,
+              proofFileUrl: proofFileUrl,
+              proofPublicId: uploadRes.publicId,
+            );
+          });
+        } else {
+          saveLocalStopProgress(
+            cache: _localStopProgressCache,
+            stop: stop,
+            activeStops: _driverStops,
+            proofFileUrl: proofFileUrl,
+            proofPublicId: uploadRes.publicId,
+          );
+        }
       }
     }
 
-    setState(() {
-      stop['isCheckedIn'] = true;
-      stop['status'] = isPickupStop ? 'ĐÃ LẤY HÀNG' : 'ĐÃ GIAO';
-      stop['orderStatus'] = nextStatus;
-      stop['isActive'] = false;
-      if (isPickupStop &&
-          !_isLinehaulDriverProfile &&
-          !_isLinehaulRoute &&
-          _activeRouteId != null) {
-        _awaitingHandoverRouteId = _activeRouteId;
+    if (!mounted) return;
+
+    // Bước thu tiền B2 (chỉ bật khi AppConfig.enableMobileDriverCashCollection = true)
+    double? actualCodCollected;
+    String? codCollectionNote;
+    double? actualShippingCollected;
+    String? shippingCollectionNote;
+    String? requestId;
+
+    if (AppFeatureFlags.enableMobileDriverCashCollection &&
+        orderCode != null &&
+        orderCode.toString().isNotEmpty) {
+      if (isPickupStop && stop['requiresPickupCashCollection'] == true) {
+        final double expectedShip =
+            (stop['pickupShippingToCollect'] as num? ?? stop['totalToCollect'] as num? ?? 0)
+                .toDouble();
+        if (expectedShip > 0) {
+          final pickupCash = await showPickupCashCollectionDialog(
+            context: context,
+            orderCode: orderCode.toString(),
+            expectedShippingFee: expectedShip,
+            isUnpaidPrepaidPlanA: stop['isUnpaidPrepaidPlanA'] == true,
+          );
+          if (pickupCash == null) {
+            _discardPendingStopDraft(stop);
+            return;
+          }
+          if (!mounted) return;
+          if (pickupCash.isFailureReported) {
+            ReportFailureDialog.show(
+              context,
+              stop: stop,
+              onConfirmed: () {
+                _discardPendingStopDraft(stop);
+                _initSocketAndFetchRoutes(force: true);
+              },
+            );
+            return;
+          }
+          actualShippingCollected = pickupCash.actualShippingCollected;
+          shippingCollectionNote = pickupCash.shippingCollectionNote;
+          requestId = pickupCash.requestId;
+        }
+      } else if (!isPickupStop &&
+          stop['requiresDeliveryCollection'] == true &&
+          !shouldSkipDeliveryPaymentDialogOnCrashRecovery(stop) &&
+          stop['isDeliveryOnlineSettled'] != true) {
+        final double expectedCod = (stop['deliveryCodToCollect'] as num? ?? 0).toDouble();
+        final double expectedShip = (stop['deliveryShippingToCollect'] as num? ?? 0).toDouble();
+        if (expectedCod + expectedShip > 0) {
+          final deliveryRes = await showCodCollectionDialog(
+            context: context,
+            orderId: stop['orderId']?.toString() ?? orderCode.toString(),
+            orderCode: orderCode.toString(),
+            expectedCodAmount: expectedCod,
+            expectedShippingAmount: expectedShip,
+          );
+          if (deliveryRes == null) {
+            _discardPendingStopDraft(stop);
+            return;
+          }
+          if (!mounted) return;
+          requestId = deliveryRes.requestId;
+          if (!deliveryRes.paidViaZaloPay) {
+            actualCodCollected = deliveryRes.actualCodCollected;
+            codCollectionNote = deliveryRes.codCollectionNote;
+            actualShippingCollected = deliveryRes.actualShippingCollected;
+            shippingCollectionNote = deliveryRes.shippingCollectionNote;
+          } else {
+            reason = 'Đã thu hộ COD trực tuyến qua ZaloPay và hoàn tất giao hàng';
+          }
+        }
       }
-      final currentIndex = stop['index'] as int;
-      final nextStop = _driverStops.firstWhere(
-        (s) => s['index'] == currentIndex + 1,
-        orElse: () => <String, dynamic>{},
-      );
-      if (nextStop.isNotEmpty) {
-        nextStop['isActive'] = true;
-        nextStop['status'] = 'ĐANG THỰC HIỆN';
-      }
-    });
+    }
 
     if (orderCode != null && orderCode.toString().isNotEmpty) {
-      DriverService.updateOrderStatus(
+      final apiRes = await DriverService.updateOrderStatusWithDetail(
         orderCode.toString(),
         nextStatus,
         reason: reason,
         fileUrl: proofFileUrl,
         verifiedLatitude: _currentLocation.latitude,
         verifiedLongitude: _currentLocation.longitude,
+        actualCodCollected: actualCodCollected,
+        codCollectionNote: codCollectionNote,
+        actualShippingCollected: actualShippingCollected,
+        shippingCollectionNote: shippingCollectionNote,
+        requestId: requestId ?? buildDriverStatusRequestId(orderCode.toString(), nextStatus),
       );
+
+      if (!mounted) return;
+      if (!apiRes.success) {
+        ScaffoldMessenger.of(context).clearSnackBars();
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              apiRes.message ?? 'Không thể xác nhận hoàn tất đơn hàng [$orderCode].',
+              style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12.5),
+            ),
+            backgroundColor: apiRes.statusCode == 409 ? const Color(0xFFB45309) : AppColors.error,
+            behavior: SnackBarBehavior.floating,
+            duration: const Duration(seconds: 4),
+          ),
+        );
+        if (apiRes.statusCode == 400) {
+          unawaited(_initSocketAndFetchRoutes(force: true));
+        }
+        return;
+      }
     }
+
+    _advanceToNextStopInUi(
+      stop,
+      isPickupStop: isPickupStop,
+      nextStatus: nextStatus,
+    );
 
     if (!mounted) return;
     _updateGoongPolyline(force: true);
@@ -981,6 +1217,7 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
               _activeRouteId = null;
               _activeRouteCode = null;
               _driverStops.clear();
+            _localStopProgressCache.clear();
               _roadPolylinePoints.clear();
               _isRouteStarted = false;
               _isRouteFinished = false;
@@ -1097,6 +1334,10 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
         onOpenChat: () {
           Navigator.pop(context);
           _openDriverChat();
+        },
+        onOpenCodWallet: () {
+          Navigator.pop(context);
+          _openCodWallet();
         },
         onLogout: () async {
           SpeedLimitService().clearCache();
