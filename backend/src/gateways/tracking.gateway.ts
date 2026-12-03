@@ -1,10 +1,9 @@
 import { Server, Socket } from 'socket.io';
 import jwt from 'jsonwebtoken';
+import { env } from '../config/env';
 import { redis } from '../config/redis';
 import { prisma } from '../config/prisma';
 import { assertStaffCanSupportDriver } from '../services/ai/driver_support_auth.util';
-
-const JWT_SECRET = process.env.JWT_SECRET || 'super_secret_key_slp_2026';
 
 interface AuthenticatedSocketUser {
   id: string;
@@ -94,7 +93,7 @@ export class TrackingGateway {
     if (!token) return null;
 
     try {
-      const decoded = jwt.verify(token, JWT_SECRET) as { id?: string };
+      const decoded = jwt.verify(token, env.jwtSecret) as { id?: string };
       if (!decoded?.id) return null;
 
       const user = await prisma.user.findUnique({
