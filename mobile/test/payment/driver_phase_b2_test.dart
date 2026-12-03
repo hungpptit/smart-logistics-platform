@@ -7,6 +7,7 @@ import 'package:velocity_mobile/screens/driver/widgets/cod_collection_dialog.dar
 import 'package:velocity_mobile/screens/driver/widgets/pickup_cash_collection_dialog.dart';
 import 'package:velocity_mobile/services/cod_service.dart';
 import 'package:velocity_mobile/services/payment_service.dart';
+import 'package:velocity_mobile/services/zalopay_sdk_service.dart';
 
 void main() {
   group('DriverPaymentHelper matrix & Crash Recovery', () {
@@ -169,6 +170,7 @@ void main() {
                       required String orderId,
                       String transactionType = 'PREPAY_SHIPPING',
                       String? description,
+                      String? initiatedBy,
                     }) async {
                       createdType = transactionType;
                       return (
@@ -223,10 +225,13 @@ void main() {
         findsOneWidget,
       );
 
-      // Bam thu qua QR ZaloPay (COD_COLLECTION) -> poll server SUCCESS -> dong dialog tra paidViaZaloPay=true
+      // Bam thu qua QR ZaloPay (COD_COLLECTION) -> chi hien QR (an nut mo app/web ZaloPay) -> poll server SUCCESS
       await tester.tap(find.text('Thu qua QR ZaloPay'));
       await tester.pumpAndSettle();
       expect(createdType, 'COD_COLLECTION');
+      expect(find.text('Thanh toán qua app ZaloPay Sandbox'), findsNothing);
+      expect(find.text('Mở trang thanh toán ZaloPay'), findsNothing);
+      expect(find.textContaining('Khách hàng mở app ZaloPay'), findsOneWidget);
 
       // Polling timer cua ZaloPayPaymentDialog chạy mỗi 3s -> tua them 3.1s va bam HOÀN TẤT
       await tester.pump(const Duration(seconds: 4));
@@ -270,7 +275,7 @@ void main() {
       // Thu lech ma khong nhap note -> bao loi validate
       await tester.enterText(find.byType(TextField).first, '15000');
       await tester.pump();
-      await tester.tap(find.text('XÁC NHẬN THU CƯỚC & LẤY HÀNG'));
+      await tester.tap(find.text('Thu tiền mặt & Lấy hàng'));
       await tester.pump();
       expect(
         find.text('Số tiền thu lệch cước kỳ vọng — bắt buộc nhập ghi chú giải trình.'),
@@ -280,13 +285,136 @@ void main() {
       // Nhap note -> confirm thanh cong
       await tester.enterText(find.byType(TextField).last, 'Giảm cước theo thỏa thuận');
       await tester.pump();
-      await tester.tap(find.text('XÁC NHẬN THU CƯỚC & LẤY HÀNG'));
+      await tester.tap(find.text('Thu tiền mặt & Lấy hàng'));
       await tester.pumpAndSettle();
 
       expect(pickupResult, isNotNull);
       expect(pickupResult!.isFailureReported, false);
+      expect(pickupResult!.paidViaZaloPay, false);
       expect(pickupResult!.actualShippingCollected, 15000);
       expect(pickupResult!.shippingCollectionNote, 'Giảm cước theo thỏa thuận');
+    });
+
+    testWidgets('PickupCashCollectionDialog mo QR ZaloPay PREPAY_SHIPPING voi DRIVER_AT_PICKUP (TTL 180s) -> paidViaZaloPay=true',
+        (tester) async {
+      PickupCollectionDialogResult? pickupResult;
+      String? capturedType;
+      String? capturedInitiatedBy;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Builder(
+            builder: (context) => Scaffold(
+              body: ElevatedButton(
+                onPressed: () async {
+                  pickupResult = await showPickupCashCollectionDialog(
+                    context: context,
+                    orderId: 'ord-pu-qr-1',
+                    orderCode: 'ORD-PU-QR',
+                    expectedShippingFee: 20000,
+                    isUnpaidPrepaidPlanA: false,
+                    sdkService: ZaloPaySdkService(androidSupportedOverride: () => true),
+                    createOrderFn: ({
+                      required String orderId,
+                      String transactionType = 'PREPAY_SHIPPING',
+                      String? description,
+                      String? initiatedBy,
+                    }) async {
+                      capturedType = transactionType;
+                      capturedInitiatedBy = initiatedBy;
+                      return (
+                        success: true,
+                        message: 'OK',
+                        data: const ZaloPayCreateOrderData(
+                          merchantTransCode: '261203_PU_QR_1',
+                          orderUrl: 'https://qcgateway.zalopay.vn/pay?pu=1',
+                          zpTransToken: 'zp_tok_drv_pu_1',
+                          returnCode: 1,
+                          amount: 20000,
+                        ),
+                      );
+                    },
+                    queryStatusFn: (_) async => (
+                      success: true,
+                      message: 'OK',
+                      data: const ZaloPayQueryStatusData(
+                        success: true,
+                        returnCode: 1,
+                        isProcessing: false,
+                        amount: 20000,
+                        localTransactionStatus: 'SUCCESS',
+                      ),
+                    ),
+                  );
+                },
+                child: const Text('OPEN_PICKUP_QR'),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.text('OPEN_PICKUP_QR'));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Khách quét QR ZaloPay'));
+      await tester.pumpAndSettle();
+
+      expect(capturedType, 'PREPAY_SHIPPING');
+      expect(capturedInitiatedBy, 'DRIVER_AT_PICKUP');
+      expect(find.text('Hết hạn sau: 03:00'), findsOneWidget);
+      expect(find.text('Thanh toán qua app ZaloPay Sandbox'), findsNothing);
+      expect(find.text('Mở trang thanh toán ZaloPay'), findsNothing);
+      expect(find.textContaining('Khách hàng mở app ZaloPay'), findsOneWidget);
+
+      await tester.pump(const Duration(seconds: 4));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('HOÀN TẤT'));
+      await tester.pumpAndSettle();
+
+      expect(pickupResult, isNotNull);
+      expect(pickupResult!.isFailureReported, false);
+      expect(pickupResult!.paidViaZaloPay, true);
+      expect(pickupResult!.actualShippingCollected, isNull);
+    });
+
+    test('PICKUP Crash Recovery: don ON_PICKUP da thanh toan QR thanh cong -> bo qua dialog thu tien nhung van giu QR/anh/GPS', () {
+      final res = resolveDriverStopPayment(
+        firstOrder: {
+          'payment': {
+            'feePayer': 'SENDER',
+            'shippingPaymentTiming': 'PREPAID',
+            'shippingPaymentStatus': 'PAID',
+            'shippingCollectionStatus': 'REMITTED',
+            'codCollectionStatus': 'PENDING_COLLECTION',
+          },
+        },
+        stop: const {},
+        stopType: 'PICKUP',
+        codAmount: 150000,
+        shippingFee: 20000,
+      );
+
+      expect(res.pickupShippingToCollect, 0);
+      expect(res.requiresPickupCashCollection, false);
+      expect(res.isPickupOnlineSettled, true);
+
+      final stopMap = {
+        'isLinehaul': false,
+        'stopType': 'PICKUP',
+        'orderStatus': 'PICKUP_ASSIGNED',
+        'isPickupOnlineSettled': res.isPickupOnlineSettled,
+        'pickupShippingToCollect': res.pickupShippingToCollect,
+        'requiresPickupCashCollection': res.requiresPickupCashCollection,
+      };
+      expect(shouldSkipPickupPaymentDialogOnCrashRecovery(stopMap), true);
+      expect(
+        shouldSkipPickupPaymentDialogOnCrashRecovery({
+          ...stopMap,
+          'orderStatus': 'PICKED_UP',
+        }),
+        false,
+      );
     });
 
     testWidgets('DriverCodWalletScreen hien thi tach 2 cot COD/Cuoc va tao phieu nop NT-...',

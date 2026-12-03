@@ -539,6 +539,7 @@ DriverRouteMapResult mapRouteToStops({
         'totalDeliveryToCollect': paymentBreakdown.totalDeliveryToCollect,
         'requiresPickupCashCollection': paymentBreakdown.requiresPickupCashCollection,
         'isUnpaidPrepaidPlanA': paymentBreakdown.isUnpaidPrepaidPlanA,
+        'isPickupOnlineSettled': paymentBreakdown.isPickupOnlineSettled,
         'requiresDeliveryCollection': paymentBreakdown.requiresDeliveryCollection,
         'isDeliveryOnlineSettled': paymentBreakdown.isDeliveryOnlineSettled,
         'stopType': stopType,

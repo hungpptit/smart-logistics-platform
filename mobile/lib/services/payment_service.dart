@@ -159,6 +159,7 @@ class PaymentService {
     required String orderId,
     String transactionType = 'PREPAY_SHIPPING',
     String? description,
+    String? initiatedBy,
   }) async {
     try {
       final token = await AuthService.getToken();
@@ -183,6 +184,8 @@ class PaymentService {
               'transactionType': transactionType,
               if (description != null && description.trim().isNotEmpty)
                 'description': description.trim(),
+              if (initiatedBy != null && initiatedBy.trim().isNotEmpty)
+                'initiatedBy': initiatedBy.trim(),
             }),
           )
           .timeout(const Duration(seconds: 20));

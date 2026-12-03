@@ -16,6 +16,7 @@ class DriverStopPaymentBreakdown {
   final double totalToCollect;
   final bool requiresPickupCashCollection;
   final bool isUnpaidPrepaidPlanA;
+  final bool isPickupOnlineSettled;
   final bool requiresDeliveryCollection;
   final bool isDeliveryOnlineSettled;
 
@@ -35,6 +36,7 @@ class DriverStopPaymentBreakdown {
     required this.totalToCollect,
     required this.requiresPickupCashCollection,
     required this.isUnpaidPrepaidPlanA,
+    required this.isPickupOnlineSettled,
     required this.requiresDeliveryCollection,
     required this.isDeliveryOnlineSettled,
   });
@@ -115,6 +117,13 @@ DriverStopPaymentBreakdown resolveDriverStopPayment({
       stopType.toUpperCase() == 'PICKUP' &&
       pickupShippingToCollect > 0;
 
+  final bool isPickupOnlineSettled = stopType.toUpperCase() == 'PICKUP' &&
+      isSenderPayFee &&
+      shippingFee > 0 &&
+      (shippingPaymentStatus == 'PAID' ||
+          shippingCollectionStatus == 'REMITTED') &&
+      pickupShippingToCollect == 0;
+
   // --- DELIVERY ---
   final bool hasCod = codAmount > 0;
   final bool isCodCollectedOrRemitted =
@@ -180,9 +189,29 @@ DriverStopPaymentBreakdown resolveDriverStopPayment({
     totalToCollect: totalToCollect,
     requiresPickupCashCollection: requiresPickupCashCollection,
     isUnpaidPrepaidPlanA: isUnpaidPrepaidPlanA,
+    isPickupOnlineSettled: isPickupOnlineSettled,
     requiresDeliveryCollection: requiresDeliveryCollection,
     isDeliveryOnlineSettled: isDeliveryOnlineSettled,
   );
+}
+
+/// Kiểm tra nhanh stop PICKUP còn ở trạng thái lấy hàng nhưng cước đã được thanh toán online
+/// (ZaloPay PREPAY_SHIPPING -> PAID / REMITTED) trước khi app kịp chốt PICKED_UP.
+/// Tài xế vẫn bắt buộc QR Check-in + Chụp ảnh POD + Kiểm tra GPS 100m, chỉ BỎ QUA dialog thu tiền lần 2.
+bool shouldSkipPickupPaymentDialogOnCrashRecovery(Map<String, dynamic> stop) {
+  final bool isLinehaul = stop['isLinehaul'] == true;
+  if (isLinehaul) return false;
+  final String stopType = (stop['stopType']?.toString() ?? '').toUpperCase();
+  if (stopType != 'PICKUP') return false;
+  final String orderStatus = (stop['orderStatus']?.toString() ?? '').toUpperCase();
+  if (orderStatus != 'READY_FOR_PICKUP' &&
+      orderStatus != 'PICKUP_ASSIGNED' &&
+      orderStatus != 'PICKING') {
+    return false;
+  }
+  return stop['isPickupOnlineSettled'] == true &&
+      (stop['pickupShippingToCollect'] as num? ?? 0) == 0 &&
+      stop['requiresPickupCashCollection'] != true;
 }
 
 /// Kiểm tra nhanh stop DELIVERY ở trạng thái OUT_FOR_DELIVERY nhưng đã được thanh toán online

@@ -953,13 +953,17 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
     if (AppFeatureFlags.enableMobileDriverCashCollection &&
         orderCode != null &&
         orderCode.toString().isNotEmpty) {
-      if (isPickupStop && stop['requiresPickupCashCollection'] == true) {
+      if (isPickupStop &&
+          stop['requiresPickupCashCollection'] == true &&
+          !shouldSkipPickupPaymentDialogOnCrashRecovery(stop) &&
+          stop['isPickupOnlineSettled'] != true) {
         final double expectedShip =
             (stop['pickupShippingToCollect'] as num? ?? stop['totalToCollect'] as num? ?? 0)
                 .toDouble();
         if (expectedShip > 0) {
           final pickupCash = await showPickupCashCollectionDialog(
             context: context,
+            orderId: stop['orderId']?.toString() ?? orderCode.toString(),
             orderCode: orderCode.toString(),
             expectedShippingFee: expectedShip,
             isUnpaidPrepaidPlanA: stop['isUnpaidPrepaidPlanA'] == true,
@@ -980,9 +984,13 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
             );
             return;
           }
-          actualShippingCollected = pickupCash.actualShippingCollected;
-          shippingCollectionNote = pickupCash.shippingCollectionNote;
           requestId = pickupCash.requestId;
+          if (!pickupCash.paidViaZaloPay) {
+            actualShippingCollected = pickupCash.actualShippingCollected;
+            shippingCollectionNote = pickupCash.shippingCollectionNote;
+          } else {
+            reason = 'Người gửi đã thanh toán cước vận chuyển trực tuyến qua ZaloPay tại điểm lấy hàng';
+          }
         }
       } else if (!isPickupStop &&
           stop['requiresDeliveryCollection'] == true &&

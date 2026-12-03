@@ -292,9 +292,11 @@ class StopDetailsDialog extends StatelessWidget {
                                           ? (stop['isUnpaidPrepaidPlanA'] == true
                                               ? '- Cước gửi hàng (Chưa trả PREPAID — thu thay thế): ${formatCurrency((stop['pickupShippingToCollect'] as num? ?? stop['totalToCollect'] as num? ?? 0))}\n- Tiền COD: ${formatCurrency((stop['codAmount'] as num? ?? 0))} (Sẽ thu từ Người Nhận khi giao)'
                                               : '- Cước gửi hàng (Người gửi trả lúc lấy): ${formatCurrency((stop['pickupShippingToCollect'] as num? ?? stop['shippingFee'] as num? ?? stop['totalToCollect'] as num? ?? 0))}\n- Tiền COD: ${formatCurrency((stop['codAmount'] as num? ?? 0))} (Sẽ thu từ Người Nhận khi giao)')
-                                          : ((stop['isReceiverPayFee'] == true)
-                                              ? '- Cước vận chuyển: Người nhận trả khi giao hàng (Không thu Người gửi).\n- Tiền COD: ${formatCurrency((stop['codAmount'] as num? ?? 0))} (Sẽ thu từ Người Nhận khi giao)'
-                                              : '- Người gửi đã thanh toán cước trước.\n- Tiền COD: ${formatCurrency((stop['codAmount'] as num? ?? 0))} (Sẽ thu từ Người Nhận khi giao)'))
+                                          : (stop['isPickupOnlineSettled'] == true
+                                              ? '✓ Cước vận chuyển đã thanh toán trực tuyến qua ZaloPay (Không thu thêm tiền mặt).\n- Tiền COD: ${formatCurrency((stop['codAmount'] as num? ?? 0))} (Sẽ thu từ Người Nhận khi giao)'
+                                              : ((stop['isReceiverPayFee'] == true)
+                                                  ? '- Cước vận chuyển: Người nhận trả khi giao hàng (Không thu Người gửi).\n- Tiền COD: ${formatCurrency((stop['codAmount'] as num? ?? 0))} (Sẽ thu từ Người Nhận khi giao)'
+                                                  : '- Người gửi đã thanh toán cước trước.\n- Tiền COD: ${formatCurrency((stop['codAmount'] as num? ?? 0))} (Sẽ thu từ Người Nhận khi giao)')))
                                       : (stop['isDeliveryOnlineSettled'] == true
                                           ? '✓ Đã thanh toán đầy đủ trực tuyến qua ZaloPay (Không thu thêm tiền mặt).'
                                           : ((stop['deliveryShippingToCollect'] as num? ?? (stop['isReceiverPayFee'] == true ? (stop['shippingFee'] as num? ?? 0) : 0)) > 0

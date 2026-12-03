@@ -23,6 +23,8 @@ import {
 } from '../src/middlewares/error.middleware';
 import {
   canPrepayShipping,
+  DRIVER_AT_PICKUP_PREPAY_ALLOWED_STATUSES,
+  evaluatePrepayShippingEligibility,
   PREPAY_SHIPPING_ALLOWED_STATUSES,
   resolveAndValidateShippingPaymentTiming,
 } from '../src/utils/payment-eligibility';
@@ -96,6 +98,7 @@ export async function runMockedPaymentAndCodUnitScenarios(): Promise<number> {
       },
     },
     txRows: [] as Array<any>,
+    auditRows: [] as Array<any>,
     lockChain: Promise.resolve(),
   };
 
@@ -192,6 +195,13 @@ export async function runMockedPaymentAndCodUnitScenarios(): Promise<number> {
           $executeRaw: async () => 1,
           orderPayment: {
             findUnique: async () => ({ ...state.orderB.payment }),
+          },
+          orderPaymentAudit: {
+            create: async ({ data }: any) => {
+              const row = { id: `audit-mem-${state.auditRows.length + 1}`, ...data };
+              state.auditRows.push(row);
+              return row;
+            },
           },
           paymentTransaction: {
             updateMany: async ({ where, data }: any) => {
@@ -308,6 +318,7 @@ export async function runMockedPaymentAndCodUnitScenarios(): Promise<number> {
         'SHIPPER không được giao đơn gọi COD_COLLECTION'
       );
 
+      // SHIPPER gọi PREPAY_SHIPPING KHÔNG truyền DRIVER_AT_PICKUP -> vẫn chặn 403
       await expectError(
         () =>
           zalopayService.createPaymentOrder({
@@ -316,8 +327,76 @@ export async function runMockedPaymentAndCodUnitScenarios(): Promise<number> {
             user: shipperAssigned,
           }),
         ForbiddenException,
-        'SHIPPER gọi PREPAY_SHIPPING'
+        'SHIPPER gọi PREPAY_SHIPPING mặc định không có DRIVER_AT_PICKUP'
       );
+
+      // CUSTOMER hoặc SHIPPER lạ truyền DRIVER_AT_PICKUP -> chặn 403
+      await expectError(
+        () =>
+          zalopayService.createPaymentOrder({
+            orderId: state.orderB.id,
+            transactionType: TransactionType.PREPAY_SHIPPING,
+            initiatedBy: 'DRIVER_AT_PICKUP',
+            user: custB,
+          }),
+        ForbiddenException,
+        'CUSTOMER gọi DRIVER_AT_PICKUP'
+      );
+
+      await expectError(
+        () =>
+          zalopayService.createPaymentOrder({
+            orderId: state.orderB.id,
+            transactionType: TransactionType.PREPAY_SHIPPING,
+            initiatedBy: 'DRIVER_AT_PICKUP',
+            user: shipperOther,
+          }),
+        ForbiddenException,
+        'SHIPPER lạ gọi DRIVER_AT_PICKUP'
+      );
+
+      // SHIPPER được gán chuyến gọi DRIVER_AT_PICKUP nhưng đơn đang OUT_FOR_DELIVERY (sai trạng thái lấy hàng) -> 400
+      await expectError(
+        () =>
+          zalopayService.createPaymentOrder({
+            orderId: state.orderB.id,
+            transactionType: TransactionType.PREPAY_SHIPPING,
+            initiatedBy: 'DRIVER_AT_PICKUP',
+            user: shipperAssigned,
+          }),
+        BadRequestException,
+        'SHIPPER gọi DRIVER_AT_PICKUP khi đơn đang OUT_FOR_DELIVERY'
+      );
+
+      // SHIPPER được gán chuyến gọi DRIVER_AT_PICKUP khi đơn đang PICKUP_ASSIGNED (cả ON_PICKUP) -> CHO PHÉP
+      const origTiming = (state.orderB.payment as any).shippingPaymentTiming;
+      state.orderB.status = OrderStatus.PICKUP_ASSIGNED;
+      (state.orderB.payment as any).shippingPaymentTiming = ShippingPaymentTiming.ON_PICKUP;
+      const beforeTxCount = state.txRows.length;
+      const beforeAuditCount = state.auditRows.length;
+      const pickupQrRes = await zalopayService.createPaymentOrder({
+        orderId: state.orderB.id,
+        transactionType: TransactionType.PREPAY_SHIPPING,
+        initiatedBy: 'DRIVER_AT_PICKUP',
+        user: shipperAssigned,
+      });
+      const createdPickupTx = state.txRows[beforeTxCount];
+      const createdPickupAudit = state.auditRows[beforeAuditCount];
+      if (
+        !pickupQrRes.success ||
+        !createdPickupTx ||
+        createdPickupTx.collectedByDriverId !== null ||
+        createdPickupTx.providerMetadata?.initiatedByDriverId !== 'shipper-1' ||
+        createdPickupAudit?.field !== 'prepayInitiatedBy'
+      ) {
+        throw new Error('SHIPPER hợp lệ tạo PREPAY_SHIPPING với DRIVER_AT_PICKUP phải thành công và ghi audit');
+      }
+      const ttlMs = new Date(createdPickupTx.expiresAt).getTime() - Date.now();
+      if (ttlMs < 150000 || ttlMs > 190000) {
+        throw new Error(`TTL DRIVER_AT_PICKUP kỳ vọng ~180s, thực tế: ${ttlMs}ms`);
+      }
+      state.orderB.status = OrderStatus.OUT_FOR_DELIVERY;
+      (state.orderB.payment as any).shippingPaymentTiming = origTiming;
 
       // SHIPPER được giao đơn nhưng đơn còn CREATED -> 400
       state.orderB.status = OrderStatus.CREATED;
@@ -333,7 +412,7 @@ export async function runMockedPaymentAndCodUnitScenarios(): Promise<number> {
       );
       state.orderB.status = OrderStatus.OUT_FOR_DELIVERY;
 
-      console.log('   ✅ ĐẠT: CUSTOMER/STAFF/SHIPPER lạ bị chặn 403; SHIPPER bị chặn PREPAY_SHIPPING; kiểm tra trạng thái đơn hợp lệ.');
+      console.log('   ✅ ĐẠT: Chặn CUSTOMER/STAFF/SHIPPER lạ; cho phép DRIVER_AT_PICKUP đúng tuyến PICKUP (TTL 180s + audit).');
       passed++;
     }
 
@@ -1324,19 +1403,33 @@ export async function runMockedPaymentAndCodUnitScenarios(): Promise<number> {
         }
       }
 
-      // Kiểm tra thêm tổ hợp SENDER + ON_PICKUP (chuẩn bị cho Phase A.1) -> luôn bị chặn PREPAY_SHIPPING
-      if (
-        canPrepayShipping({
-          status: OrderStatus.CREATED,
-          payment: {
-            feePayer: FeePayer.SENDER,
-            shippingPaymentStatus: PaymentStatus.UNPAID,
-            paymentStatus: PaymentStatus.UNPAID,
-            shippingPaymentTiming: 'ON_PICKUP',
-          },
-        })
-      ) {
-        throw new Error('Đơn SENDER + ON_PICKUP không được phép PREPAY_SHIPPING');
+      // Kiểm tra thêm tổ hợp SENDER + ON_PICKUP: CUSTOMER luôn bị chặn, nhưng DRIVER_AT_PICKUP được phép ở trạng thái lấy hàng
+      const onPickupOrder = {
+        status: OrderStatus.PICKUP_ASSIGNED,
+        payment: {
+          feePayer: FeePayer.SENDER,
+          shippingPaymentStatus: PaymentStatus.UNPAID,
+          paymentStatus: PaymentStatus.UNPAID,
+          shippingPaymentTiming: 'ON_PICKUP',
+        },
+      };
+      if (canPrepayShipping(onPickupOrder)) {
+        throw new Error('CUSTOMER không được phép PREPAY_SHIPPING cho đơn SENDER + ON_PICKUP');
+      }
+      if (!evaluatePrepayShippingEligibility(onPickupOrder, 'DRIVER_AT_PICKUP').allowed) {
+        throw new Error('DRIVER_AT_PICKUP phải được phép tạo QR cho đơn SENDER + ON_PICKUP đang PICKUP_ASSIGNED');
+      }
+      for (const st of Object.values(OrderStatus)) {
+        const expectedDriverAllowed = DRIVER_AT_PICKUP_PREPAY_ALLOWED_STATUSES.includes(st);
+        const actualDriverAllowed = evaluatePrepayShippingEligibility(
+          { ...onPickupOrder, status: st },
+          'DRIVER_AT_PICKUP'
+        ).allowed;
+        if (actualDriverAllowed !== expectedDriverAllowed) {
+          throw new Error(
+            `[DRIVER_AT_PICKUP eligibility sai] status=${st}: kỳ vọng ${expectedDriverAllowed}, nhận ${actualDriverAllowed}`
+          );
+        }
       }
 
       // Kiểm tra end-to-end qua zalopayService.createPaymentOrder:

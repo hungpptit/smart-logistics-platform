@@ -170,6 +170,7 @@ class _CodCollectionDialogState extends State<CodCollectionDialog> {
       orderId: widget.orderId.isNotEmpty ? widget.orderId : widget.orderCode,
       orderCode: widget.orderCode,
       transactionType: 'COD_COLLECTION',
+      qrOnlyMode: true,
       expectedAmount: _expectedTotal,
       sdkService: widget.sdkService,
       createOrderFn: widget.createOrderFn,

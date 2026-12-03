@@ -23,6 +23,7 @@ export class PaymentController {
         transactionType: dto.transactionType,
         description: dto.description,
         amount: dto.amount,
+        initiatedBy: dto.initiatedBy,
         user: req.user,
       });
 

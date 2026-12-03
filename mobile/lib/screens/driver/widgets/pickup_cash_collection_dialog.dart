@@ -3,16 +3,20 @@ import 'package:flutter/services.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_styles.dart';
 import '../../../core/utils/currency_formatter.dart';
+import '../../../services/zalopay_sdk_service.dart';
+import '../../../widgets/zalopay_payment_dialog.dart';
 import '../utils/driver_payment_helper.dart';
 
 class PickupCollectionDialogResult {
   final bool isFailureReported;
+  final bool paidViaZaloPay;
   final double? actualShippingCollected;
   final String? shippingCollectionNote;
   final String? requestId;
 
   const PickupCollectionDialogResult({
     this.isFailureReported = false,
+    this.paidViaZaloPay = false,
     this.actualShippingCollected,
     this.shippingCollectionNote,
     this.requestId,
@@ -21,31 +25,51 @@ class PickupCollectionDialogResult {
 
 Future<PickupCollectionDialogResult?> showPickupCashCollectionDialog({
   required BuildContext context,
+  String? orderId,
   required String orderCode,
   required double expectedShippingFee,
   bool isUnpaidPrepaidPlanA = false,
+  ZaloPaySdkService? sdkService,
+  CreateZaloPayOrderFn? createOrderFn,
+  QueryZaloPayStatusFn? queryStatusFn,
+  LaunchExternalUrlFn? launchUrlFn,
 }) {
   return showDialog<PickupCollectionDialogResult>(
     context: context,
     barrierDismissible: false,
     builder: (_) => PickupCashCollectionDialog(
+      orderId: orderId,
       orderCode: orderCode,
       expectedShippingFee: expectedShippingFee,
       isUnpaidPrepaidPlanA: isUnpaidPrepaidPlanA,
+      sdkService: sdkService,
+      createOrderFn: createOrderFn,
+      queryStatusFn: queryStatusFn,
+      launchUrlFn: launchUrlFn,
     ),
   );
 }
 
 class PickupCashCollectionDialog extends StatefulWidget {
+  final String? orderId;
   final String orderCode;
   final double expectedShippingFee;
   final bool isUnpaidPrepaidPlanA;
+  final ZaloPaySdkService? sdkService;
+  final CreateZaloPayOrderFn? createOrderFn;
+  final QueryZaloPayStatusFn? queryStatusFn;
+  final LaunchExternalUrlFn? launchUrlFn;
 
   const PickupCashCollectionDialog({
     super.key,
+    this.orderId,
     required this.orderCode,
     required this.expectedShippingFee,
     this.isUnpaidPrepaidPlanA = false,
+    this.sdkService,
+    this.createOrderFn,
+    this.queryStatusFn,
+    this.launchUrlFn,
   });
 
   @override
@@ -115,6 +139,36 @@ class _PickupCashCollectionDialogState
         requestId: buildDriverStatusRequestId(widget.orderCode, 'PICKED_UP'),
       ),
     );
+  }
+
+  Future<void> _payWithZaloPayQr() async {
+    final targetId = (widget.orderId != null && widget.orderId!.trim().isNotEmpty)
+        ? widget.orderId!.trim()
+        : widget.orderCode;
+    final paid = await showZaloPayPaymentDialog(
+      context: context,
+      orderId: targetId,
+      orderCode: widget.orderCode,
+      transactionType: 'PREPAY_SHIPPING',
+      initiatedBy: 'DRIVER_AT_PICKUP',
+      qrOnlyMode: true,
+      description: 'Thu cuoc van chuyen tai diem lay hang don ${widget.orderCode}',
+      expectedAmount: widget.expectedShippingFee,
+      sdkService: widget.sdkService,
+      createOrderFn: widget.createOrderFn,
+      queryStatusFn: widget.queryStatusFn,
+      launchUrlFn: widget.launchUrlFn,
+    );
+
+    if (paid == true && mounted) {
+      Navigator.pop(
+        context,
+        PickupCollectionDialogResult(
+          paidViaZaloPay: true,
+          requestId: buildDriverStatusRequestId(widget.orderCode, 'PICKED_UP'),
+        ),
+      );
+    }
   }
 
   @override
@@ -187,7 +241,7 @@ class _PickupCashCollectionDialogState
                     border: Border.all(color: const Color(0xFFF59E0B)),
                   ),
                   child: const Text(
-                    'Đơn SENDER chọn trả trước (PREPAID) nhưng chưa thanh toán ZaloPay. Bạn có thể thu tiền mặt thay thế ngay lúc lấy hàng, hoặc yêu cầu khách thanh toán trên app Khách hàng.',
+                    'Đơn SENDER chọn trả trước (PREPAID) nhưng chưa thanh toán ZaloPay. Bạn có thể thu tiền mặt thay thế ngay lúc lấy hàng, hoặc mở mã QR ZaloPay cho khách quét thanh toán trực tiếp.',
                     style: TextStyle(
                       fontSize: 11.5,
                       color: Color(0xFF92400E),
@@ -273,13 +327,37 @@ class _PickupCashCollectionDialogState
                     onPressed: _confirmCash,
                     icon: const Icon(Icons.check_circle_outline, size: 18),
                     label: const Text(
-                      'XÁC NHẬN THU CƯỚC & LẤY HÀNG',
+                      'Thu tiền mặt & Lấy hàng',
                       textAlign: TextAlign.center,
-                      style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12),
+                      style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
                     ),
                     style: ElevatedButton.styleFrom(
                       backgroundColor: const Color(0xFF15803D),
                       foregroundColor: Colors.white,
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 8),
+              SizedBox(
+                width: double.infinity,
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(minHeight: 46),
+                  child: OutlinedButton.icon(
+                    onPressed: _payWithZaloPayQr,
+                    icon: const Icon(Icons.qr_code_2, size: 20),
+                    label: const Text(
+                      'Khách quét QR ZaloPay',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                    ),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: const Color(0xFF0068FF),
+                      side: const BorderSide(color: Color(0xFF0068FF), width: 1.4),
                       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
                       shape: RoundedRectangleBorder(
                         borderRadius: BorderRadius.circular(10),
