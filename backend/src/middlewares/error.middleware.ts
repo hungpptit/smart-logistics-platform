@@ -66,14 +66,20 @@ export const errorMiddleware = (
     error instanceof Prisma.PrismaClientRustPanicError ||
     (typeof error?.name === 'string' && error.name.startsWith('Prisma'));
 
-  // Luôn log chi tiết lỗi vào log server console
   const status = isHttp ? error.status : (error.status || 500);
-  console.error(`[Error] ${req.method} ${req.url} - Status: ${status} - ErrorName: ${error?.name || 'Error'}`);
-  console.error('[Error Details]', error);
+  const summary = `[Error] ${req.method} ${req.originalUrl} - Status: ${status} - ${error?.name || 'Error'}: ${error?.message || ''}`;
+
+  // 4xx are expected client errors: log one line. 5xx / unknown: log the full stack.
+  if (status >= 500 || !isHttp || isPrismaError) {
+    console.error(summary);
+    console.error('[Error Details]', error);
+  } else {
+    console.warn(summary);
+  }
 
   if (isHttp && !isPrismaError) {
     if (error.errors && error.errors.length > 0) {
-      console.error('[Validation Errors]', JSON.stringify(error.errors, null, 2));
+      console.warn('[Validation Errors]', JSON.stringify(error.errors));
     }
     return res.status(status).json({
       success: false,

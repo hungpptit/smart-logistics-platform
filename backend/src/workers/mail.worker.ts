@@ -1,9 +1,10 @@
 import amqp from 'amqplib';
+import { env } from '../config/env';
 import nodemailer from 'nodemailer';
 import { maskUrlCredentials, sanitizeLogMessage } from '../utils/mask.util';
 
 class MailWorker {
-  private url = process.env.RABBITMQ_URL || 'amqp://guest:guest@localhost:5672';
+  private url = env.rabbitmqUrl;
   private queue = 'mail_queue';
   private transporter: nodemailer.Transporter;
 
