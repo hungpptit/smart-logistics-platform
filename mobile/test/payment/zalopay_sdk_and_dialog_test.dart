@@ -143,7 +143,8 @@ void main() {
                 orderCode: 'ORD-001',
                 expectedAmount: 27000,
                 sdkService: sdk,
-                createOrderFn: ({required orderId, transactionType = 'PREPAY_SHIPPING', description}) async => (
+                getStoredRoleFn: () async => 'CUSTOMER',
+                createOrderFn: ({required orderId, transactionType = 'PREPAY_SHIPPING', description, initiatedBy}) async => (
                   success: true,
                   message: 'OK',
                   data: const ZaloPayCreateOrderData(
@@ -214,7 +215,8 @@ void main() {
                 orderId: 'ord-2',
                 orderCode: 'ORD-002',
                 sdkService: sdk,
-                createOrderFn: ({required orderId, transactionType = 'PREPAY_SHIPPING', description}) async => (
+                getStoredRoleFn: () async => 'CUSTOMER',
+                createOrderFn: ({required orderId, transactionType = 'PREPAY_SHIPPING', description, initiatedBy}) async => (
                   success: true,
                   message: 'OK',
                   data: const ZaloPayCreateOrderData(
@@ -259,6 +261,101 @@ void main() {
           launchedUri?.toString(),
           'https://qcgateway.zalopay.vn/openinapp?order=fallback',
         );
+      },
+    );
+
+    testWidgets(
+      'Role SHIPPER luôn ẩn nút mở app & web ZaloPay kể cả với PREPAY_SHIPPING; role CUSTOMER vẫn hiển thị đầy đủ',
+      (tester) async {
+        final sdk = ZaloPaySdkService(
+          channel: channel,
+          androidSupportedOverride: () => true,
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: ZaloPayPaymentDialog(
+                key: const ValueKey('role-shipper'),
+                orderId: 'ord-role-1',
+                orderCode: 'ORD-ROLE-1',
+                transactionType: 'PREPAY_SHIPPING',
+                sdkService: sdk,
+                getStoredRoleFn: () async => 'SHIPPER',
+                createOrderFn: ({required orderId, transactionType = 'PREPAY_SHIPPING', description, initiatedBy}) async => (
+                  success: true,
+                  message: 'OK',
+                  data: const ZaloPayCreateOrderData(
+                    merchantTransCode: '261203_ROLE_1',
+                    orderUrl: 'https://qcgateway.zalopay.vn/openinapp?order=role1',
+                    zpTransToken: 'zp_tok_role_1',
+                    qrCode: 'https://qcgateway.zalopay.vn/openinapp?order=role1',
+                    returnCode: 1,
+                    amount: 20500,
+                  ),
+                ),
+                queryStatusFn: (_) async => (
+                  success: true,
+                  message: 'OK',
+                  data: const ZaloPayQueryStatusData(
+                    success: false,
+                    returnCode: 3,
+                    isProcessing: true,
+                    amount: 20500,
+                    localTransactionStatus: 'PENDING',
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+
+        await tester.pump();
+        expect(find.text('Thanh toán qua app ZaloPay Sandbox'), findsNothing);
+        expect(find.text('Mở trang thanh toán ZaloPay'), findsNothing);
+        expect(find.textContaining('Khách hàng mở app ZaloPay'), findsOneWidget);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: ZaloPayPaymentDialog(
+                key: const ValueKey('role-customer'),
+                orderId: 'ord-role-2',
+                orderCode: 'ORD-ROLE-2',
+                transactionType: 'PREPAY_SHIPPING',
+                sdkService: sdk,
+                getStoredRoleFn: () async => 'CUSTOMER',
+                createOrderFn: ({required orderId, transactionType = 'PREPAY_SHIPPING', description, initiatedBy}) async => (
+                  success: true,
+                  message: 'OK',
+                  data: const ZaloPayCreateOrderData(
+                    merchantTransCode: '261203_ROLE_2',
+                    orderUrl: 'https://qcgateway.zalopay.vn/openinapp?order=role2',
+                    zpTransToken: 'zp_tok_role_2',
+                    qrCode: 'https://qcgateway.zalopay.vn/openinapp?order=role2',
+                    returnCode: 1,
+                    amount: 20500,
+                  ),
+                ),
+                queryStatusFn: (_) async => (
+                  success: true,
+                  message: 'OK',
+                  data: const ZaloPayQueryStatusData(
+                    success: false,
+                    returnCode: 3,
+                    isProcessing: true,
+                    amount: 20500,
+                    localTransactionStatus: 'PENDING',
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+
+        await tester.pump();
+        expect(find.text('Thanh toán qua app ZaloPay Sandbox'), findsOneWidget);
+        expect(find.text('Mở trang thanh toán ZaloPay'), findsOneWidget);
       },
     );
   });

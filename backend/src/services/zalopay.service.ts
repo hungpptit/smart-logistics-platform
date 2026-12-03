@@ -13,6 +13,8 @@ import {
   DeliveryResult,
   OrderStatus,
   FeePayer,
+  RouteStopType,
+  ShippingPaymentTiming,
   Prisma,
 } from '@prisma/client';
 import {
@@ -28,11 +30,15 @@ import {
   isOrderInStaffFacility,
 } from '../utils/order-access.util';
 import { resolveZaloPayFailure } from '../utils/zalopay-codes.util';
-import { evaluatePrepayShippingEligibility } from '../utils/payment-eligibility';
+import {
+  evaluatePrepayShippingEligibility,
+  PrepayShippingInitiatedBy,
+} from '../utils/payment-eligibility';
 
-/** Thời hạn hiệu lực phiên thanh toán ZaloPay theo loại giao dịch (Phase A.3) */
-export const ZALOPAY_PREPAY_EXPIRE_MS = 15 * 60 * 1000; // 15 phút (900s) cho PREPAY_SHIPPING
-export const ZALOPAY_COD_EXPIRE_MS = 3 * 60 * 1000;     // 3 phút (180s) cho COD_COLLECTION
+/** Thời hạn hiệu lực phiên thanh toán ZaloPay theo loại giao dịch (Phase A.3 & PICKUP QR) */
+export const ZALOPAY_PREPAY_EXPIRE_MS = 15 * 60 * 1000;              // 15 phút (900s) cho CUSTOMER PREPAY_SHIPPING
+export const ZALOPAY_DRIVER_PICKUP_PREPAY_EXPIRE_MS = 3 * 60 * 1000; // 3 phút (180s) cho Shipper tạo QR tại PICKUP
+export const ZALOPAY_COD_EXPIRE_MS = 3 * 60 * 1000;                  // 3 phút (180s) cho COD_COLLECTION
 
 export interface CreateZaloPayOrderParams {
   orderId: string;
@@ -43,6 +49,7 @@ export interface CreateZaloPayOrderParams {
   transactionType: TransactionType;
   description?: string;
   driverId?: string;
+  initiatedBy?: PrepayShippingInitiatedBy;
   user?: UserPayload;
 }
 
@@ -141,9 +148,10 @@ export class ZaloPayService {
     };
     transactionType: TransactionType;
     mode: 'create' | 'query';
+    initiatedBy?: PrepayShippingInitiatedBy;
     denyMessageForNotFound?: string;
   }): Promise<{ callerStaffId: string | null }> {
-    const { user, order, transactionType, mode, denyMessageForNotFound } = params;
+    const { user, order, transactionType, mode, initiatedBy, denyMessageForNotFound } = params;
 
     if (!user) {
       if (mode === 'query') {
@@ -167,9 +175,32 @@ export class ZaloPayService {
 
     const isStaff = roles.includes('STAFF');
     const isCustomer = roles.includes('CUSTOMER');
-    const isShipper = roles.includes('SHIPPER');
+    const isShipper = roles.includes('SHIPPER') || roles.includes('DRIVER');
 
     if (transactionType === TransactionType.PREPAY_SHIPPING) {
+      if (mode === 'create' && initiatedBy === 'DRIVER_AT_PICKUP') {
+        if (!isShipper) {
+          return deny('Chỉ Shipper được phân công chuyến lấy hàng mới được tạo QR chế độ DRIVER_AT_PICKUP');
+        }
+        const staff = await prisma.staff.findUnique({
+          where: { userId: user.id },
+          select: { id: true },
+        });
+        if (!staff) {
+          return deny('Tài khoản của bạn không có hồ sơ tài xế');
+        }
+        const assignedPickup = await isDriverAssignedToOrder(
+          prisma,
+          order.id,
+          staff.id,
+          RouteStopType.PICKUP
+        );
+        if (!assignedPickup) {
+          return deny('Đơn hàng này không thuộc lộ trình lấy hàng (PICKUP) được phân công cho bạn');
+        }
+        return { callerStaffId: staff.id };
+      }
+
       if (isStaff) {
         const staff = await prisma.staff.findUnique({
           where: { userId: user.id },
@@ -199,6 +230,26 @@ export class ZaloPayService {
           return deny('Bạn không có quyền thao tác với đơn hàng của khách hàng khác');
         }
         return { callerStaffId: null };
+      }
+
+      if (mode === 'query' && isShipper) {
+        const staff = await prisma.staff.findUnique({
+          where: { userId: user.id },
+          select: { id: true },
+        });
+        if (!staff) {
+          return deny('Tài khoản của bạn không có hồ sơ tài xế');
+        }
+        const assignedPickup = await isDriverAssignedToOrder(
+          prisma,
+          order.id,
+          staff.id,
+          RouteStopType.PICKUP
+        );
+        if (!assignedPickup) {
+          return deny('Đơn hàng này không thuộc lộ trình lấy hàng (PICKUP) được phân công cho bạn');
+        }
+        return { callerStaffId: staff.id };
       }
 
       return deny('Vai trò hiện tại không được phép thực hiện thanh toán cước (PREPAY_SHIPPING)');
@@ -265,7 +316,18 @@ export class ZaloPayService {
       transactionType,
       description,
       driverId,
+      initiatedBy,
     } = params;
+
+    const effectiveInitiatedBy: PrepayShippingInitiatedBy =
+      initiatedBy === 'DRIVER_AT_PICKUP' ? 'DRIVER_AT_PICKUP' : 'CUSTOMER';
+
+    if (
+      transactionType === TransactionType.COD_COLLECTION &&
+      effectiveInitiatedBy === 'DRIVER_AT_PICKUP'
+    ) {
+      throw new BadRequestException('Chế độ DRIVER_AT_PICKUP chỉ áp dụng cho giao dịch PREPAY_SHIPPING');
+    }
 
     // 1.1. Lấy thông tin Order & OrderPayment trực tiếp từ CSDL (Không tin số tiền từ client)
     const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(orderId);
@@ -289,6 +351,7 @@ export class ZaloPayService {
       order,
       transactionType,
       mode: 'create',
+      initiatedBy: effectiveInitiatedBy,
     });
 
     // Kiểm tra trạng thái đơn hợp lệ cho COD_COLLECTION
@@ -319,7 +382,7 @@ export class ZaloPayService {
           `Cước vận chuyển của đơn hàng ${order.orderCode} đã được thu tiền mặt (${orderPayment.shippingCollectionStatus}) trước đó.`
         );
       }
-      const eligibility = evaluatePrepayShippingEligibility(order);
+      const eligibility = evaluatePrepayShippingEligibility(order, effectiveInitiatedBy);
       if (!eligibility.allowed) {
         throw new BadRequestException(
           `Không thể tạo thanh toán cước cho đơn hàng ${order.orderCode}: ${eligibility.reason}`
@@ -383,8 +446,9 @@ export class ZaloPayService {
     const appTransId = ZaloPayService.generateAppTransId(order.orderCode);
     const appTime = Date.now();
     const expireDurationMs =
-      transactionType === TransactionType.COD_COLLECTION
-        ? ZALOPAY_COD_EXPIRE_MS
+      transactionType === TransactionType.COD_COLLECTION ||
+      effectiveInitiatedBy === 'DRIVER_AT_PICKUP'
+        ? ZALOPAY_DRIVER_PICKUP_PREPAY_EXPIRE_MS
         : ZALOPAY_PREPAY_EXPIRE_MS;
     const expiresAt = new Date(appTime + expireDurationMs);
 
@@ -528,7 +592,7 @@ export class ZaloPayService {
         },
       });
 
-      return await tx.paymentTransaction.create({
+      const createdTx = await tx.paymentTransaction.create({
         data: {
           orderPaymentId: orderPayment.id,
           gatewayProvider: GatewayProvider.ZALOPAY,
@@ -544,8 +608,35 @@ export class ZaloPayService {
           qrCodeUrl: null,
           collectedByDriverId,
           expiresAt,
+          providerMetadata:
+            effectiveInitiatedBy === 'DRIVER_AT_PICKUP'
+              ? {
+                  initiatedBy: 'DRIVER_AT_PICKUP',
+                  ...(callerStaffId ? { initiatedByDriverId: callerStaffId } : {}),
+                  initiatedByUserId: params.user?.id || null,
+                }
+              : undefined,
         },
       });
+
+      if (
+        transactionType === TransactionType.PREPAY_SHIPPING &&
+        effectiveInitiatedBy === 'DRIVER_AT_PICKUP' &&
+        typeof (tx as any).orderPaymentAudit?.create === 'function'
+      ) {
+        await (tx as any).orderPaymentAudit.create({
+          data: {
+            orderPaymentId: orderPayment.id,
+            field: 'prepayInitiatedBy',
+            oldValue: null,
+            newValue: callerStaffId ? `DRIVER:${callerStaffId}` : `USER:${params.user?.id || 'UNKNOWN'}`,
+            changedByUserId: params.user?.id || null,
+            reason: `Shipper mở QR ZaloPay thu cước tại điểm lấy hàng (AppTransId: ${appTransId})`,
+          },
+        });
+      }
+
+      return createdTx;
     });
 
     console.log(`💳 [ZaloPay] Created PENDING transaction ${transaction.id} (MerchantTransCode: ${appTransId}) in DB`);
@@ -590,6 +681,13 @@ export class ZaloPayService {
       }
     }
 
+    const baseMetadata =
+      transaction.providerMetadata &&
+      typeof transaction.providerMetadata === 'object' &&
+      !Array.isArray(transaction.providerMetadata)
+        ? (transaction.providerMetadata as Record<string, any>)
+        : {};
+
     // 1.8. Nếu ZaloPay trả lỗi hoặc gọi API thất bại: cập nhật bản ghi sang FAILED kèm lý do
     if (!resData || resData.return_code !== 1) {
       const failCode = resData ? String(resData.return_code) : (callError?.response?.data?.return_code ? String(callError.response.data.return_code) : 'GATEWAY_ERROR');
@@ -601,10 +699,17 @@ export class ZaloPayService {
           transactionStatus: TransactionStatus.FAILED,
           failureCode: failCode,
           failureMessage: failMessage,
-          providerMetadata: resData ? {
-            sub_return_code: resData.sub_return_code,
-            sub_return_message: resData.sub_return_message,
-          } : (callError?.response?.data ? callError.response.data : undefined),
+          providerMetadata: {
+            ...baseMetadata,
+            ...(resData
+              ? {
+                  sub_return_code: resData.sub_return_code,
+                  sub_return_message: resData.sub_return_message,
+                }
+              : callError?.response?.data && typeof callError.response.data === 'object'
+              ? callError.response.data
+              : {}),
+          },
         },
       });
 
@@ -630,6 +735,7 @@ export class ZaloPayService {
         paymentUrl: resData.order_url || null,
         qrCodeUrl: resData.order_url || null,
         providerMetadata: {
+          ...baseMetadata,
           zp_trans_token: resData.zp_trans_token,
           sub_return_code: resData.sub_return_code,
           sub_return_message: resData.sub_return_message,
@@ -970,11 +1076,31 @@ export class ZaloPayService {
 
       if (transaction.transactionType === TransactionType.PREPAY_SHIPPING) {
         updateData.shippingPaymentStatus = PaymentStatus.PAID;
-        const finalCod = Number(orderPayment.finalCodAmount) || 0;
+        const wasOnPickup =
+          currentOrderPayment.shippingPaymentTiming === ShippingPaymentTiming.ON_PICKUP;
+        if (wasOnPickup) {
+          updateData.shippingPaymentTiming = ShippingPaymentTiming.PREPAID;
+        }
+        if (wasOnPickup || existingMetadata.initiatedBy === 'DRIVER_AT_PICKUP') {
+          updateData.shippingCollectionStatus = CodCollectionStatus.REMITTED;
+          updateData.shippingRemittanceId = null;
+          updateData.shippingCollectedByDriverId = null;
+          updateData.actualShippingCollected = transaction.shippingAmount
+            ? new Prisma.Decimal(transaction.shippingAmount)
+            : new Prisma.Decimal(currentOrderPayment.finalShippingFee ?? 0).plus(
+                new Prisma.Decimal(currentOrderPayment.finalInsuranceFee ?? 0)
+              );
+          updateData.shippingCollectedAt = new Date(serverTime);
+          updateData.shippingCollectionNote =
+            existingMetadata.initiatedBy === 'DRIVER_AT_PICKUP'
+              ? 'ZALOPAY_ONLINE: Thu cước trực tuyến qua cổng ZaloPay tại điểm lấy hàng'
+              : 'ZALOPAY_ONLINE: Thanh toán cước trực tuyến qua cổng ZaloPay';
+        }
+        const finalCod = Number(currentOrderPayment.finalCodAmount ?? orderPayment.finalCodAmount ?? 0) || 0;
         if (
           finalCod === 0 ||
-          orderPayment.codCollectionStatus === CodCollectionStatus.COLLECTED ||
-          orderPayment.codCollectionStatus === CodCollectionStatus.REMITTED
+          currentOrderPayment.codCollectionStatus === CodCollectionStatus.COLLECTED ||
+          currentOrderPayment.codCollectionStatus === CodCollectionStatus.REMITTED
         ) {
           updateData.paymentStatus = PaymentStatus.PAID;
         }
@@ -1028,6 +1154,26 @@ export class ZaloPayService {
         where: { id: orderPayment.id },
         data: updateData,
       });
+
+      if (
+        transaction.transactionType === TransactionType.PREPAY_SHIPPING &&
+        currentOrderPayment.shippingPaymentTiming === ShippingPaymentTiming.ON_PICKUP &&
+        typeof (tx as any).orderPaymentAudit?.create === 'function'
+      ) {
+        await (tx as any).orderPaymentAudit.create({
+          data: {
+            orderPaymentId: currentOrderPayment.id,
+            field: 'shippingPaymentTiming',
+            oldValue: ShippingPaymentTiming.ON_PICKUP,
+            newValue: ShippingPaymentTiming.PREPAID,
+            changedByUserId:
+              typeof existingMetadata.initiatedByUserId === 'string'
+                ? existingMetadata.initiatedByUserId
+                : null,
+            reason: `Thanh toán QR ZaloPay (${merchantTransCode}) thành công -> chuyển timing từ ON_PICKUP sang PREPAID`,
+          },
+        });
+      }
 
       if (transaction.transactionType === TransactionType.PREPAY_SHIPPING) {
         console.log(

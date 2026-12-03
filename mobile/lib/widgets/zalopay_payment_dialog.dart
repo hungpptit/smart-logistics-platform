@@ -6,13 +6,17 @@ import '../core/theme/app_colors.dart';
 import '../core/theme/app_styles.dart';
 import '../core/theme/app_typography.dart';
 import '../core/utils/currency_formatter.dart';
+import '../services/auth_service.dart';
 import '../services/payment_service.dart';
 import '../services/zalopay_sdk_service.dart';
+
+typedef GetStoredRoleFn = Future<String?> Function();
 
 typedef CreateZaloPayOrderFn = Future<({bool success, String message, ZaloPayCreateOrderData? data})> Function({
   required String orderId,
   String transactionType,
   String? description,
+  String? initiatedBy,
 });
 
 typedef QueryZaloPayStatusFn = Future<({bool success, String message, ZaloPayQueryStatusData? data})> Function(
@@ -27,12 +31,15 @@ Future<bool?> showZaloPayPaymentDialog({
   required String orderCode,
   String transactionType = 'PREPAY_SHIPPING',
   String? description,
+  String? initiatedBy,
+  bool qrOnlyMode = false,
   double? expectedAmount,
   VoidCallback? onPaymentSuccess,
   ZaloPaySdkService? sdkService,
   CreateZaloPayOrderFn? createOrderFn,
   QueryZaloPayStatusFn? queryStatusFn,
   LaunchExternalUrlFn? launchUrlFn,
+  GetStoredRoleFn? getStoredRoleFn,
 }) {
   return showDialog<bool>(
     context: context,
@@ -42,12 +49,15 @@ Future<bool?> showZaloPayPaymentDialog({
       orderCode: orderCode,
       transactionType: transactionType,
       description: description,
+      initiatedBy: initiatedBy,
+      qrOnlyMode: qrOnlyMode,
       expectedAmount: expectedAmount,
       onPaymentSuccess: onPaymentSuccess,
       sdkService: sdkService,
       createOrderFn: createOrderFn,
       queryStatusFn: queryStatusFn,
       launchUrlFn: launchUrlFn,
+      getStoredRoleFn: getStoredRoleFn,
     ),
   );
 }
@@ -66,12 +76,15 @@ class ZaloPayPaymentDialog extends StatefulWidget {
   final String orderCode;
   final String transactionType;
   final String? description;
+  final String? initiatedBy;
+  final bool qrOnlyMode;
   final double? expectedAmount;
   final VoidCallback? onPaymentSuccess;
   final ZaloPaySdkService? sdkService;
   final CreateZaloPayOrderFn? createOrderFn;
   final QueryZaloPayStatusFn? queryStatusFn;
   final LaunchExternalUrlFn? launchUrlFn;
+  final GetStoredRoleFn? getStoredRoleFn;
 
   const ZaloPayPaymentDialog({
     super.key,
@@ -79,12 +92,15 @@ class ZaloPayPaymentDialog extends StatefulWidget {
     required this.orderCode,
     this.transactionType = 'PREPAY_SHIPPING',
     this.description,
+    this.initiatedBy,
+    this.qrOnlyMode = false,
     this.expectedAmount,
     this.onPaymentSuccess,
     this.sdkService,
     this.createOrderFn,
     this.queryStatusFn,
     this.launchUrlFn,
+    this.getStoredRoleFn,
   });
 
   @override
@@ -97,9 +113,11 @@ class _ZaloPayPaymentDialogState extends State<ZaloPayPaymentDialog>
   late final CreateZaloPayOrderFn _createOrderFn;
   late final QueryZaloPayStatusFn _queryStatusFn;
   late final LaunchExternalUrlFn _launchUrlFn;
+  late final GetStoredRoleFn _getStoredRoleFn;
 
   _DialogPaymentState _state = _DialogPaymentState.creating;
   ZaloPayCreateOrderData? _session;
+  String? _storedRole;
   String _statusMessage = 'Đang khởi tạo phiên thanh toán ZaloPay...';
   String? _sdkNotice;
   bool _isQuerying = false;
@@ -119,6 +137,7 @@ class _ZaloPayPaymentDialogState extends State<ZaloPayPaymentDialog>
     _queryStatusFn = widget.queryStatusFn ?? PaymentService.queryZaloPayStatus;
     _launchUrlFn = widget.launchUrlFn ??
         ((uri) => launchUrl(uri, mode: LaunchMode.externalApplication));
+    _getStoredRoleFn = widget.getStoredRoleFn ?? AuthService.getStoredRole;
     _createSession();
   }
 
@@ -145,8 +164,22 @@ class _ZaloPayPaymentDialogState extends State<ZaloPayPaymentDialog>
     _pollTimer = null;
   }
 
+  bool get _isNonCustomerRole =>
+      _storedRole != null &&
+      _storedRole!.isNotEmpty &&
+      _storedRole != 'CUSTOMER';
+
+  bool get _isDriverQrOnly =>
+      widget.qrOnlyMode ||
+      widget.transactionType == 'COD_COLLECTION' ||
+      widget.initiatedBy == 'DRIVER_AT_PICKUP' ||
+      _isNonCustomerRole;
+
   int get _initialTtlSeconds =>
-      widget.transactionType == 'COD_COLLECTION' ? 180 : 900;
+      (widget.transactionType == 'COD_COLLECTION' ||
+              widget.initiatedBy == 'DRIVER_AT_PICKUP')
+          ? 180
+          : 900;
 
   Future<void> _createSession() async {
     _stopTimers();
@@ -159,6 +192,17 @@ class _ZaloPayPaymentDialogState extends State<ZaloPayPaymentDialog>
       });
     }
 
+    if (!_isDriverQrOnly) {
+      String? resolvedRole = _storedRole;
+      try {
+        resolvedRole = await _getStoredRoleFn()
+            .then<String?>((value) => value)
+            .timeout(const Duration(seconds: 2), onTimeout: () => null);
+      } catch (_) {}
+      if (!mounted) return;
+      _storedRole = resolvedRole?.trim().toUpperCase();
+    }
+
     final defaultDesc = widget.transactionType == 'COD_COLLECTION'
         ? 'Thu ho COD don ${widget.orderCode}'
         : 'Thanh toan cuoc van chuyen don ${widget.orderCode}';
@@ -167,6 +211,7 @@ class _ZaloPayPaymentDialogState extends State<ZaloPayPaymentDialog>
       orderId: widget.orderId,
       transactionType: widget.transactionType,
       description: widget.description ?? defaultDesc,
+      initiatedBy: widget.initiatedBy,
     );
 
     if (!mounted) return;
@@ -183,7 +228,9 @@ class _ZaloPayPaymentDialogState extends State<ZaloPayPaymentDialog>
       _session = res.data;
       _state = _DialogPaymentState.waiting;
       _remainingSeconds = _initialTtlSeconds;
-      _statusMessage = 'Chọn mở app ZaloPay Sandbox hoặc quét mã QR để thanh toán.';
+      _statusMessage = _isDriverQrOnly
+          ? 'Đưa mã QR này cho khách hàng dùng app ZaloPay quét để thanh toán.'
+          : 'Chọn mở app ZaloPay Sandbox hoặc quét mã QR để thanh toán.';
     });
     _startTimers();
   }
@@ -564,7 +611,8 @@ class _ZaloPayPaymentDialogState extends State<ZaloPayPaymentDialog>
         final session = _session!;
         final qrPayload =
             (session.qrCode != null && session.qrCode!.isNotEmpty) ? session.qrCode! : session.orderUrl;
-        final canOpenNativeApp = _sdkService.isAndroidNativeSupported &&
+        final canOpenNativeApp = !_isDriverQrOnly &&
+            _sdkService.isAndroidNativeSupported &&
             session.zpTransToken != null &&
             session.zpTransToken!.isNotEmpty;
 
@@ -596,7 +644,7 @@ class _ZaloPayPaymentDialogState extends State<ZaloPayPaymentDialog>
                 child: QrImageView(
                   data: qrPayload,
                   version: QrVersions.auto,
-                  size: 150,
+                  size: _isDriverQrOnly ? 200 : 150,
                 ),
               ),
             const SizedBox(height: 10),
@@ -604,6 +652,28 @@ class _ZaloPayPaymentDialogState extends State<ZaloPayPaymentDialog>
               'Mã GD: ${session.merchantTransCode}',
               style: AppTypography.labelMd.copyWith(color: AppColors.secondary),
             ),
+            if (_isDriverQrOnly) ...[
+              const SizedBox(height: 10),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFF0F9FF),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: const Color(0xFFBAE6FD)),
+                ),
+                child: const Text(
+                  'Khách hàng mở app ZaloPay trên điện thoại để quét mã QR này. Hệ thống sẽ tự động xác nhận ngay khi thanh toán xong.',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: Color(0xFF0369A1),
+                    fontWeight: FontWeight.w500,
+                    height: 1.35,
+                  ),
+                ),
+              ),
+            ],
             if (_sdkNotice != null) ...[
               const SizedBox(height: 10),
               Container(
@@ -650,7 +720,7 @@ class _ZaloPayPaymentDialogState extends State<ZaloPayPaymentDialog>
               ),
               const SizedBox(height: 8),
             ],
-            if (session.orderUrl.isNotEmpty) ...[
+            if (!_isDriverQrOnly && session.orderUrl.isNotEmpty) ...[
               SizedBox(
                 width: double.infinity,
                 height: 44,

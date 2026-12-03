@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { OrderController } from '../controllers/order.controller';
 import { validationMiddleware } from '../middlewares/validation.middleware';
 import { authMiddleware, requireRoles } from '../middlewares/auth.middleware';
-import { CreateOrderDto, UpdateOrderStatusDto, UploadProofPhotoDto } from '../dtos/order.dto';
+import { CreateOrderDto, DeleteProofPhotoDto, UpdateOrderStatusDto, UploadProofPhotoDto } from '../dtos/order.dto';
 
 const router = Router();
 const orderController = new OrderController();
@@ -296,6 +296,24 @@ router.post(
   requireRoles(['ADMIN', 'STAFF', 'SHIPPER', 'DRIVER']),
   validationMiddleware(UploadProofPhotoDto),
   orderController.uploadProofPhoto
+);
+
+router.delete(
+  '/:id/proof-photo',
+  requireRoles(['ADMIN', 'STAFF', 'SHIPPER', 'DRIVER']),
+  (req, _res, next) => {
+    // Một số proxy/client có thể lược bỏ body của HTTP DELETE -> fallback đọc từ query string
+    if ((!req.body || !req.body.publicId) && req.query?.publicId) {
+      req.body = {
+        ...(req.body || {}),
+        publicId: String(req.query.publicId),
+        ...(req.query.fileUrl ? { fileUrl: String(req.query.fileUrl) } : {}),
+      };
+    }
+    next();
+  },
+  validationMiddleware(DeleteProofPhotoDto),
+  orderController.deleteProofPhoto
 );
 
 /**

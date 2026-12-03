@@ -66,8 +66,11 @@ class StopDetailsDialog extends StatelessWidget {
     return StatefulBuilder(
       builder: (context, setDialogState) {
         final bool isLinehaul = _isLinehaul;
-        final bool isCheckedIn = stop['isCheckedIn'] == true || isLinehaul;
-        final bool hasPhoto = stop['photo'] != null;
+        final bool isCheckedIn =
+            stop['isCheckedIn'] == true || stop['isQrVerified'] == true || isLinehaul;
+        final bool hasPhoto =
+            stop['photo'] != null ||
+            (stop['proofFileUrl']?.toString().isNotEmpty ?? false);
         final bool canComplete = isLinehaul ? true : (isCheckedIn && hasPhoto);
         final bool isPickupStop = _isPickupStop;
 
@@ -286,13 +289,19 @@ class StopDetailsDialog extends StatelessWidget {
                                 Text(
                                   isPickupStop
                                       ? ((stop['totalToCollect'] as num? ?? 0) > 0
-                                          ? '- Cước gửi hàng (Người gửi trả): ${formatCurrency((stop['shippingFee'] as num? ?? (stop['totalToCollect'] as num? ?? 0)))}\n- Tiền COD: ${formatCurrency((stop['codAmount'] as num? ?? 0))} (Sẽ thu từ Người Nhận khi giao)'
-                                          : ((stop['isReceiverPayFee'] == true)
-                                              ? '- Cước vận chuyển: Người nhận trả khi giao hàng (Không thu Người gửi).\n- Tiền COD: ${formatCurrency((stop['codAmount'] as num? ?? 0))} (Sẽ thu từ Người Nhận khi giao)'
-                                              : '- Người gửi đã thanh toán cước trước.\n- Tiền COD: ${formatCurrency((stop['codAmount'] as num? ?? 0))} (Sẽ thu từ Người Nhận khi giao)'))
-                                      : ((stop['isReceiverPayFee'] == true)
-                                          ? '- Tiền COD thu hộ: ${formatCurrency((stop['codAmount'] as num? ?? 0))}\n- Cước ship (Người nhận trả): ${formatCurrency((stop['shippingFee'] as num? ?? 0))}'
-                                          : '- Tiền COD thu hộ: ${formatCurrency((stop['codAmount'] as num? ?? 0))}\n- Cước ship: 0đ (Người gửi đã trả cước)'),
+                                          ? (stop['isUnpaidPrepaidPlanA'] == true
+                                              ? '- Cước gửi hàng (Chưa trả PREPAID — thu thay thế): ${formatCurrency((stop['pickupShippingToCollect'] as num? ?? stop['totalToCollect'] as num? ?? 0))}\n- Tiền COD: ${formatCurrency((stop['codAmount'] as num? ?? 0))} (Sẽ thu từ Người Nhận khi giao)'
+                                              : '- Cước gửi hàng (Người gửi trả lúc lấy): ${formatCurrency((stop['pickupShippingToCollect'] as num? ?? stop['shippingFee'] as num? ?? stop['totalToCollect'] as num? ?? 0))}\n- Tiền COD: ${formatCurrency((stop['codAmount'] as num? ?? 0))} (Sẽ thu từ Người Nhận khi giao)')
+                                          : (stop['isPickupOnlineSettled'] == true
+                                              ? '✓ Cước vận chuyển đã thanh toán trực tuyến qua ZaloPay (Không thu thêm tiền mặt).\n- Tiền COD: ${formatCurrency((stop['codAmount'] as num? ?? 0))} (Sẽ thu từ Người Nhận khi giao)'
+                                              : ((stop['isReceiverPayFee'] == true)
+                                                  ? '- Cước vận chuyển: Người nhận trả khi giao hàng (Không thu Người gửi).\n- Tiền COD: ${formatCurrency((stop['codAmount'] as num? ?? 0))} (Sẽ thu từ Người Nhận khi giao)'
+                                                  : '- Người gửi đã thanh toán cước trước.\n- Tiền COD: ${formatCurrency((stop['codAmount'] as num? ?? 0))} (Sẽ thu từ Người Nhận khi giao)')))
+                                      : (stop['isDeliveryOnlineSettled'] == true
+                                          ? '✓ Đã thanh toán đầy đủ trực tuyến qua ZaloPay (Không thu thêm tiền mặt).'
+                                          : ((stop['deliveryShippingToCollect'] as num? ?? (stop['isReceiverPayFee'] == true ? (stop['shippingFee'] as num? ?? 0) : 0)) > 0
+                                              ? '- Tiền COD thu hộ: ${formatCurrency((stop['deliveryCodToCollect'] as num? ?? stop['codAmount'] as num? ?? 0))}\n- Cước vận chuyển (Người nhận trả): ${formatCurrency((stop['deliveryShippingToCollect'] as num? ?? stop['shippingFee'] as num? ?? 0))}'
+                                              : '- Tiền COD thu hộ: ${formatCurrency((stop['deliveryCodToCollect'] as num? ?? stop['codAmount'] as num? ?? 0))}\n- Cước vận chuyển: 0 đ (Người gửi đã trả / Đã thanh toán)')),
                                   style: TextStyle(
                                     fontSize: 10.0,
                                     color: (stop['totalToCollect'] as num? ?? 0) > 0

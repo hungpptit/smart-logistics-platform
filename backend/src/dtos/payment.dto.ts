@@ -4,10 +4,13 @@ import {
   IsOptional,
   IsEnum,
   IsNumber,
+  IsIn,
   Min,
   IsUUID,
 } from 'class-validator';
 import { TransactionType, RefundReason } from '@prisma/client';
+
+export type ZaloPayInitiatedBy = 'CUSTOMER' | 'DRIVER_AT_PICKUP';
 
 export class CreateZaloPayOrderDto {
   @IsNotEmpty({ message: 'orderId không được để trống (UUID hoặc mã đơn hàng orderCode)' })
@@ -28,6 +31,12 @@ export class CreateZaloPayOrderDto {
   @IsNumber({}, { message: 'amount phải là số' })
   @Min(1000, { message: 'Số tiền thanh toán tối thiểu là 1.000 VND' })
   amount?: number;
+
+  @IsOptional()
+  @IsIn(['CUSTOMER', 'DRIVER_AT_PICKUP'], {
+    message: 'initiatedBy phải là CUSTOMER hoặc DRIVER_AT_PICKUP',
+  })
+  initiatedBy?: ZaloPayInitiatedBy;
 }
 
 export class ZaloPayCallbackDto {
