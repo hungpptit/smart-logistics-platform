@@ -44,117 +44,83 @@ smart-logistics-platform/
 
 ## ⚡ Hướng Dẫn Cài Đặt & Chạy Dự Án (Quick Start)
 
-### 📌 Yêu cầu hệ thống tối thiểu:
-* **Docker Desktop** (Đã bật và đang chạy)
-* **Node.js** (Phiên bản `>= 18.x` hoặc `>= 20.x`)
-* **NPM** (Đi kèm Node.js)
+### Yêu cầu
+* **Docker Desktop** (đang chạy) · **Node.js ≥ 20** · NPM
 
----
-
-### Bước 1: Khởi động Hạ tầng Container (Postgres + Redis)
-
-Dự án sử dụng Docker Compose để quản lý cơ sở dữ liệu Postgres (tích hợp PostGIS) và bộ nhớ đệm Redis nhằm đơn giản hóa cài đặt môi trường.
-
-1. Mở Terminal tại thư mục gốc của dự án (`smart-logistics-platform/`).
-2. Chạy lệnh dựng container chạy ngầm:
-   ```bash
-   docker compose up -d
-   ```
-3. Kiểm tra xem các container đã chạy thành công chưa:
-   ```bash
-   docker compose ps
-   ```
-   *Bạn sẽ thấy hai container `slp-postgres` (port `5432`) và `slp-redis` (port `6379`) ở trạng thái Up.*
-
----
-
-### Bước 2: Cấu hình Môi trường Backend
-
-1. Di chuyển vào thư mục `backend/`:
-   ```bash
-   cd backend
-   ```
-2. Copy file cấu hình môi trường mẫu:
-   ```bash
-   cp .env.example .env
-   ```
-3. Mở file `.env` vừa tạo và chỉnh sửa các thông số kết nối (đã được cấu hình khớp mặc định với Docker Compose):
-   ```env
-   # Kết nối Postgres
-   DATABASE_URL="postgresql://postgres:admin_password@localhost:5432/smart_logistics_db?schema=public"
-
-   # Kết nối Redis
-   REDIS_HOST="localhost"
-   REDIS_PORT=6379
-   REDIS_PASSWORD="redis_password"
-   ```
-
----
-
-### Bước 3: Cài đặt Dependencies & Khởi Tạo Database
-
-Vẫn ở trong thư mục `backend/`, thực hiện tuần tự các lệnh sau:
-
-1. Cài đặt toàn bộ thư viện cần thiết:
-   ```bash
-   npm install
-   ```
-2. Đồng bộ hóa Schema và tạo các bảng trong PostgreSQL:
-   ```bash
-   npx prisma db push
-   ```
-   *(Hoặc chạy `npx prisma migrate dev --name init` nếu muốn lưu vết phiên bản migration mới).*
-3. Nạp dữ liệu cấu hình mặc định (Master/Lookup Data):
-   ```bash
-   npx prisma db seed
-   ```
-   *Lệnh này sẽ tự động nạp các dữ liệu mặc định như: Quyền hạn, Loại xe, Gói cước vận chuyển, Loại kho bãi, và các tham số siêu cấu hình cho thuật toán AI.*
-
----
-
-### Bước 4: Khởi chạy Server Backend
-
-Khởi chạy server ở chế độ phát triển (Development Mode) tự động reload khi thay đổi code:
+### 1. Hạ tầng (PostgreSQL + PostGIS, Redis, RabbitMQ)
 
 ```bash
-npm run dev
+docker compose up -d
 ```
 
-* Server API sẽ chạy tại: `http://localhost:3000`
-* Server Realtime Socket.io cũng được tích hợp sẵn trên cùng cổng `3000`.
+Nếu máy đã có Postgres/Redis khác chiếm cổng `5432`/`6379`, đổi cổng host bằng biến môi trường:
 
----
+```bash
+SLP_POSTGRES_PORT=5442 SLP_REDIS_PORT=6389 SLP_RABBITMQ_PORT=5682 SLP_RABBITMQ_UI_PORT=15682 docker compose up -d
+```
 
-### 🔍 Bước 5: Xem & Quản Lý Dữ Liệu Trực Quan (Prisma Studio)
+(và sửa `DATABASE_URL`, `REDIS_PORT`, `RABBITMQ_URL` trong `backend/.env` cho khớp).
 
-Để duyệt nhanh cơ sở dữ liệu, kiểm tra các bảng và thay đổi dữ liệu mà không cần phần mềm quản trị (DBeaver, pgAdmin):
+### 2. Cấu hình môi trường
 
-1. Trong thư mục `backend/`, khởi chạy Prisma Studio:
-   ```bash
-   npx prisma studio
-   ```
-2. Mở trình duyệt và truy cập: **`http://localhost:5555`**
+```bash
+cp backend/.env.example backend/.env        # điền GOONG_API_KEY, NVIDIA_API_KEY, EMAIL_*, CLOUDINARY_* nếu cần
+cp ai-service/.env.example ai-service/.env
+```
 
----
+> `JWT_SECRET` / `JWT_REFRESH_SECRET` là **bắt buộc** khi `NODE_ENV=production` — server từ chối khởi động nếu thiếu.
 
-### 🔄 Hướng dẫn vận hành hàng ngày (Daily Run Guide)
+### 3. Cài đặt & khởi tạo CSDL
 
-Từ những lần chạy sau, bạn không cần cấu hình lại từ đầu mà chỉ cần bật/tắt nhanh bằng các lệnh sau:
+```bash
+npm install && npm run install:all
+cd backend
+npx prisma migrate deploy      # áp dụng toàn bộ migrations
+npx prisma db seed             # dữ liệu danh mục, 34 tỉnh, bưu cục, 4 tài khoản demo
+npm run db:seed-case2          # (tuỳ chọn) 10 đơn hàng demo
+cd ..
+```
 
-1. **Khởi động nhanh Database & Redis (Docker)**:
-   ```bash
-   docker compose start
-   ```
-   *(Cuối ngày khi nghỉ làm việc, tắt các container bằng lệnh `docker compose stop` để giải phóng RAM mà vẫn giữ nguyên dữ liệu).*
+### 4. Chạy toàn bộ hệ thống
 
-2. **Khởi động Backend**:
-   ```bash
-   cd backend
-   npm run dev
-   ```
+```bash
+npm run dev:all
+```
 
-> [!NOTE]
-> Bạn chỉ cần chạy lại `npm install` hoặc `npx prisma db push` khi kéo code mới từ Git về (git pull) có cập nhật thư viện mới hoặc sửa đổi cấu trúc bảng.
+| Thành phần | URL |
+| :--- | :--- |
+| Web (React + Vite) | http://localhost:5173 |
+| Backend API + Socket.IO | http://localhost:5000 (health: `/health`) |
+| Swagger API Docs | http://localhost:5000/api-docs |
+| AI Service (VRP / K-Means) | http://localhost:5001 |
+| RabbitMQ UI | http://localhost:15672 |
+
+**Tài khoản demo** (từ `prisma/seed.ts`): `admin / AdminPassword123`, `staff / StaffPassword123`,
+`shipper / DriverPassword123`, `customer / CustomerPassword123`.
+
+### 5. Kiểm tra chất lượng
+
+```bash
+npm run typecheck   # backend + ai-service + frontend
+npm test            # unit test backend (node:test, không cần DB)
+npm run lint        # oxlint frontend
+npm run verify      # typecheck + test + build
+```
+
+### Vận hành hằng ngày
+
+```bash
+docker compose start     # bật lại hạ tầng (docker compose stop để tắt, giữ dữ liệu)
+npm run dev:all
+```
+
+> Khi kéo code mới có migration: `cd backend && npx prisma migrate deploy`.
+
+### 🔍 Prisma Studio
+
+```bash
+cd backend && npx prisma studio   # http://localhost:5555
+```
 
 ---
 
@@ -176,12 +142,12 @@ Hệ thống đã được thiết kế hoàn tất với cấu trúc 38 bảng 
 ## 💡 Lưu ý cho Lập Trình Viên (Developer Rules)
 
 1. **Thay đổi cấu trúc bảng**: 
-   Nếu cần sửa đổi trường thông tin hoặc thêm bảng mới, hãy sửa file [schema.prisma](file:///d:/smart-logistics-platform/backend/prisma/schema.prisma) sau đó chạy lệnh dưới đây để tạo file migration mới:
+   Nếu cần sửa đổi trường thông tin hoặc thêm bảng mới, hãy sửa file [schema.prisma](backend/prisma/schema.prisma) sau đó chạy lệnh dưới đây để tạo file migration mới:
    ```bash
    npx prisma migrate dev --name <ten_migration_goi_nho>
    ```
 2. **Seeding dữ liệu thử nghiệm**:
-   Bất kỳ dữ liệu danh mục tĩnh nào cần có sẵn khi chạy hệ thống mới, hãy bổ sung vào file [seed.ts](file:///d:/smart-logistics-platform/backend/prisma/seed.ts) để đồng bộ cho toàn bộ đội ngũ phát triển.
+   Bất kỳ dữ liệu danh mục tĩnh nào cần có sẵn khi chạy hệ thống mới, hãy bổ sung vào file [seed.ts](backend/prisma/seed.ts) để đồng bộ cho toàn bộ đội ngũ phát triển.
 3. **Mã hóa tọa độ**:
    Cột tọa độ địa lý `latitude` và `longitude` trên bảng `addresses` luôn yêu cầu độ chính xác kiểu số thực (`Float` / `Double Precision`) để đảm bảo thuật toán AI Routing và Google Maps hoạt động chính xác.
 
