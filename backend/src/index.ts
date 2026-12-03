@@ -14,6 +14,7 @@ import { connectRedis, redis } from './config/redis';
 import { prisma } from './config/prisma';
 import { swaggerSpec } from './config/swagger';
 import { mailWorker } from './workers/mail.worker';
+import { zaloPayReconciliationWorker } from './workers/zalopay-reconciliation.worker';
 import { TrackingGateway } from './gateways/tracking.gateway';
 
 const app = express();
@@ -61,6 +62,7 @@ const startServer = async () => {
   await connectRedis();
   // Mail worker is non-critical: do not block HTTP startup while RabbitMQ is (re)connecting.
   void mailWorker.start();
+  zaloPayReconciliationWorker.start();
 
   httpServer.listen(env.port, () => {
     console.log(`🚀 Server running in ${env.nodeEnv} mode on port ${env.port}`);
@@ -70,6 +72,7 @@ const startServer = async () => {
 
 const shutdown = async (signal: string) => {
   console.log(`\n${signal} received — shutting down gracefully...`);
+  zaloPayReconciliationWorker.stop();
   io.close();
   httpServer.close();
   await Promise.allSettled([prisma.$disconnect(), redis.isOpen ? redis.quit() : Promise.resolve()]);

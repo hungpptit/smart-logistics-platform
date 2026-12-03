@@ -28,6 +28,10 @@ import {
 import { resolveCashCollectionInput } from '../utils/payment-collection.util';
 import { isCodSettleable } from '../utils/cod-settlement.util';
 import {
+  assertSafeForCashCollectionInTx,
+  reconcilePendingZaloPayBeforeCash,
+} from './payment/cash-guard.service';
+import {
   CollectCodDto,
   CreateRemittanceDto,
   ConfirmRemittanceDto,
@@ -175,13 +179,43 @@ export class CodService {
         rs.route?.driverVehicleAssignment?.driverId === staff.id
     ) || order.routeStops.find((rs) => rs.orderId === order.id);
 
-    // 1.8. Cập nhật trong CÙNG một prisma.$transaction
+    // 1.7b. Đối soát trước 3 nhánh với ZaloPay nếu có phiên COD_COLLECTION PENDING (ngoài transaction để không giữ lock khi gọi HTTP)
+    const preReconcile = await reconcilePendingZaloPayBeforeCash({
+      orderPaymentId: order.payment.id,
+      transactionType: TransactionType.COD_COLLECTION,
+    });
+    if (preReconcile.syncedToOnlineSuccess) {
+      throw new BadRequestException(
+        `Khách hàng đã hoàn tất thanh toán COD trực tuyến qua ZaloPay cho đơn ${order.orderCode}. Tuyệt đối không thu thêm tiền mặt!`
+      );
+    }
+
+    // 1.8. Cập nhật trong CÙNG một prisma.$transaction (có pg_advisory_xact_lock chống race 2 chiều)
     return await prisma.$transaction(async (tx) => {
+      await assertSafeForCashCollectionInTx(tx, {
+        orderCode: order.orderCode,
+        orderPaymentId: order.payment!.id,
+        transactionType: TransactionType.COD_COLLECTION,
+      });
+
+      const freshPayment = await tx.orderPayment.findUniqueOrThrow({
+        where: { id: order.payment!.id },
+      });
+
+      if (
+        freshPayment.codCollectionStatus === CodCollectionStatus.COLLECTED ||
+        freshPayment.codCollectionStatus === CodCollectionStatus.REMITTED
+      ) {
+        throw new BadRequestException(
+          `Tiền COD của đơn hàng đã được ghi nhận trước đó (Trạng thái hiện tại: ${freshPayment.codCollectionStatus})`
+        );
+      }
+
       // a. Cập nhật OrderPayment (Optimistic locking + ghi codCollectedByDriverId đúng 1 lần)
       const updatePayment = await tx.orderPayment.updateMany({
         where: {
-          id: order.payment!.id,
-          version: order.payment!.version,
+          id: freshPayment.id,
+          version: freshPayment.version,
           OR: [
             { codCollectedByDriverId: null },
             { codCollectedByDriverId: staff.id },
@@ -193,7 +227,7 @@ export class CodService {
           codCollectionNote: resolved.note,
           codCollectionSource: resolved.source,
           codCollectionStatus: CodCollectionStatus.COLLECTED,
-          ...(order.payment!.codCollectedByDriverId ? {} : { codCollectedByDriverId: staff.id }),
+          ...(freshPayment.codCollectedByDriverId ? {} : { codCollectedByDriverId: staff.id }),
           version: { increment: 1 },
         },
       });

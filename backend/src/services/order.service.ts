@@ -19,6 +19,11 @@ import {
   isDriverAssignedToOrder,
 } from '../utils/order-access.util';
 import { resolveCashCollectionInput } from '../utils/payment-collection.util';
+import {
+  assertSafeForCashCollectionInTx,
+  reconcilePendingZaloPayBeforeCash,
+} from './payment/cash-guard.service';
+import { enqueueOrderRefundIfApplicable } from './payment/refund-queue.service';
 
 export class OrderService {
   private geocodingService = new GeocodingService();
@@ -1070,6 +1075,35 @@ export class OrderService {
 
     const cleanRequestId = dto.requestId?.trim() || null;
 
+    // Đối soát trước 3 nhánh với ZaloPay bên ngoài prisma.$transaction (tránh giữ DB lock khi gọi HTTP)
+    const hasExplicitCashInputAtPickup =
+      dto.actualShippingCollected !== undefined && dto.actualShippingCollected !== null;
+    const hasExplicitCashInputAtDelivery =
+      (dto.actualCodCollected !== undefined && dto.actualCodCollected !== null) ||
+      (dto.actualShippingCollected !== undefined && dto.actualShippingCollected !== null);
+
+    if (order.payment && dto.status === OrderStatus.PICKED_UP) {
+      const prePickupSync = await reconcilePendingZaloPayBeforeCash({
+        orderPaymentId: order.payment.id,
+        transactionType: TransactionType.PREPAY_SHIPPING,
+      });
+      if (prePickupSync.syncedToOnlineSuccess && hasExplicitCashInputAtPickup) {
+        throw new BadRequestException(
+          `Khách hàng vừa hoàn tất thanh toán cước qua ZaloPay cho đơn ${order.orderCode}. Tuyệt đối không thu thêm tiền mặt!`
+        );
+      }
+    } else if (order.payment && dto.status === OrderStatus.DELIVERED) {
+      const preDeliverySync = await reconcilePendingZaloPayBeforeCash({
+        orderPaymentId: order.payment.id,
+        transactionType: TransactionType.COD_COLLECTION,
+      });
+      if (preDeliverySync.syncedToOnlineSuccess && hasExplicitCashInputAtDelivery) {
+        throw new BadRequestException(
+          `Khách hàng vừa hoàn tất thanh toán trực tuyến qua ZaloPay cho đơn ${order.orderCode}. Tuyệt đối không thu thêm tiền mặt!`
+        );
+      }
+    }
+
     const txResult = await prisma.$transaction(async (tx) => {
       // Khóa giao dịch theo đơn hàng để tuần tự hóa các request cập nhật trạng thái/thu tiền đồng thời
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${order.id}))`;
@@ -1131,6 +1165,21 @@ export class OrderService {
         const expectedShipping = new Prisma.Decimal(freshPayment.finalShippingFee).plus(
           new Prisma.Decimal(freshPayment.finalInsuranceFee)
         );
+        const isOnlinePaidShipping =
+          freshPayment.shippingPaymentStatus === PaymentStatus.PAID ||
+          Boolean(freshPayment.shippingCollectionNote?.startsWith('ZALOPAY_ONLINE'));
+
+        if (
+          isOnlinePaidShipping &&
+          dto.actualShippingCollected !== undefined &&
+          dto.actualShippingCollected !== null &&
+          Number(dto.actualShippingCollected) > 0
+        ) {
+          throw new BadRequestException(
+            `Đơn hàng ${freshOrder.orderCode} đã được khách thanh toán cước trực tuyến qua ZaloPay. Tuyệt đối không thu thêm tiền mặt!`
+          );
+        }
+
         const isShippingSettledOrCollected =
           freshPayment.shippingPaymentStatus === PaymentStatus.PAID ||
           freshPayment.shippingCollectionStatus === CodCollectionStatus.REMITTED ||
@@ -1151,23 +1200,12 @@ export class OrderService {
               );
             }
 
-            // Chặn thu trùng sơ bộ nếu đang có phiên ZaloPay PREPAY_SHIPPING PENDING chưa hết hạn
-            // (Phase A.3 sẽ nối đầy đủ đối soát /v2/query 3 nhánh tại đây)
-            const activePendingZaloPay = await tx.paymentTransaction.findFirst({
-              where: {
-                orderPaymentId: freshPayment.id,
-                transactionType: TransactionType.PREPAY_SHIPPING,
-                transactionStatus: TransactionStatus.PENDING,
-                OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }],
-              },
-              select: { id: true, merchantTransCode: true },
+            // Đối soát 3 nhánh trong transaction dưới pg_advisory_xact_lock(hashtext(orderPayment.id))
+            await assertSafeForCashCollectionInTx(tx, {
+              orderCode: freshOrder.orderCode,
+              orderPaymentId: freshPayment.id,
+              transactionType: TransactionType.PREPAY_SHIPPING,
             });
-
-            if (activePendingZaloPay) {
-              throw new BadRequestException(
-                `Đơn hàng ${freshOrder.orderCode} đang có phiên thanh toán ZaloPay (${activePendingZaloPay.merchantTransCode}) chưa hoàn tất hoặc chưa hết hạn. Vui lòng đợi khách hoàn tất/hết hạn trước khi thu tiền mặt.`
-              );
-            }
 
             if (
               isUnpaidSenderPrepaid &&
@@ -1258,8 +1296,32 @@ export class OrderService {
         );
 
         if (finalCod.gt(0) && freshPayment.codCollectionStatus === CodCollectionStatus.REMITTED) {
+          if (
+            dto.actualCodCollected !== undefined &&
+            dto.actualCodCollected !== null &&
+            Number(dto.actualCodCollected) > 0 &&
+            freshPayment.codCollectionNote?.startsWith('ZALOPAY_ONLINE')
+          ) {
+            throw new BadRequestException(
+              `Đơn hàng ${freshOrder.orderCode} đã được khách thanh toán COD trực tuyến qua ZaloPay. Tuyệt đối không thu thêm tiền mặt!`
+            );
+          }
           console.log(
             `ℹ️ [Order DELIVERED] Đơn hàng ${freshOrder.orderCode} đã hoàn tất thanh toán COD trực tuyến (Status: REMITTED - Ghi chú: ${freshPayment.codCollectionNote}). Giữ nguyên thông tin thanh toán, không fallback hay ghi đè tiền COD.`
+          );
+        }
+
+        if (
+          freshPayment.shippingPaymentTiming === ShippingPaymentTiming.ON_DELIVERY &&
+          (freshPayment.shippingPaymentStatus === PaymentStatus.PAID ||
+            freshPayment.shippingCollectionStatus === CodCollectionStatus.REMITTED) &&
+          dto.actualShippingCollected !== undefined &&
+          dto.actualShippingCollected !== null &&
+          Number(dto.actualShippingCollected) > 0 &&
+          freshPayment.shippingCollectionNote?.startsWith('ZALOPAY_ONLINE')
+        ) {
+          throw new BadRequestException(
+            `Đơn hàng ${freshOrder.orderCode} đã được khách thanh toán cước trực tuyến qua ZaloPay. Tuyệt đối không thu thêm tiền mặt!`
           );
         }
 
@@ -1276,6 +1338,12 @@ export class OrderService {
           expectedShipping.gt(0);
 
         if (needsCodCollection || needsShippingCollection) {
+          await assertSafeForCashCollectionInTx(tx, {
+            orderCode: freshOrder.orderCode,
+            orderPaymentId: freshPayment.id,
+            transactionType: TransactionType.COD_COLLECTION,
+          });
+
           if (callerDriverStaffId) {
             if (needsCodCollection) {
               assertImmutableCollectorDriverId(
@@ -1513,6 +1581,20 @@ export class OrderService {
         }
       }
 
+      // Hook hàng đợi hoàn tiền Admin sau CANCELLED / DELIVERY_FAILED / RETURNED (Phase A.3)
+      if (
+        dto.status === OrderStatus.CANCELLED ||
+        dto.status === OrderStatus.DELIVERY_FAILED ||
+        dto.status === OrderStatus.RETURNED
+      ) {
+        await enqueueOrderRefundIfApplicable(tx, {
+          orderId: freshOrder.id,
+          orderCode: freshOrder.orderCode,
+          targetStatus: dto.status,
+          triggeredByUserId: userId,
+        });
+      }
+
       return { order: updatedOrder, didTransition: true };
     });
 
@@ -1597,8 +1679,10 @@ export class OrderService {
     }
 
     return await prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${id}))`;
+
       // Mark as cancelled
-      const cancelledOrder = await tx.order.update({
+      await tx.order.update({
         where: { id },
         data: {
           status: OrderStatus.CANCELLED,
@@ -1606,20 +1690,22 @@ export class OrderService {
         },
       });
 
-      // Update payment to REFUNDED or leave as is
-      await tx.orderPayment.update({
-        where: { orderId: id },
-        data: { paymentStatus: PaymentStatus.REFUNDED },
-      });
-
       // Log status history
       await tx.orderStatusHistory.create({
         data: {
           orderId: id,
-          status: order.status, // Keep original status but write history
+          status: OrderStatus.CANCELLED,
           changedByUserId: userId,
           reason: 'Khách hàng yêu cầu hủy đơn hàng',
         },
+      });
+
+      // Đưa các khoản đã thu trước (ZaloPay online hoặc tiền mặt cước lấy hàng) vào hàng đợi hoàn tiền Admin (không auto-refund ngay)
+      await enqueueOrderRefundIfApplicable(tx, {
+        orderId: id,
+        orderCode: order.orderCode,
+        targetStatus: OrderStatus.CANCELLED,
+        triggeredByUserId: userId,
       });
 
       return { success: true };
