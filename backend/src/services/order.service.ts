@@ -18,6 +18,7 @@ import {
   getActiveAssignedDriverId,
   isDriverAssignedToOrder,
 } from '../utils/order-access.util';
+import { getStaffFacilityScope } from '../utils/facility-scope.util';
 import { resolveCashCollectionInput } from '../utils/payment-collection.util';
 import {
   assertSafeForCashCollectionInTx,
@@ -473,32 +474,50 @@ export class OrderService {
       andConditions.push({ customerId });
     }
 
+    const isAdmin = userRoles.includes('ADMIN');
+    const isStaffOnly = userRoles.includes('STAFF') && !isAdmin;
+
     // Determine targetFacilityId for filtering
     let targetFacilityId: string | undefined = undefined;
+    const requestedFacilityId =
+      typeof query.facilityId === 'string' && query.facilityId.trim() !== '' && query.facilityId.trim() !== 'ALL'
+        ? query.facilityId.trim()
+        : undefined;
 
-    if (query.facilityId) {
-      targetFacilityId = query.facilityId;
-    } else if (userRoles.includes('STAFF')) {
-      const staffProfile = await prisma.staff.findUnique({
-        where: { userId },
-        select: { assignedFacilityId: true },
-      });
-      targetFacilityId = staffProfile?.assignedFacilityId || undefined;
-
-      // If staff has no facility assigned, restrict to orders created by them
-      if (!staffProfile?.assignedFacilityId) {
+    if (isStaffOnly) {
+      const staffScope = await getStaffFacilityScope(userId);
+      if (requestedFacilityId) {
+        if (!staffScope.allowedFacilityIds.includes(requestedFacilityId)) {
+          throw new ForbiddenException(
+            'Bạn không có quyền xem danh sách đơn hàng của bưu cục khác.',
+            'ORDER_FACILITY_ACCESS_DENIED'
+          );
+        }
+        targetFacilityId = requestedFacilityId;
+      } else if (staffScope.assignedFacilityId) {
+        targetFacilityId = staffScope.assignedFacilityId;
+      } else if (staffScope.allowedFacilityIds.length > 0) {
+        targetFacilityId = staffScope.allowedFacilityIds[0];
+      } else {
+        // If staff has no facility assigned/managed, restrict to orders created by them
         andConditions.push({ createdBy: userId });
       }
+    } else if (requestedFacilityId) {
+      targetFacilityId = requestedFacilityId;
     }
 
-    const filterScope = ((query as any).filterScope as string) || (userRoles.includes('STAFF') && !userRoles.includes('ADMIN') ? 'CURRENT' : 'ALL');
+    const filterScope = ((query as any).filterScope as string) || (isStaffOnly ? 'CURRENT' : 'ALL');
 
     // Apply facilityId filter if specified/determined
     if (targetFacilityId) {
       const facilityOrConditions: any[] = [];
 
-      if (filterScope === 'CURRENT') {
+      if (query.status === OrderStatus.PICK_FAILED) {
+        // Lấy hàng thất bại là nghiệp vụ tại bưu cục lấy hàng gốc -> tuyệt đối không lộ sang kho đích/trung chuyển
+        facilityOrConditions.push({ originFacilityId: targetFacilityId });
+      } else if (filterScope === 'CURRENT') {
         // Chỉ lấy các đơn hàng THỰC SỰ ĐANG CÓ MẶT TẠI KHO (chưa xuất bến, không đang trên đường IN_TRANSIT hay đã giao)
+        // Riêng PICK_FAILED chỉ gắn với originFacilityId để điều phối viên kho gốc nhìn thấy và xử lý lấy lại.
         const atFacilityStatuses = [
           OrderStatus.CREATED,
           OrderStatus.READY_FOR_PICKUP,
@@ -516,17 +535,34 @@ export class OrderService {
         });
         facilityOrConditions.push({
           originFacilityId: targetFacilityId,
-          status: { in: [OrderStatus.CREATED, OrderStatus.READY_FOR_PICKUP, OrderStatus.PICKING, OrderStatus.PICKUP_ASSIGNED, OrderStatus.PICKED_UP, OrderStatus.ARRIVED_ORIGIN_FACILITY, OrderStatus.AT_HUB] },
+          status: {
+            in: [
+              OrderStatus.CREATED,
+              OrderStatus.READY_FOR_PICKUP,
+              OrderStatus.PICKING,
+              OrderStatus.PICKUP_ASSIGNED,
+              OrderStatus.PICK_FAILED,
+              OrderStatus.PICKED_UP,
+              OrderStatus.ARRIVED_ORIGIN_FACILITY,
+              OrderStatus.AT_HUB,
+            ],
+          },
         });
         facilityOrConditions.push({
           destinationFacilityId: targetFacilityId,
           status: { in: [OrderStatus.AT_HUB, OrderStatus.READY_FOR_DISPATCH] },
         });
       } else {
-        // TẤT CẢ LỊCH SỬ ĐƠN KHO: Xuất phát từ kho này, đến kho này, hoặc từng trung chuyển qua kho này
+        // TẤT CẢ LỊCH SỬ ĐƠN KHO: Xuất phát từ kho này, đến kho này (loại trừ PICK_FAILED của kho gửi khác), hoặc từng trung chuyển qua kho này
         facilityOrConditions.push({ originFacilityId: targetFacilityId });
-        facilityOrConditions.push({ destinationFacilityId: targetFacilityId });
-        facilityOrConditions.push({ package: { currentFacilityId: targetFacilityId } });
+        facilityOrConditions.push({
+          destinationFacilityId: targetFacilityId,
+          status: { not: OrderStatus.PICK_FAILED },
+        });
+        facilityOrConditions.push({
+          package: { currentFacilityId: targetFacilityId },
+          status: { not: OrderStatus.PICK_FAILED },
+        });
         facilityOrConditions.push({
           package: {
             warehouseScans: {
@@ -537,7 +573,7 @@ export class OrderService {
       }
 
       andConditions.push({
-        OR: facilityOrConditions
+        OR: facilityOrConditions,
       });
     }
 
@@ -978,20 +1014,31 @@ export class OrderService {
     let staffFacilityId: string | null = null;
 
     if (userRoles.includes('STAFF') && !userRoles.includes('ADMIN')) {
-      const staffProfile = await prisma.staff.findUnique({
-        where: { userId },
-        select: { assignedFacilityId: true },
-      });
-      staffFacilityId = staffProfile?.assignedFacilityId || null;
+      const staffScope = await getStaffFacilityScope(userId);
+      staffFacilityId = staffScope.assignedFacilityId ?? staffScope.allowedFacilityIds[0] ?? null;
 
-      if (order.createdBy !== userId) {
-        if (!staffFacilityId) {
+      if (order.status === OrderStatus.PICK_FAILED && dto.status === OrderStatus.READY_FOR_PICKUP) {
+        if (order.originFacilityId) {
+          if (!staffScope.allowedFacilityIds.includes(order.originFacilityId)) {
+            throw new ForbiddenException(
+              'Chỉ nhân viên tại bưu cục lấy hàng gốc mới có quyền chuyển đơn lấy thất bại về Sẵn sàng lấy hàng',
+              'ORDER_ORIGIN_FACILITY_FORBIDDEN'
+            );
+          }
+        } else if (order.createdBy !== userId) {
+          throw new ForbiddenException(
+            'Bạn không có quyền cập nhật đơn hàng không thuộc kho quản lý của bạn',
+            'ORDER_FACILITY_ACCESS_DENIED'
+          );
+        }
+      } else if (order.createdBy !== userId) {
+        if (staffScope.allowedFacilityIds.length === 0) {
           throw new ForbiddenException('Bạn không có quyền cập nhật đơn hàng này do chưa được gán kho');
         }
 
         const hasScan = await prisma.warehouseScan.findFirst({
           where: {
-            facilityId: staffFacilityId,
+            facilityId: { in: staffScope.allowedFacilityIds },
             package: {
               orderId: order.id,
             },
@@ -1000,7 +1047,7 @@ export class OrderService {
 
         const hasRouteStop = await prisma.routeStop.findFirst({
           where: {
-            facilityId: staffFacilityId,
+            facilityId: { in: staffScope.allowedFacilityIds },
             shipment: {
               shipmentPackages: {
                 some: {
@@ -1013,7 +1060,9 @@ export class OrderService {
           },
         });
 
-        const isAssignedToStaffFacility = order.originFacilityId === staffFacilityId || order.destinationFacilityId === staffFacilityId;
+        const isAssignedToStaffFacility =
+          (order.originFacilityId !== null && staffScope.allowedFacilityIds.includes(order.originFacilityId)) ||
+          (order.destinationFacilityId !== null && staffScope.allowedFacilityIds.includes(order.destinationFacilityId));
 
         if (!hasScan && !hasRouteStop && !isAssignedToStaffFacility) {
           throw new ForbiddenException('Bạn không có quyền cập nhật đơn hàng không thuộc kho quản lý của bạn');
