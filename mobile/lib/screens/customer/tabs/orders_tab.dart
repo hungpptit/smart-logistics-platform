@@ -2,7 +2,10 @@ import 'package:flutter/material.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_typography.dart';
 import '../../../core/theme/app_styles.dart';
+import '../../../core/utils/currency_formatter.dart';
+import '../../../core/utils/payment_eligibility.dart';
 import '../../../services/order_service.dart';
+import '../../../widgets/zalopay_payment_dialog.dart';
 
 class OrdersTab extends StatefulWidget {
   final VoidCallback onCreateOrder;
@@ -42,14 +45,30 @@ class _OrdersTabState extends State<OrdersTab> {
 
     if (realOrders.isNotEmpty) {
       final formatted = realOrders.map((item) {
-        final trackingCode = item['orderCode'] ?? item['trackingCode'] ?? item['orderNumber'] ?? item['id'] ?? 'N/A';
+        final orderCode = (item['orderCode'] ?? item['trackingCode'] ?? item['orderNumber'] ?? item['id'] ?? 'N/A').toString();
         final deliveryAddr = item['deliveryAddressText'] ?? item['deliveryAddressSnapshot'] ?? item['deliveryAddress']?['formattedAddress'] ?? 'Việt Nam';
         final statusRaw = item['status'] ?? 'PENDING';
-        
-        final double shipping = double.tryParse(item['estimatedShippingFee']?.toString() ?? '0') ?? 0.0;
-        final double insurance = double.tryParse(item['estimatedInsuranceFee']?.toString() ?? '0') ?? 0.0;
-        final double rawPay = double.tryParse(item['payment']?['amount']?.toString() ?? item['totalAmount']?.toString() ?? '0') ?? 0.0;
-        final double totalFee = rawPay > 0 ? rawPay : (shipping + insurance);
+        final payment = item['payment'];
+
+        final double shipping = double.tryParse(
+              (payment?['finalShippingFee'] ?? item['estimatedShippingFee'] ?? 0).toString(),
+            ) ??
+            0.0;
+        final double insurance = double.tryParse(
+              (payment?['finalInsuranceFee'] ?? item['estimatedInsuranceFee'] ?? 0).toString(),
+            ) ??
+            0.0;
+        final double codAmount = double.tryParse(
+              (payment?['finalCodAmount'] ?? item['estimatedCodAmount'] ?? item['codAmount'] ?? 0).toString(),
+            ) ??
+            0.0;
+        final double prepayFee = shipping + insurance;
+        final double rawPay = double.tryParse(payment?['amount']?.toString() ?? '0') ?? 0.0;
+        final double displayShippingFee = prepayFee > 0 ? prepayFee : rawPay;
+
+        final String feePayer = (payment?['feePayer'] ?? item['feePayer'] ?? 'SENDER').toString();
+        final String shippingStatus = resolveShippingPaymentStatus(item);
+        final bool canPayOnline = canPrepayShipping(item) && displayShippingFee > 0;
 
         final createdAt = item['createdAt'] != null ? DateTime.tryParse(item['createdAt']) : DateTime.now();
 
@@ -72,14 +91,21 @@ class _OrdersTabState extends State<OrdersTab> {
         final dateStr = createdAt != null ? '${createdAt.day}/${createdAt.month}/${createdAt.year}' : '';
 
         return {
-          'id': item['id'] ?? '',
-          'code': '#$trackingCode',
-          'destination': deliveryAddr,
+          'id': (item['id'] ?? '').toString(),
+          'orderCode': orderCode,
+          'code': '#$orderCode',
+          'destination': deliveryAddr.toString(),
           'date': dateStr,
-          'cost': '\$${totalFee.toStringAsFixed(2)}',
+          'cost': formatCurrency(displayShippingFee),
+          'prepayFee': displayShippingFee,
+          'codAmount': codAmount,
+          'feePayer': feePayer,
+          'shippingStatus': shippingStatus,
+          'canPayOnline': canPayOnline,
           'status': statusStr,
           'statusRaw': statusRaw,
           'icon': icon,
+          'raw': item,
         };
       }).toList();
 
@@ -589,6 +615,36 @@ class _OrdersTabState extends State<OrdersTab> {
     );
   }
 
+  Future<void> _handlePayOrderWithZaloPay(Map<String, dynamic> order) async {
+    final orderId = (order['id'] ?? '').toString();
+    final orderCode = (order['orderCode'] ?? '').toString();
+    final expectedAmount = (order['prepayFee'] as num?)?.toDouble() ?? 0.0;
+    if (orderId.isEmpty || orderCode.isEmpty) return;
+
+    final paid = await showZaloPayPaymentDialog(
+      context: context,
+      orderId: orderId,
+      orderCode: orderCode,
+      transactionType: 'PREPAY_SHIPPING',
+      expectedAmount: expectedAmount,
+      onPaymentSuccess: () {
+        if (mounted) {
+          _loadOrders();
+        }
+      },
+    );
+
+    if (paid == true && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Thanh toán cước đơn ${order['code']} qua ZaloPay thành công!'),
+          backgroundColor: const Color(0xFF16A34A),
+        ),
+      );
+      _loadOrders();
+    }
+  }
+
   Widget _buildOrderListItem(Map<String, dynamic> order) {
     Color chipBg = AppColors.surfaceContainerLow;
     Color chipText = AppColors.secondary;
@@ -612,7 +668,18 @@ class _OrdersTabState extends State<OrdersTab> {
         break;
     }
 
+    final bool canCancel = order['statusRaw'] == 'CREATED' ||
+        order['statusRaw'] == 'READY_FOR_PICKUP' ||
+        order['statusRaw'] == 'PENDING' ||
+        order['statusRaw'] == 'DRAFT';
+    final bool canPayOnline = order['canPayOnline'] == true;
+    final bool isShippingPaid = order['shippingStatus'] == 'PAID';
+    final String feePayerLabel =
+        order['feePayer'] == 'RECEIVER' ? 'Người nhận trả cước' : 'Người gửi trả cước';
+    final double codAmount = (order['codAmount'] as num?)?.toDouble() ?? 0.0;
+
     return InkWell(
+      key: ValueKey(order['id'] ?? order['orderCode']),
       onTap: () {
         Navigator.pushNamed(
           context,
@@ -622,52 +689,67 @@ class _OrdersTabState extends State<OrdersTab> {
       },
       borderRadius: AppStyles.roundedXl,
       child: Container(
-        padding: const EdgeInsets.all(16.0),
+        padding: const EdgeInsets.all(14.0),
         decoration: BoxDecoration(
           color: AppColors.pureWhite,
           borderRadius: AppStyles.roundedXl,
-          border: Border.all(color: AppColors.surfaceContainer),
+          border: Border.all(
+            color: canPayOnline
+                ? const Color(0xFF0068FF).withValues(alpha: 0.25)
+                : AppColors.surfaceContainer,
+          ),
           boxShadow: AppStyles.ambientShadow,
         ),
-        child: Row(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Container(
-              width: 48.0,
-              height: 48.0,
-              decoration: BoxDecoration(
-                color: AppColors.surfaceContainerLow,
-                borderRadius: AppStyles.roundedLg,
-              ),
-              child: Icon(
-                order['icon'] as IconData,
-                color: order['status'] == 'Đã giao'
-                    ? AppColors.logisticsRed
-                    : order['status'] == 'Đang xử lý'
-                        ? AppColors.tertiary
-                        : AppColors.secondary,
-                size: 24.0,
-              ),
-            ),
-            const SizedBox(width: 16.0),
-            Expanded(
-              child: GridView.count(
-                shrinkWrap: true,
-                physics: const NeverScrollableScrollPhysics(),
-                crossAxisCount: 2,
-                childAspectRatio: 2.0,
-                crossAxisSpacing: 8.0,
-                mainAxisSpacing: 4.0,
-                children: [
-                  _buildGridItem('Mã đơn hàng', order['code'] as String, isBold: true),
-                  _buildGridItem('Điểm đến', order['destination'] as String),
-                  _buildGridItem('Ngày', order['date'] as String),
-                  _buildGridItem('Phí', order['cost'] as String),
-                ],
-              ),
-            ),
-            const SizedBox(width: 8.0),
-            Column(
+            // Hàng 1: Icon + Mã đơn đầy đủ + Ngày + Trạng thái + Menu
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
               children: [
+                Container(
+                  width: 40.0,
+                  height: 40.0,
+                  decoration: BoxDecoration(
+                    color: AppColors.surfaceContainerLow,
+                    borderRadius: AppStyles.roundedLg,
+                  ),
+                  child: Icon(
+                    order['icon'] as IconData,
+                    color: order['status'] == 'Đã giao'
+                        ? AppColors.logisticsRed
+                        : order['status'] == 'Đang xử lý'
+                            ? AppColors.tertiary
+                            : AppColors.secondary,
+                    size: 20.0,
+                  ),
+                ),
+                const SizedBox(width: 12.0),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        order['code'] as String,
+                        style: AppTypography.bodyMd.copyWith(
+                          fontWeight: FontWeight.bold,
+                          color: AppColors.deepOnyx,
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                      const SizedBox(height: 2.0),
+                      Text(
+                        'Ngày tạo: ${order['date']}',
+                        style: AppTypography.labelMd.copyWith(
+                          color: AppColors.secondary,
+                          fontSize: 11.0,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 8.0),
                 Container(
                   padding: const EdgeInsets.symmetric(horizontal: 10.0, vertical: 4.0),
                   decoration: BoxDecoration(
@@ -684,7 +766,9 @@ class _OrdersTabState extends State<OrdersTab> {
                   ),
                 ),
                 PopupMenuButton<String>(
-                  icon: const Icon(Icons.more_vert, color: AppColors.secondary),
+                  icon: const Icon(Icons.more_vert, color: AppColors.secondary, size: 20.0),
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints(minWidth: 32.0, minHeight: 32.0),
                   onSelected: (val) {
                     if (val == 'cancel') {
                       _confirmCancelOrder(order);
@@ -693,13 +777,11 @@ class _OrdersTabState extends State<OrdersTab> {
                   itemBuilder: (context) => [
                     PopupMenuItem<String>(
                       value: 'cancel',
-                      enabled: order['statusRaw'] == 'CREATED' || order['statusRaw'] == 'READY_FOR_PICKUP' || order['statusRaw'] == 'PENDING' || order['statusRaw'] == 'DRAFT',
+                      enabled: canCancel,
                       child: Text(
                         'Hủy đơn hàng',
                         style: TextStyle(
-                          color: (order['statusRaw'] == 'CREATED' || order['statusRaw'] == 'READY_FOR_PICKUP' || order['statusRaw'] == 'PENDING' || order['statusRaw'] == 'DRAFT')
-                              ? AppColors.error
-                              : AppColors.secondary,
+                          color: canCancel ? AppColors.error : AppColors.secondary,
                         ),
                       ),
                     ),
@@ -707,31 +789,144 @@ class _OrdersTabState extends State<OrdersTab> {
                 ),
               ],
             ),
+            const SizedBox(height: 10.0),
+
+            // Hàng 2: Địa chỉ giao hàng (2 dòng thay vì cắt chữ ngắn)
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Padding(
+                  padding: EdgeInsets.only(top: 1.0),
+                  child: Icon(Icons.location_on_outlined, size: 15.0, color: AppColors.secondary),
+                ),
+                const SizedBox(width: 6.0),
+                Expanded(
+                  child: Text(
+                    order['destination'] as String,
+                    style: AppTypography.labelLg.copyWith(
+                      color: AppColors.deepOnyx,
+                      height: 1.35,
+                    ),
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 10.0),
+
+            // Hàng 3: Khối thông tin Cước & COD rõ ràng bằng VNĐ
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 12.0, vertical: 10.0),
+              decoration: BoxDecoration(
+                color: AppColors.cloudGray,
+                borderRadius: BorderRadius.circular(10.0),
+              ),
+              child: Column(
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          'Cước phí ($feePayerLabel)',
+                          style: AppTypography.labelMd.copyWith(
+                            color: AppColors.secondary,
+                            fontSize: 11.5,
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                      const SizedBox(width: 8.0),
+                      Text(
+                        order['cost'] as String,
+                        style: AppTypography.labelLg.copyWith(
+                          fontWeight: FontWeight.bold,
+                          color: AppColors.deepOnyx,
+                        ),
+                      ),
+                      const SizedBox(width: 6.0),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 7.0, vertical: 2.0),
+                        decoration: BoxDecoration(
+                          color: isShippingPaid
+                              ? const Color(0xFFDCFCE7)
+                              : const Color(0xFFFEF3C7),
+                          borderRadius: BorderRadius.circular(8.0),
+                        ),
+                        child: Text(
+                          isShippingPaid ? 'Đã trả' : 'Chưa trả',
+                          style: TextStyle(
+                            fontSize: 10.0,
+                            fontWeight: FontWeight.bold,
+                            color: isShippingPaid
+                                ? const Color(0xFF166534)
+                                : const Color(0xFF92400E),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  if (codAmount > 0) ...[
+                    const SizedBox(height: 6.0),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Text(
+                          'Tiền thu hộ COD',
+                          style: AppTypography.labelMd.copyWith(
+                            color: AppColors.secondary,
+                            fontSize: 11.5,
+                          ),
+                        ),
+                        Text(
+                          formatCurrency(codAmount),
+                          style: AppTypography.labelLg.copyWith(
+                            fontWeight: FontWeight.bold,
+                            color: const Color(0xFFD97706),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ],
+              ),
+            ),
+
+            // Hàng 4: Nút thanh toán riêng ngay trên card từng đơn (kèm mã đơn để không nhầm)
+            if (canPayOnline) ...[
+              const SizedBox(height: 10.0),
+              SizedBox(
+                width: double.infinity,
+                child: ElevatedButton.icon(
+                  onPressed: () => _handlePayOrderWithZaloPay(order),
+                  icon: const Icon(Icons.account_balance_wallet_rounded, size: 17.0),
+                  label: Text(
+                    'Thanh toán ${order['code']} • ${order['cost']}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: AppTypography.labelLg.copyWith(
+                      color: AppColors.pureWhite,
+                      fontWeight: FontWeight.bold,
+                      fontSize: 12.5,
+                    ),
+                  ),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFF0068FF),
+                    foregroundColor: AppColors.pureWhite,
+                    elevation: 0,
+                    padding: const EdgeInsets.symmetric(horizontal: 12.0, vertical: 10.0),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(10.0),
+                    ),
+                  ),
+                ),
+              ),
+            ],
           ],
         ),
       ),
-    );
-  }
-
-  Widget _buildGridItem(String label, String value, {bool isBold = false}) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      mainAxisAlignment: MainAxisAlignment.center,
-      children: [
-        Text(
-          label.toUpperCase(),
-          style: AppTypography.labelMd.copyWith(color: AppColors.secondary, fontSize: 8.0),
-        ),
-        const SizedBox(height: 1.0),
-        Text(
-          value,
-          style: AppTypography.labelLg.copyWith(
-            fontWeight: isBold ? FontWeight.bold : FontWeight.normal,
-            color: AppColors.deepOnyx,
-          ),
-          overflow: TextOverflow.ellipsis,
-        ),
-      ],
     );
   }
 }

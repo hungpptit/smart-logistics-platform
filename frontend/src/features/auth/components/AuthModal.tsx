@@ -263,7 +263,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, onSuccess
       } else {
         setAlert({ message: result.message, type: 'error' });
       }
-    } catch (err) {
+    } catch {
       setAlert({ message: 'Có lỗi kết nối xảy ra. Vui lòng thử lại.', type: 'error' });
     } finally {
       setIsLoading(false);
@@ -312,7 +312,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, onSuccess
         }
         setAlert({ message: errorMsg, type: 'error' });
       }
-    } catch (err) {
+    } catch {
       setAlert({ message: 'Có lỗi kết nối xảy ra. Vui lòng thử lại.', type: 'error' });
     } finally {
       setIsLoading(false);
@@ -338,7 +338,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, onSuccess
       } else {
         setAlert({ message: result.message, type: 'error' });
       }
-    } catch (err) {
+    } catch {
       setAlert({ message: 'Có lỗi kết nối xảy ra. Vui lòng thử lại.', type: 'error' });
     } finally {
       setIsLoading(false);
@@ -371,7 +371,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, onSuccess
       } else {
         setAlert({ message: result.message, type: 'error' });
       }
-    } catch (err) {
+    } catch {
       setAlert({ message: 'Có lỗi kết nối xảy ra. Vui lòng thử lại.', type: 'error' });
     } finally {
       setIsLoading(false);
@@ -401,7 +401,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, onSuccess
       } else {
         setAlert({ message: result.message, type: 'error' });
       }
-    } catch (err) {
+    } catch {
       setAlert({ message: 'Có lỗi kết nối xảy ra. Vui lòng thử lại.', type: 'error' });
     } finally {
       setIsLoading(false);
@@ -445,7 +445,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, onClose, onSuccess
       } else {
         setAlert({ message: result.message, type: 'error' });
       }
-    } catch (err) {
+    } catch {
       setAlert({ message: 'Có lỗi kết nối xảy ra. Vui lòng thử lại.', type: 'error' });
     } finally {
       setIsLoading(false);

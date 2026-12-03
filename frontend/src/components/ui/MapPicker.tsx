@@ -55,14 +55,14 @@ export const MapPicker: React.FC<MapPickerProps> = ({
               curve: 1.42,
               essential: true
             });
-          } catch (e) {
+          } catch {
             try {
               mapRef.current.setCenter([longitude, latitude]);
-            } catch (err) {}
+            } catch {}
           }
           try {
             mapRef.current.resize();
-          } catch (err) {}
+          } catch {}
         }
       };
 

@@ -2,6 +2,7 @@ import axios from 'axios';
 import { prisma } from '../../config/prisma';
 import { BadRequestException } from '../../middlewares/error.middleware';
 import { expressDeadlineSec } from '../routing/express_insertion';
+import { computeShippingFee } from './fee.calculator';
 
 export class PricingService {
   /**
@@ -68,44 +69,22 @@ export class PricingService {
       deliveryCoords
     );
 
-    const basePrice = Number(service.basePrice);
-    const freeDistanceKm = service.freeDistanceKm;
-    const pricePerKm = Number(service.pricePerKm);
-    const freeWeightKg = service.freeWeightKg;
-    const pricePerKg = Number(service.pricePerKg);
-
-    // 3. Tính phí khoảng cách quá hạn
-    const isDistanceBased = serviceCode === 'EXPRESS' || serviceCode === 'COLD_CHAIN';
-    const billableDistance = isDistanceBased ? Math.max(0, distanceKm - freeDistanceKm) : 0;
-    const distanceFee = isDistanceBased ? billableDistance * pricePerKm : 0;
-
-    // 4. Tính phí trọng lượng quá hạn
-    const billableWeight = Math.max(0, totalWeightKg - freeWeightKg);
-    const weightFee = billableWeight * pricePerKg;
-
-    // 5. Phụ phí hàng dễ vỡ (Mặc định 15,000 VND nếu có hàng dễ vỡ)
-    const fragileSurcharge = isFragile ? 15000 : 0;
-
-    // 6. Tính phí bảo hiểm/thu hộ COD (0.5% số tiền COD, tối thiểu 0, tối đa 50,000 VND)
-    let insuranceFee = 0;
-    if (codAmount > 0) {
-      insuranceFee = Math.min(50000, Math.max(0, codAmount * 0.005));
-    }
-
-    // 7. Tổng cước vận chuyển
-    const shippingFee = basePrice + distanceFee + weightFee + fragileSurcharge;
-    const totalAmount = shippingFee + insuranceFee;
+    const fee = computeShippingFee(
+      {
+        serviceCode,
+        basePrice: Number(service.basePrice),
+        freeDistanceKm: service.freeDistanceKm,
+        pricePerKm: Number(service.pricePerKm),
+        freeWeightKg: service.freeWeightKg,
+        pricePerKg: Number(service.pricePerKg),
+      },
+      { distanceKm, totalWeightKg, isFragile, codAmount }
+    );
 
     return {
       serviceId: service.id,
       pricingVersion: 1,
-      basePrice,
-      distanceFee,
-      weightFee,
-      fragileSurcharge,
-      shippingFee: parseFloat(shippingFee.toFixed(2)),
-      insuranceFee: parseFloat(insuranceFee.toFixed(2)),
-      totalAmount: parseFloat(totalAmount.toFixed(2)),
+      ...fee,
       estimatedDeliveryHours: etaResult.estimatedDeliveryHours,
       estimatedDeliveryDate: etaResult.estimatedDeliveryDate,
       formattedDeliveryEta: etaResult.formattedDeliveryEta,

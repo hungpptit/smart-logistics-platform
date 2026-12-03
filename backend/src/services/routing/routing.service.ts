@@ -1,3 +1,4 @@
+import { env } from '../../config/env';
 import { prisma } from '../../config/prisma';
 import { KMeansService } from './kmeans.service';
 import { AssignmentService } from './assignment.service';
@@ -260,7 +261,7 @@ export class RoutingService {
     // Nhận diện nghiệp vụ theo từng cụm (PICKUP: #1->...->Kho; DELIVERY: Kho->#1->...->#N; ALL trộn: Kho->...->Kho)
     const batchFlags = resolveClusterRouteFlags(orders, routeType);
 
-    const aiServiceUrl = process.env.AI_SERVICE_URL || 'http://localhost:5001';
+    const aiServiceUrl = env.aiServiceUrl;
     try {
       const aiResponse = await fetch(`${aiServiceUrl}/api/v1/ai/optimize`, {
         method: 'POST',
