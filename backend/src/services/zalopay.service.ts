@@ -970,7 +970,7 @@ export class ZaloPayService {
         typeof (tx as any).order?.findUnique === 'function' && currentOrderPayment.orderId
           ? await (tx as any).order.findUnique({
               where: { id: currentOrderPayment.orderId },
-              select: { status: true },
+              select: { status: true, customer: { select: { userId: true } } },
             })
           : orderPayment.order;
       const currentOrderStatus: OrderStatus | undefined = currentOrder?.status;
@@ -1122,6 +1122,42 @@ export class ZaloPayService {
         version: { increment: 1 },
       };
 
+      if (
+        transaction.transactionType === TransactionType.PREPAY_SHIPPING &&
+        currentOrderStatus === OrderStatus.PICK_FAILED &&
+        currentOrderPayment.orderId &&
+        typeof (tx as any).orderStatusHistory?.create === 'function'
+      ) {
+        const paymentHistoryMarker = `(${merchantTransCode})`;
+        const existingPaidHistory =
+          typeof (tx as any).orderStatusHistory?.findFirst === 'function'
+            ? await (tx as any).orderStatusHistory.findFirst({
+                where: {
+                  orderId: currentOrderPayment.orderId,
+                  status: OrderStatus.PICK_FAILED,
+                  reason: { contains: paymentHistoryMarker },
+                },
+                select: { id: true },
+              })
+            : null;
+
+        if (!existingPaidHistory) {
+          const paidActorUserId =
+            typeof existingMetadata.initiatedByUserId === 'string'
+              ? existingMetadata.initiatedByUserId
+              : currentOrder?.customer?.userId ?? null;
+
+          await (tx as any).orderStatusHistory.create({
+            data: {
+              orderId: currentOrderPayment.orderId,
+              status: OrderStatus.PICK_FAILED,
+              changedByUserId: paidActorUserId,
+              reason: `Đã nhận thanh toán cước trực tuyến qua ZaloPay (${merchantTransCode}) — cần điều phối viên xem xét lên lịch lấy lại.`,
+            },
+          });
+        }
+      }
+
       if (transaction.transactionType === TransactionType.PREPAY_SHIPPING) {
         updateData.shippingPaymentStatus = PaymentStatus.PAID;
         const wasOnPickup =
@@ -1221,6 +1257,42 @@ export class ZaloPayService {
             reason: `Thanh toán QR ZaloPay (${merchantTransCode}) thành công -> chuyển timing từ ON_PICKUP sang PREPAID`,
           },
         });
+      }
+
+      if (
+        transaction.transactionType === TransactionType.PREPAY_SHIPPING &&
+        currentOrderStatus === OrderStatus.PICK_FAILED &&
+        currentOrderPayment.orderId &&
+        typeof (tx as any).orderStatusHistory?.create === 'function'
+      ) {
+        const paymentHistoryMarker = `(${merchantTransCode})`;
+        const existingPaidHistory =
+          typeof (tx as any).orderStatusHistory?.findFirst === 'function'
+            ? await (tx as any).orderStatusHistory.findFirst({
+                where: {
+                  orderId: currentOrderPayment.orderId,
+                  status: OrderStatus.PICK_FAILED,
+                  reason: { contains: paymentHistoryMarker },
+                },
+                select: { id: true },
+              })
+            : null;
+
+        if (!existingPaidHistory) {
+          const paidActorUserId =
+            typeof existingMetadata.initiatedByUserId === 'string'
+              ? existingMetadata.initiatedByUserId
+              : currentOrder?.customer?.userId ?? null;
+
+          await (tx as any).orderStatusHistory.create({
+            data: {
+              orderId: currentOrderPayment.orderId,
+              status: OrderStatus.PICK_FAILED,
+              changedByUserId: paidActorUserId,
+              reason: `Đã nhận thanh toán cước trực tuyến qua ZaloPay (${merchantTransCode}) — cần điều phối viên xem xét lên lịch lấy lại.`,
+            },
+          });
+        }
       }
 
       if (transaction.transactionType === TransactionType.PREPAY_SHIPPING) {

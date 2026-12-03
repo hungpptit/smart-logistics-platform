@@ -459,8 +459,32 @@ export class OrderService {
   public async getOrders(
     userId: string,
     userRoles: string[],
-    query: { page?: string; limit?: string; search?: string; status?: OrderStatus; facilityId?: string }
+    query: {
+      page?: string;
+      limit?: string;
+      search?: string;
+      status?: OrderStatus;
+      facilityId?: string;
+      shippingPaymentStatus?: PaymentStatus | string;
+    }
   ) {
+    const rawShippingPaymentStatus =
+      typeof query.shippingPaymentStatus === 'string'
+        ? query.shippingPaymentStatus.trim().toUpperCase()
+        : '';
+    let validShippingPaymentStatus: PaymentStatus | undefined;
+    if (rawShippingPaymentStatus) {
+      const allowedPaymentStatuses = Object.values(PaymentStatus) as string[];
+      if (!allowedPaymentStatuses.includes(rawShippingPaymentStatus)) {
+        throw new BadRequestException(
+          'Giá trị lọc trạng thái thanh toán cước không hợp lệ.',
+          undefined,
+          'INVALID_SHIPPING_PAYMENT_STATUS_FILTER'
+        );
+      }
+      validShippingPaymentStatus = rawShippingPaymentStatus as PaymentStatus;
+    }
+
     const page = parseInt(query.page || '1', 10);
     const limit = parseInt(query.limit || '10', 10);
     const skip = (page - 1) * limit;
@@ -589,6 +613,14 @@ export class OrderService {
 
     if (query.status) {
       andConditions.push({ status: query.status });
+    }
+
+    if (validShippingPaymentStatus) {
+      andConditions.push({
+        payment: {
+          is: { shippingPaymentStatus: validShippingPaymentStatus },
+        },
+      });
     }
 
     if (andConditions.length > 0) {

@@ -166,6 +166,7 @@ export const OrderTab: React.FC = () => {
   // Filter & Search states
   const [searchTerm, setSearchTerm] = useState<string>('');
   const [statusFilter, setStatusFilter] = useState<string>('');
+  const [pickFailedPaidCount, setPickFailedPaidCount] = useState<number>(0);
   const [filterScope, setFilterScope] = useState<string>('CURRENT');
   const [currentPage, setCurrentPage] = useState<number>(1);
 
@@ -233,7 +234,16 @@ export const OrderTab: React.FC = () => {
 
   const isStaffOnly = isStaff;
   const userAssignedFacilityId = user?.staffProfile?.assignedFacilityId;
-  const canOperateOnCurrentFacility = isAdmin || (isStaffOnly && facilityFilter === userAssignedFacilityId);
+  const staffAllowedFacilityIds = [
+    ...(userAssignedFacilityId ? [userAssignedFacilityId] : []),
+    ...((user?.managedFacilities || []).map((f: any) => f.id).filter(Boolean)),
+  ];
+  const canOperateOnCurrentFacility =
+    isAdmin || (isStaffOnly && Boolean(facilityFilter) && staffAllowedFacilityIds.includes(facilityFilter));
+  const canOperateOriginFacility = (originFacilityId?: string | null) =>
+    isAdmin || (isStaffOnly && Boolean(originFacilityId) && staffAllowedFacilityIds.includes(originFacilityId!));
+  const isPickFailedPaidOrder = (order: Order) =>
+    order.status === 'PICK_FAILED' && order.payment?.shippingPaymentStatus === 'PAID';
 
   const handleRunAiOptimization = (type: 'ALL' | 'PICKUP' | 'DELIVERY' = 'DELIVERY') => {
     setSelectedAiRouteType(type);
@@ -272,13 +282,47 @@ export const OrderTab: React.FC = () => {
     fetchFacilitiesForFilter();
   }, [token, isAdminOrStaff]);
 
+  const fetchPickFailedPaidCount = async (effectiveFacilityId: string) => {
+    if (!token || !isAdminOrStaff) return;
+    try {
+      const countUrl = `${CONFIG.API_BASE_URL}/orders?page=1&limit=1&status=PICK_FAILED&shippingPaymentStatus=PAID&facilityId=${encodeURIComponent(effectiveFacilityId)}`;
+      const res = await fetch(countUrl, {
+        method: 'GET',
+        headers: {
+          'Authorization': `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        const total =
+          typeof data.pagination?.total === 'number'
+            ? data.pagination.total
+            : Array.isArray(data.data)
+              ? data.data.length
+              : 0;
+        setPickFailedPaidCount(total);
+      }
+    } catch (err) {
+      console.error('Error fetching PICK_FAILED + PAID count:', err);
+    }
+  };
+
   const fetchOrders = async (page: number = 1) => {
     if (!token) return;
     setLoading(true);
     setError(null);
     try {
       const effectiveFacilityId = facilityFilter || user?.staffProfile?.assignedFacilityId || user?.managedFacilities?.[0]?.id || '';
-      const url = `${CONFIG.API_BASE_URL}/orders?page=${page}&limit=10&search=${encodeURIComponent(searchTerm)}&status=${statusFilter}&facilityId=${effectiveFacilityId}&filterScope=${filterScope}`;
+      const isPickFailedPaidFilter = statusFilter === 'PICK_FAILED_PAID';
+      const effectiveStatus = isPickFailedPaidFilter ? 'PICK_FAILED' : statusFilter;
+      const shippingPaymentQuery = isPickFailedPaidFilter ? '&shippingPaymentStatus=PAID' : '';
+      const url = `${CONFIG.API_BASE_URL}/orders?page=${page}&limit=10&search=${encodeURIComponent(searchTerm)}&status=${encodeURIComponent(effectiveStatus)}${shippingPaymentQuery}&facilityId=${encodeURIComponent(effectiveFacilityId)}&filterScope=${encodeURIComponent(filterScope)}`;
+
+      if (isAdminOrStaff && !isPickFailedPaidFilter) {
+        void fetchPickFailedPaidCount(effectiveFacilityId);
+      }
+
       const response = await fetch(url, {
         method: 'GET',
         headers: {
@@ -291,6 +335,9 @@ export const OrderTab: React.FC = () => {
         setOrders(data.data || []);
         if (data.pagination) {
           setPagination(data.pagination);
+          if (isAdminOrStaff && isPickFailedPaidFilter && typeof data.pagination.total === 'number') {
+            setPickFailedPaidCount(data.pagination.total);
+          }
         }
       } else {
         setError(data.message || 'Không thể lấy danh sách đơn hàng.');
@@ -334,7 +381,7 @@ export const OrderTab: React.FC = () => {
       socket.emit('leave:admin');
       socket.disconnect();
     };
-  }, [token, currentPage, statusFilter, facilityFilter, searchTerm]);
+  }, [token, currentPage, statusFilter, filterScope, facilityFilter, searchTerm]);
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -479,12 +526,14 @@ export const OrderTab: React.FC = () => {
     });
   };
 
-  const handleReadyForPickup = (orderId: string) => {
+  const handleReadyForPickup = (orderId: string, fromPickFailed: boolean = false) => {
     if (!token) return;
     setConfirmDialog({
       isOpen: true,
-      title: 'SẴN SÀNG LẤY HÀNG',
-      message: 'Báo cho Shipper biết đơn hàng này đã được đóng gói xong và SẴN SÀNG LẤY HÀNG?',
+      title: fromPickFailed ? 'CHUYỂN VỀ SẴN SÀNG LẤY HÀNG' : 'SẴN SÀNG LẤY HÀNG',
+      message: fromPickFailed
+        ? 'Xác nhận chuyển đơn lấy hàng thất bại này về trạng thái Sẵn sàng lấy hàng để điều phối viên xếp chuyến lấy lại?'
+        : 'Báo cho Shipper biết đơn hàng này đã được đóng gói xong và SẴN SÀNG LẤY HÀNG?',
       type: 'info',
       confirmText: 'Xác nhận sẵn sàng',
       cancelText: 'Hủy bỏ',
@@ -498,11 +547,22 @@ export const OrderTab: React.FC = () => {
               'Authorization': `Bearer ${token}`,
               'Content-Type': 'application/json'
             },
-            body: JSON.stringify({ status: 'READY_FOR_PICKUP' })
+            body: JSON.stringify({
+              status: 'READY_FOR_PICKUP',
+              ...(fromPickFailed
+                ? { reason: 'Điều phối viên chuyển đơn lấy thất bại về Sẵn sàng lấy hàng' }
+                : {}),
+            })
           });
           const data = await response.json();
           if (response.ok && data.success) {
-            showAlert('THÔNG BÁO THÀNH CÔNG', 'Đã báo trạng thái Sẵn sàng lấy hàng! Hệ thống đã thông báo cho Shipper khu vực.', 'success');
+            showAlert(
+              'THÔNG BÁO THÀNH CÔNG',
+              fromPickFailed
+                ? 'Đã chuyển đơn hàng về Sẵn sàng lấy hàng. Điều phối viên có thể xếp chuyến lấy lại.'
+                : 'Đã báo trạng thái Sẵn sàng lấy hàng! Hệ thống đã thông báo cho Shipper khu vực.',
+              'success'
+            );
             if (selectedOrder?.id === orderId) {
               fetchOrderDetail(orderId);
             }
@@ -671,19 +731,51 @@ export const OrderTab: React.FC = () => {
               </select>
             )}
 
-            <select
-              value={statusFilter}
-              onChange={(e) => {
-                setStatusFilter(e.target.value);
-                setCurrentPage(1);
-              }}
-              className="px-3 py-2 border border-[#e2e8f0] rounded text-xs focus:outline-none bg-white font-medium"
-            >
-              <option value="">Tất cả trạng thái</option>
-              {Object.entries(STATUS_MAP).map(([key, val]) => (
-                <option key={key} value={key}>{val.label}</option>
-              ))}
-            </select>
+            <div className="relative inline-flex items-center">
+              <select
+                value={statusFilter}
+                onChange={(e) => {
+                  setStatusFilter(e.target.value);
+                  setCurrentPage(1);
+                }}
+                className={`px-3 py-2 border rounded text-xs focus:outline-none font-medium transition-colors ${
+                  statusFilter === 'PICK_FAILED_PAID'
+                    ? 'border-amber-500 bg-amber-50 text-amber-900 font-bold'
+                    : isAdminOrStaff && pickFailedPaidCount > 0
+                      ? 'border-red-400 bg-white text-slate-800 pr-5'
+                      : 'border-[#e2e8f0] bg-white'
+                }`}
+                title={
+                  isAdminOrStaff && pickFailedPaidCount > 0
+                    ? `Có ${pickFailedPaidCount} đơn lấy hàng thất bại đã trả cước tại bưu cục hiện tại`
+                    : undefined
+                }
+              >
+                <option value="">Tất cả trạng thái</option>
+                {isAdminOrStaff && (
+                  <option value="PICK_FAILED_PAID">
+                    {pickFailedPaidCount > 0
+                      ? `● Lấy hàng thất bại • Đã trả cước (${pickFailedPaidCount})`
+                      : 'Lấy hàng thất bại • Đã trả cước (0)'}
+                  </option>
+                )}
+                {Object.entries(STATUS_MAP).map(([key, val]) => (
+                  <option key={key} value={key}>{val.label}</option>
+                ))}
+              </select>
+
+              {isAdminOrStaff && pickFailedPaidCount > 0 && statusFilter !== 'PICK_FAILED_PAID' && (
+                <span
+                  className="pointer-events-none absolute -top-2 -right-2 flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-red-600 text-white text-[10px] font-extrabold shadow-sm ring-2 ring-white"
+                  aria-label={`${pickFailedPaidCount} đơn lấy hàng thất bại đã trả cước`}
+                >
+                  <span className="absolute inset-0 rounded-full bg-red-500 opacity-75 animate-ping" />
+                  <span className="relative">
+                    {pickFailedPaidCount > 99 ? '99+' : pickFailedPaidCount}
+                  </span>
+                </span>
+              )}
+            </div>
 
             <button
               onClick={() => fetchOrders(currentPage)}
@@ -824,12 +916,19 @@ export const OrderTab: React.FC = () => {
                               {formatPrice(getOrderTotalAmount(order))}
                             </td>
                             <td className="px-6 py-4">
-                              <span
-                                className="px-2.5 py-1 rounded-full text-[10px] font-bold uppercase tracking-wider"
-                                style={{ color: statusInfo.color, backgroundColor: statusInfo.bg }}
-                              >
-                                {statusInfo.label}
-                              </span>
+                              <div className="flex flex-col items-start gap-1">
+                                <span
+                                  className="px-2.5 py-1 rounded-full text-[10px] font-bold uppercase tracking-wider inline-block"
+                                  style={{ color: statusInfo.color, backgroundColor: statusInfo.bg }}
+                                >
+                                  {statusInfo.label}
+                                </span>
+                                {isPickFailedPaidOrder(order) && (
+                                  <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold bg-amber-100 text-amber-800 border border-amber-300">
+                                    Đã trả cước, cần xem xét lấy lại
+                                  </span>
+                                )}
+                              </div>
                             </td>
                             <td className="px-6 py-4 text-center flex items-center justify-center gap-2">
                               {isUnpaidShipping(order) && (
@@ -1013,6 +1112,21 @@ export const OrderTab: React.FC = () => {
                   </button>
                 </div>
 
+                {/* Pick Failed + Paid Alert Banner */}
+                {isPickFailedPaidOrder(selectedOrder) && (
+                  <div className="bg-amber-50 border border-amber-300 rounded-lg p-3 flex items-start gap-2.5 text-amber-900">
+                    <AlertTriangle size={16} className="text-amber-600 shrink-0 mt-0.5" />
+                    <div className="space-y-0.5">
+                      <p className="font-extrabold text-[11px] uppercase tracking-wide">
+                        Đã trả cước, cần xem xét lấy lại
+                      </p>
+                      <p className="text-[11px] text-amber-800 leading-relaxed">
+                        Khách hàng đã thanh toán cước trực tuyến sau khi đơn báo lấy thất bại. Vui lòng kiểm tra lý do bên dưới trước khi chuyển thủ công về Sẵn sàng lấy hàng.
+                      </p>
+                    </div>
+                  </div>
+                )}
+
                 {/* Quick Summary Row */}
                 <div className="flex items-center justify-between border-b border-gray-100 pb-3">
                   <div>
@@ -1173,6 +1287,20 @@ export const OrderTab: React.FC = () => {
                     className="border border-red-500 text-red-600 hover:bg-red-50 font-bold text-xs py-2.5 px-3 rounded-lg transition-colors cursor-pointer uppercase tracking-wider"
                   >
                     HỦY ĐƠN
+                  </button>
+                </div>
+              )}
+
+              {/* Dispatcher Manual Recovery Action for PICK_FAILED (Origin Facility Only) */}
+              {isAdminOrStaff && selectedOrder.status === 'PICK_FAILED' && canOperateOriginFacility(selectedOrder.originFacilityId) && (
+                <div className="p-4 border-t border-amber-200 bg-amber-50/70 flex gap-2 shrink-0">
+                  <button
+                    onClick={() => handleReadyForPickup(selectedOrder.id, true)}
+                    disabled={actionLoading}
+                    className="flex-1 bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs py-2.5 px-4 rounded-lg flex items-center justify-center gap-2 shadow-sm transition-all cursor-pointer uppercase tracking-wider disabled:opacity-50"
+                  >
+                    <CheckCircle size={16} />
+                    <span>Chuyển về Sẵn sàng lấy hàng</span>
                   </button>
                 </div>
               )}
