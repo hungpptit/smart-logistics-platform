@@ -1003,15 +1003,20 @@ async function main() {
       );
       await prisma.order.update({
         where: { id: ord5B.id },
-        data: { status: OrderStatus.OUT_FOR_DELIVERY },
+        data: { status: OrderStatus.OUT_FOR_DELIVERY, deliveryFailedCount: 2 },
       });
 
       await orderService.updateStatus(
         ord5B.id,
-        { status: OrderStatus.DELIVERY_FAILED, reason: 'Người nhận không nghe máy' },
+        { status: OrderStatus.DELIVERY_FAILED, reason: 'Người nhận không nghe máy (lần 3)' },
         driverUser.id,
         ['SHIPPER']
       );
+      // Mô phỏng kho đã quét nhận lại kiện hoàn từ xe tài xế trước khi chuyển hoàn
+      await prisma.routeStop.updateMany({
+        where: { orderId: ord5B.id, stopType: RouteStopType.DELIVERY, status: RouteStopStatus.FAILED },
+        data: { status: RouteStopStatus.DEPARTED },
+      });
       await orderService.updateStatus(
         ord5B.id,
         { status: OrderStatus.RETURNED, reason: 'Hoàn trả về kho gửi' },

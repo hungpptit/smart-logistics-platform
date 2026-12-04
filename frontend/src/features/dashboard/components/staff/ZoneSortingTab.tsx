@@ -543,23 +543,79 @@ export const ZoneSortingTab: React.FC = () => {
       }
       setSuccessMsg(null);
       setError(
-        `Không tìm thấy chuyến lấy hàng [${upperRouteCode}] đang ở trạng thái bàn giao (IN_PROGRESS) tại bưu cục.`
+        `Không tìm thấy chuyến lấy hàng / hoàn kho [${upperRouteCode}] đang ở trạng thái bàn giao (IN_PROGRESS) tại bưu cục.`
       );
     } catch (err: any) {
       setError(err.message || `Lỗi khi tra cứu chuyến [${upperRouteCode}]`);
     }
   };
 
-  // Kiểm tra bảo vệ chéo shipper / đơn chưa lấy trước khi cho phép nhập kho hoặc tự động lưu
+  // Kiểm tra bảo vệ chéo shipper / đơn chưa lấy / hoàn kho giao thất bại trước khi cho phép nhập kho
   const getPickupHandoverGuardError = (orderData: any): string | null => {
     const orderStatus = String(orderData?.status || '').toUpperCase();
     const pickupType = String(orderData?.pickupType || '').toUpperCase();
     const orderId = String(orderData?.id || '');
     const orderCode = String(orderData?.orderCode || '');
 
-    const matchingRoute = pickupRoutesRef.current.find((r) =>
-      r.requiredOrders.some((o) => o.orderId === orderId || o.orderCode === orderCode) ||
-      r.exemptOrders.some((o) => o.orderId === orderId || o.orderCode === orderCode)
+    const lockedId = lockedHandoverRouteIdRef.current;
+    const lockedRoute = lockedId
+      ? pickupRoutesRef.current.find((r) => r.id === lockedId)
+      : undefined;
+
+    // 1. Trường hợp đang mở phiên đối soát HOÀN KHO CHUYẾN GIAO HÀNG (DELIVERY_RETURN)
+    if (lockedRoute && lockedRoute.mode === 'DELIVERY_RETURN') {
+      const belongsToLockedDelivery = lockedRoute.allStopsRaw.some((s: any) => {
+        const pkgOrder = s.shipment?.shipmentPackages?.[0]?.package?.order;
+        return (
+          (s.order?.id && s.order.id === orderId) ||
+          (s.orderId && s.orderId === orderId) ||
+          (pkgOrder?.id && pkgOrder.id === orderId) ||
+          (s.order?.orderCode && s.order.orderCode === orderCode) ||
+          (pkgOrder?.orderCode && pkgOrder.orderCode === orderCode)
+        );
+      });
+      if (!belongsToLockedDelivery) {
+        return `Bưu kiện [${orderCode}] không nằm trong chuyến giao hàng [${lockedRoute.routeCode}] đang khóa đối soát hoàn kho. Hãy bấm "Đóng phiên đối soát" nếu muốn phân loại đơn khác.`;
+      }
+      if (
+        orderStatus === 'DELIVERED' ||
+        orderStatus === 'COMPLETED' ||
+        lockedRoute.exemptOrders.some((o) => o.orderId === orderId || o.orderCode === orderCode)
+      ) {
+        return `Đơn [${orderCode}] đã giao thành công cho khách (hoặc đã hủy), KHÔNG thuộc danh sách kiện giao thất bại cần hoàn kho của chuyến [${lockedRoute.routeCode}]!`;
+      }
+      if (
+        lockedRoute.handedOverOrders.some((o) => o.orderId === orderId || o.orderCode === orderCode)
+      ) {
+        return `Bưu kiện giao thất bại [${orderCode}] đã được quét nhận lại vào kho trước đó!`;
+      }
+      return null;
+    }
+
+    // 2. Trường hợp CHƯA mở phiên đối soát (hoặc đang mở chuyến khác) nhưng quét vào kiện DELIVERY_FAILED đang trên xe tài xế
+    const matchingDeliveryReturnRoute = pickupRoutesRef.current.find(
+      (r) =>
+        r.mode === 'DELIVERY_RETURN' &&
+        r.pendingOrders.some((o) => o.orderId === orderId || o.orderCode === orderCode)
+    );
+    if (matchingDeliveryReturnRoute) {
+      if (
+        matchingDeliveryReturnRoute.startFacilityId &&
+        currentFacilityId &&
+        matchingDeliveryReturnRoute.startFacilityId !== currentFacilityId
+      ) {
+        return `Cảnh báo sai bưu cục! Kiện hoàn [${orderCode}] thuộc chuyến giao hàng của bưu cục khác, KHÔNG thể quét nhận lại tại bưu cục hiện tại!`;
+      }
+      if (!lockedRoute || lockedRoute.id !== matchingDeliveryReturnRoute.id) {
+        return `Kiện giao thất bại [${orderCode}] đang thuộc quyền quản lý của tài xế ${matchingDeliveryReturnRoute.driverName} (chuyến ${matchingDeliveryReturnRoute.routeCode}). Vui lòng quét mã QR chuyến trên app của tài xế khi về bưu cục để mở phiên nhận hàng hoàn trước khi quét kiện!`;
+      }
+    }
+
+    // 3. Trường hợp chuyến LẤY HÀNG (PICKUP) — chỉ đối chiếu các đơn cần bàn giao (bỏ qua stop đã FAILED ở chuyến cũ)
+    const matchingRoute = pickupRoutesRef.current.find(
+      (r) =>
+        r.mode !== 'DELIVERY_RETURN' &&
+        r.requiredOrders.some((o) => o.orderId === orderId || o.orderCode === orderCode)
     );
 
     const isUnpicked =
@@ -592,22 +648,21 @@ export const ZoneSortingTab: React.FC = () => {
       return `Cảnh báo sai bưu cục! Đơn [${orderCode}] thuộc bưu cục gửi khác, không thể nhập kho ban đầu tại bưu cục hiện tại!`;
     }
 
-    const lockedId = lockedHandoverRouteIdRef.current;
-    if (lockedId) {
-      const lockedRoute = pickupRoutesRef.current.find((r) => r.id === lockedId);
-      if (lockedRoute) {
-        const belongsToLocked = lockedRoute.allStopsRaw.some(
-          (s: any) =>
-            (s.order?.id && s.order.id === orderId) ||
-            (s.orderId && s.orderId === orderId) ||
-            (s.order?.orderCode && s.order.orderCode === orderCode)
+    if (lockedRoute) {
+      const belongsToLocked = lockedRoute.requiredOrders.some(
+        (o) => o.orderId === orderId || o.orderCode === orderCode
+      );
+      if (!belongsToLocked) {
+        const isExemptInLocked = lockedRoute.exemptOrders.some(
+          (o) => o.orderId === orderId || o.orderCode === orderCode
         );
-        if (!belongsToLocked) {
-          if (matchingRoute && matchingRoute.id !== lockedRoute.id) {
-            return `Cảnh báo nhầm shipper! Bưu kiện [${orderCode}] đang thuộc quyền quản lý của tài xế ${matchingRoute.driverName}, KHÔNG thuộc chuyến đang đối soát [${lockedRoute.routeCode}].`;
-          }
-          return `Bưu kiện [${orderCode}] không nằm trong chuyến [${lockedRoute.routeCode}] đang khóa đối soát. Hãy bấm "Đóng phiên đối soát" nếu muốn phân loại đơn khác.`;
+        if (isExemptInLocked) {
+          return `Đơn [${orderCode}] đã báo lấy thất bại/hủy trên chuyến [${lockedRoute.routeCode}] (không có hàng trên xe), không thể quét nhập kho cho chuyến này!`;
         }
+        if (matchingRoute && matchingRoute.id !== lockedRoute.id) {
+          return `Cảnh báo nhầm shipper! Bưu kiện [${orderCode}] đang thuộc quyền quản lý của tài xế ${matchingRoute.driverName}, KHÔNG thuộc chuyến đang đối soát [${lockedRoute.routeCode}].`;
+        }
+        return `Bưu kiện [${orderCode}] không nằm trong chuyến [${lockedRoute.routeCode}] đang khóa đối soát. Hãy bấm "Đóng phiên đối soát" nếu muốn phân loại đơn khác.`;
       }
     } else if (matchingRoute && orderStatus === 'PICKED_UP') {
       return `Bưu kiện [${orderCode}] đang thuộc quyền quản lý của tài xế ${matchingRoute.driverName}. Vui lòng quét mã QR chuyến trên app của tài xế khi về bưu cục để mở phiên bàn giao trước khi kiểm kiện!`;

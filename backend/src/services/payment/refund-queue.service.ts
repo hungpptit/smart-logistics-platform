@@ -148,7 +148,11 @@ export async function enqueueOrderRefundIfApplicable(
       freshPayment.shippingCollectionStatus === CodCollectionStatus.REMITTED);
 
   const alreadyFlaggedCash = freshPayment.transactions.some(
-    (t) => t.failureCode === 'NEED_CASH_REFUND'
+    (t) =>
+      t.failureCode === 'NEED_CASH_REFUND' ||
+      t.refunds.some(
+        (r) => r.refundStatus === RefundStatus.SUCCESS || r.refundStatus === RefundStatus.PENDING
+      )
   );
 
   if (hasCollectedCashShipping && !alreadyFlaggedCash) {

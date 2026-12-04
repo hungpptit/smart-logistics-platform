@@ -48,12 +48,14 @@ export interface PickupHandoverOrderItem {
   orderId: string;
   orderCode: string;
   status: string;
+  stopStatus: string;
   receiverName?: string;
 }
 
 export interface PickupHandoverRouteItem {
   id: string;
   routeCode: string;
+  mode: 'PICKUP' | 'DELIVERY_RETURN';
   status: string;
   startFacilityId?: string;
   driverName: string;
@@ -69,37 +71,61 @@ export function isLastMilePickupStop(stop: any): boolean {
   return stop?.stopType === 'PICKUP' && Boolean(stop?.orderId) && !stop?.facilityId;
 }
 
+export function isLastMileDeliveryStop(stop: any): boolean {
+  if (stop?.stopType !== 'DELIVERY' || Boolean(stop?.facilityId)) return false;
+  return Boolean(
+    stop?.orderId ||
+      stop?.order?.id ||
+      stop?.shipment?.shipmentPackages?.[0]?.package?.order?.id
+  );
+}
+
+function resolveStopOrder(stop: any): any {
+  if (stop?.order) return stop.order;
+  return stop?.shipment?.shipmentPackages?.[0]?.package?.order ?? null;
+}
+
 export function extractActivePickupRoutes(rawRoutes: any[]): PickupHandoverRouteItem[] {
   if (!Array.isArray(rawRoutes)) return [];
 
-  return rawRoutes
-    .filter((route) => {
-      const routeStatus = String(route?.status || '').toUpperCase();
-      if (routeStatus !== 'IN_PROGRESS') return false;
-      const stops = Array.isArray(route?.stops) ? route.stops : [];
-      return stops.some(isLastMilePickupStop);
-    })
-    .map((route) => {
-      const stops = Array.isArray(route?.stops) ? route.stops : [];
-      const pickupStops = stops.filter(isLastMilePickupStop);
+  const result: PickupHandoverRouteItem[] = [];
 
-      const items: PickupHandoverOrderItem[] = pickupStops.map((stop: any) => ({
-        stopId: String(stop.id || ''),
-        orderId: String(stop.order?.id || stop.orderId || ''),
-        orderCode: String(stop.order?.orderCode || stop.orderId || ''),
-        status: String(stop.order?.status || 'UNKNOWN').toUpperCase(),
-        receiverName: stop.order?.receiverName || undefined,
-      }));
+  for (const route of rawRoutes) {
+    const routeStatus = String(route?.status || '').toUpperCase();
+    if (routeStatus !== 'IN_PROGRESS') continue;
+    const stops = Array.isArray(route?.stops) ? route.stops : [];
+    const driver = route?.driverVehicleAssignment?.driver;
 
-      const exemptOrders = items.filter((item) => EXEMPT_PICKUP_ORDER_STATUSES.has(item.status));
-      const requiredOrders = items.filter((item) => !EXEMPT_PICKUP_ORDER_STATUSES.has(item.status));
-      const handedOverOrders = requiredOrders.filter((item) => HANDED_OVER_ORDER_STATUSES.has(item.status));
-      const pendingOrders = requiredOrders.filter((item) => !HANDED_OVER_ORDER_STATUSES.has(item.status));
+    const pickupStops = stops.filter(isLastMilePickupStop);
+    if (pickupStops.length > 0) {
+      const items: PickupHandoverOrderItem[] = pickupStops.map((stop: any) => {
+        const ord = resolveStopOrder(stop);
+        return {
+          stopId: String(stop.id || ''),
+          orderId: String(ord?.id || stop.orderId || ''),
+          orderCode: String(ord?.orderCode || stop.orderId || ''),
+          status: String(ord?.status || 'UNKNOWN').toUpperCase(),
+          stopStatus: String(stop.status || '').toUpperCase(),
+          receiverName: ord?.receiverName || undefined,
+        };
+      });
 
-      const driver = route?.driverVehicleAssignment?.driver;
-      return {
+      const isPickupExempt = (item: PickupHandoverOrderItem) =>
+        item.stopStatus === 'FAILED' || EXEMPT_PICKUP_ORDER_STATUSES.has(item.status);
+
+      const exemptOrders = items.filter(isPickupExempt);
+      const requiredOrders = items.filter((item) => !isPickupExempt(item));
+      const handedOverOrders = requiredOrders.filter((item) =>
+        HANDED_OVER_ORDER_STATUSES.has(item.status)
+      );
+      const pendingOrders = requiredOrders.filter(
+        (item) => !HANDED_OVER_ORDER_STATUSES.has(item.status)
+      );
+
+      result.push({
         id: String(route.id),
         routeCode: String(route.routeCode || route.id),
+        mode: 'PICKUP',
         status: String(route.status || 'IN_PROGRESS'),
         startFacilityId: route.startFacilityId ? String(route.startFacilityId) : undefined,
         driverName: String(driver?.fullName || 'Tài xế lấy hàng'),
@@ -109,8 +135,61 @@ export function extractActivePickupRoutes(rawRoutes: any[]): PickupHandoverRoute
         pendingOrders,
         exemptOrders,
         allStopsRaw: pickupStops,
-      };
-    });
+      });
+      continue;
+    }
+
+    const deliveryStops = stops.filter(isLastMileDeliveryStop);
+    if (deliveryStops.length > 0) {
+      const items: PickupHandoverOrderItem[] = deliveryStops.map((stop: any) => {
+        const ord = resolveStopOrder(stop);
+        return {
+          stopId: String(stop.id || ''),
+          orderId: String(ord?.id || stop.orderId || ''),
+          orderCode: String(ord?.orderCode || stop.orderId || ''),
+          status: String(ord?.status || 'UNKNOWN').toUpperCase(),
+          stopStatus: String(stop.status || '').toUpperCase(),
+          receiverName: ord?.receiverName || undefined,
+        };
+      });
+
+      const isReturnedItem = (item: PickupHandoverOrderItem) =>
+        item.status === 'RETURNED' ||
+        ((item.status === 'DELIVERY_FAILED' || item.status === 'RETURNING') &&
+          item.stopStatus === 'DEPARTED');
+
+      const isDeliveryReturnRequired = (item: PickupHandoverOrderItem) =>
+        item.stopStatus === 'FAILED' ||
+        item.status === 'DELIVERY_FAILED' ||
+        item.status === 'RETURNING' ||
+        item.status === 'RETURNED';
+
+      const requiredOrders = items.filter(isDeliveryReturnRequired);
+      // Chỉ đưa chuyến giao hàng vào danh sách đối soát nếu có ít nhất 1 đơn giao thất bại/hoàn kho
+      if (requiredOrders.length === 0) continue;
+
+      const exemptOrders = items.filter((item) => !isDeliveryReturnRequired(item));
+      const handedOverOrders = requiredOrders.filter(isReturnedItem);
+      const pendingOrders = requiredOrders.filter((item) => !isReturnedItem(item));
+
+      result.push({
+        id: String(route.id),
+        routeCode: String(route.routeCode || route.id),
+        mode: 'DELIVERY_RETURN',
+        status: String(route.status || 'IN_PROGRESS'),
+        startFacilityId: route.startFacilityId ? String(route.startFacilityId) : undefined,
+        driverName: String(driver?.fullName || 'Tài xế giao hàng'),
+        driverEmployeeCode: driver?.employeeCode ? String(driver.employeeCode) : undefined,
+        requiredOrders,
+        handedOverOrders,
+        pendingOrders,
+        exemptOrders,
+        allStopsRaw: deliveryStops,
+      });
+    }
+  }
+
+  return result;
 }
 
 interface PickupHandoverPanelProps {
@@ -246,11 +325,22 @@ export const PickupHandoverPanel: React.FC<PickupHandoverPanelProps> = ({
           </div>
           <div>
             <h3 className="text-sm font-extrabold tracking-tight">
-              Đối Soát Bàn Giao Chuyến {lockedRoute.routeCode}
+              {lockedRoute.mode === 'DELIVERY_RETURN'
+                ? `Đối Soát Nhận Hàng Hoàn Chuyến ${lockedRoute.routeCode}`
+                : `Đối Soát Bàn Giao Chuyến ${lockedRoute.routeCode}`}
             </h3>
             <p className="text-[11px] text-slate-300 mt-0.5">
-              Chỉ các kiện đã lấy (<span className="font-mono text-indigo-300">PICKED_UP</span>) thuộc quyền quản lý của tài xế{' '}
-              <span className="font-bold text-white">{lockedRoute.driverName}</span> mới được phép kiểm đếm & nhập kho.
+              {lockedRoute.mode === 'DELIVERY_RETURN' ? (
+                <>
+                  Chỉ các kiện giao thất bại (<span className="font-mono text-amber-300">DELIVERY_FAILED</span>) đang trên xe của tài xế{' '}
+                  <span className="font-bold text-white">{lockedRoute.driverName}</span> mới được phép quét nhận lại hoàn kho.
+                </>
+              ) : (
+                <>
+                  Chỉ các kiện đã lấy (<span className="font-mono text-indigo-300">PICKED_UP</span>) thuộc quyền quản lý của tài xế{' '}
+                  <span className="font-bold text-white">{lockedRoute.driverName}</span> mới được phép kiểm đếm & nhập kho.
+                </>
+              )}
             </p>
           </div>
         </div>
@@ -352,15 +442,24 @@ export const PickupHandoverPanel: React.FC<PickupHandoverPanelProps> = ({
               {/* Order Checklist */}
               <div className="space-y-1.5 max-h-48 overflow-y-auto pr-1">
                 {route.requiredOrders.map((order, idx) => {
-                  const isDone = HANDED_OVER_ORDER_STATUSES.has(order.status);
-                  const isPickedUpReady = order.status === 'PICKED_UP';
+                  const isDeliveryReturn = route.mode === 'DELIVERY_RETURN';
+                  const isDone = isDeliveryReturn
+                    ? order.status === 'RETURNED' ||
+                      ((order.status === 'DELIVERY_FAILED' || order.status === 'RETURNING') &&
+                        order.stopStatus === 'DEPARTED')
+                    : HANDED_OVER_ORDER_STATUSES.has(order.status);
+                  const isReadyToScan = isDeliveryReturn
+                    ? order.stopStatus === 'FAILED' ||
+                      order.status === 'DELIVERY_FAILED' ||
+                      order.status === 'RETURNING'
+                    : order.status === 'PICKED_UP';
                   return (
                     <div
                       key={order.stopId || order.orderCode}
                       className={`flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border text-xs ${
                         isDone
                           ? 'bg-emerald-50/70 border-emerald-200 text-emerald-900'
-                          : isPickedUpReady
+                          : isReadyToScan
                             ? 'bg-amber-50/70 border-amber-200 text-amber-950 select-none'
                             : 'bg-slate-50 border-slate-200 text-slate-600 select-none'
                       }`}
@@ -368,7 +467,7 @@ export const PickupHandoverPanel: React.FC<PickupHandoverPanelProps> = ({
                       <div className="flex items-center gap-2 min-w-0">
                         {isDone ? (
                           <CheckCircle2 size={14} className="text-emerald-600 shrink-0" />
-                        ) : isPickedUpReady ? (
+                        ) : isReadyToScan ? (
                           <Clock size={14} className="text-amber-600 shrink-0" />
                         ) : (
                           <AlertTriangle size={14} className="text-slate-400 shrink-0" />
@@ -383,10 +482,16 @@ export const PickupHandoverPanel: React.FC<PickupHandoverPanelProps> = ({
                       <div className="flex items-center gap-2 shrink-0">
                         <span className="text-[10px] font-bold">
                           {isDone
-                            ? 'Đã nhập kho'
-                            : isPickedUpReady
-                              ? 'Quét QR trên kiện hàng'
-                              : `Chưa lấy (${order.status})`}
+                            ? isDeliveryReturn
+                              ? 'Đã nhận lại kho'
+                              : 'Đã nhập kho'
+                            : isReadyToScan
+                              ? isDeliveryReturn
+                                ? 'Quét QR nhận hàng hoàn'
+                                : 'Quét QR trên kiện hàng'
+                              : isDeliveryReturn
+                                ? `Chưa giao xong (${order.status})`
+                                : `Chưa lấy (${order.status})`}
                         </span>
                       </div>
                     </div>
@@ -405,7 +510,13 @@ export const PickupHandoverPanel: React.FC<PickupHandoverPanelProps> = ({
                       </span>
                     </div>
                     <span className="text-[10px] font-semibold">
-                      {order.status === 'PICK_FAILED' ? 'Lấy thất bại' : 'Đã hủy'}
+                      {route.mode === 'DELIVERY_RETURN'
+                        ? order.status === 'CANCELLED'
+                          ? 'Đã hủy'
+                          : 'Đã giao khách'
+                        : order.stopStatus === 'FAILED' || order.status === 'PICK_FAILED'
+                          ? 'Lấy thất bại'
+                          : 'Đã hủy'}
                     </span>
                   </div>
                 ))}

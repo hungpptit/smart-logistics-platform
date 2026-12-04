@@ -85,3 +85,79 @@ export async function getOrderDeliveredAt(
 
   return history?.createdAt ?? null;
 }
+
+export interface RemittanceItemAmountsLike {
+  amount?: Prisma.Decimal | number | string | null;
+  codAmount?: Prisma.Decimal | number | string | null;
+  shippingAmount?: Prisma.Decimal | number | string | null;
+}
+
+export interface RemittanceItemBreakdown {
+  isLegacyItem: boolean;
+  includesCod: boolean;
+  includesShipping: boolean;
+  codAmount: Prisma.Decimal;
+  shippingAmount: Prisma.Decimal;
+  totalAmount: Prisma.Decimal;
+}
+
+/**
+ * Chuẩn hóa số tiền COD / Cước thuộc một dòng CodRemittanceItem (giữ tương thích phiếu cũ trước Phase A.2).
+ */
+export function resolveRemittanceItemBreakdown(
+  item?: RemittanceItemAmountsLike | null
+): RemittanceItemBreakdown {
+  const zero = new Prisma.Decimal(0);
+  if (!item) {
+    return {
+      isLegacyItem: false,
+      includesCod: false,
+      includesShipping: false,
+      codAmount: zero,
+      shippingAmount: zero,
+      totalAmount: zero,
+    };
+  }
+
+  const rawCod = new Prisma.Decimal(item.codAmount ?? 0);
+  const rawShip = new Prisma.Decimal(item.shippingAmount ?? 0);
+  const rawTotal = new Prisma.Decimal(item.amount ?? 0);
+  const isLegacyItem = rawCod.isZero() && rawShip.isZero() && rawTotal.gt(0);
+
+  const codAmount = isLegacyItem ? rawTotal : rawCod;
+  const shippingAmount = rawShip;
+  const totalAmount = rawTotal.gt(0) ? rawTotal : codAmount.plus(shippingAmount);
+
+  return {
+    isLegacyItem,
+    includesCod: isLegacyItem || codAmount.gt(0),
+    includesShipping: shippingAmount.gt(0),
+    codAmount,
+    shippingAmount,
+    totalAmount,
+  };
+}
+
+/**
+ * Tổng hợp tổng COD & tổng Cước thuộc một phiếu nộp tiền từ danh sách CodRemittanceItem.
+ */
+export function summarizeRemittanceItems(
+  items: ReadonlyArray<RemittanceItemAmountsLike> = []
+): {
+  codAmount: Prisma.Decimal;
+  shippingAmount: Prisma.Decimal;
+  totalAmount: Prisma.Decimal;
+} {
+  let codAmount = new Prisma.Decimal(0);
+  let shippingAmount = new Prisma.Decimal(0);
+  let totalAmount = new Prisma.Decimal(0);
+
+  for (const item of items) {
+    const b = resolveRemittanceItemBreakdown(item);
+    codAmount = codAmount.plus(b.codAmount);
+    shippingAmount = shippingAmount.plus(b.shippingAmount);
+    totalAmount = totalAmount.plus(b.totalAmount);
+  }
+
+  return { codAmount, shippingAmount, totalAmount };
+}

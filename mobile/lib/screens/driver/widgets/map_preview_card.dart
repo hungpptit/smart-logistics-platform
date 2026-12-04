@@ -17,6 +17,8 @@ class MapPreviewCard extends StatelessWidget {
   final VoidCallback onStartNavigation;
   final bool isRouteStarted;
   final bool isLinehaul;
+  final bool needsReturnToHub;
+  final bool isDeliveryReturn;
 
   const MapPreviewCard({
     super.key,
@@ -27,6 +29,8 @@ class MapPreviewCard extends StatelessWidget {
     required this.onStartNavigation,
     this.isRouteStarted = true,
     this.isLinehaul = false,
+    this.needsReturnToHub = true,
+    this.isDeliveryReturn = false,
   });
 
   String _formatMinutes(int minutes) {
@@ -59,6 +63,11 @@ class MapPreviewCard extends StatelessWidget {
             s['status'] == 'ĐÃ GIAO' ||
             s['status'] == 'DA LAY HANG' ||
             s['status'] == 'ĐÃ LẤY HÀNG' ||
+            s['status'] == 'LẤY THẤT BẠI' ||
+            s['status'] == 'GIAO THẤT BẠI' ||
+            s['status'] == 'THẤT BẠI' ||
+            s['status'] == 'THAT BAI' ||
+            s['status'] == 'ĐÃ HỦY' ||
             s['status'] == 'COMPLETED');
 
     double distanceKm = 0.0;
@@ -204,7 +213,9 @@ class MapPreviewCard extends StatelessWidget {
                       shape: BoxShape.circle,
                     ),
                     child: Icon(
-                      allCompleted ? Icons.warehouse_rounded : Icons.navigation,
+                      allCompleted
+                          ? (needsReturnToHub ? Icons.warehouse_rounded : Icons.check_circle_rounded)
+                          : Icons.navigation,
                       color: AppColors.pureWhite,
                       size: 18.0,
                     ),
@@ -219,7 +230,11 @@ class MapPreviewCard extends StatelessWidget {
                           stops.isEmpty
                               ? 'Chưa có lộ trình phân công'
                               : (allCompleted
-                                  ? 'Quay về Bưu cục bàn giao thùng hàng'
+                                  ? (needsReturnToHub
+                                      ? (isDeliveryReturn
+                                          ? 'Quay về Bưu cục trả hàng giao thất bại'
+                                          : 'Quay về Bưu cục bàn giao thùng hàng')
+                                      : 'Đã hoàn thành các điểm dừng')
                                   : (nextGroup != null
                                       ? 'Tới Điểm #${nextGroup.pointIndex}${nextGroup.hasMultipleOrders ? ' (${nextGroup.orderCount} đơn)' : ''}: ${nextGroup.shortAddress}'
                                       : 'Dự kiến điểm dừng tiếp')),
@@ -236,7 +251,9 @@ class MapPreviewCard extends StatelessWidget {
                           stops.isEmpty
                               ? 'Chờ nhận chuyến từ Bưu cục (0.0 km)'
                               : (allCompleted
-                                  ? 'Bưu cục Tăng Nhơn Phú (${_formatMinutes(estimatedMinutes)} - ${distanceKm.toStringAsFixed(1)} km)'
+                                  ? (needsReturnToHub
+                                      ? 'Bưu cục Tăng Nhơn Phú (${_formatMinutes(estimatedMinutes)} - ${distanceKm.toStringAsFixed(1)} km)'
+                                      : 'Không có kiện hàng cần quay về bưu cục')
                                   : '${_formatMinutes(estimatedMinutes)} (${distanceKm.toStringAsFixed(1)} km)'),
                           style: AppTypography.bodyMd.copyWith(
                             fontWeight: FontWeight.bold,
@@ -246,7 +263,7 @@ class MapPreviewCard extends StatelessWidget {
                       ],
                     ),
                   ),
-                  if (isRouteStarted || allCompleted)
+                  if (allCompleted ? needsReturnToHub : isRouteStarted)
                     ElevatedButton(
                       onPressed: onStartNavigation,
                       style: ElevatedButton.styleFrom(

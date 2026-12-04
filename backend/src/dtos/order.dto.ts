@@ -217,3 +217,24 @@ export class DeleteProofPhotoDto {
   @MaxLength(500, { message: 'fileUrl không được vượt quá 500 ký tự' })
   fileUrl?: string;
 }
+
+export class ManualRefundOrderDto {
+  @IsString({ message: 'Kênh hoàn tiền phải là chuỗi ký tự' })
+  @IsNotEmpty({ message: 'Vui lòng chọn hình thức hoàn tiền thủ công (CASH / BANK_TRANSFER / OTHER)' })
+  refundChannel!: 'CASH' | 'BANK_TRANSFER' | 'OTHER';
+
+  @IsOptional()
+  @IsNumber({}, { message: 'Số tiền hoàn phải là số' })
+  @Type(() => Number)
+  amount?: number;
+
+  @IsOptional()
+  @IsString({ message: 'Mã tham chiếu chứng từ phải là chuỗi ký tự' })
+  @MaxLength(100, { message: 'Mã tham chiếu tối đa 100 ký tự' })
+  referenceCode?: string;
+
+  @IsString({ message: 'Lý do hoàn tiền phải là chuỗi ký tự' })
+  @IsNotEmpty({ message: 'Vui lòng nhập lý do hoàn tiền thủ công' })
+  @MaxLength(500, { message: 'Lý do tối đa 500 ký tự' })
+  reason!: string;
+}

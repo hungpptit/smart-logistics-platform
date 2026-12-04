@@ -153,6 +153,47 @@ ZaloPayEvaluatedOutcome evaluateZaloPayQueryStatus(ZaloPayQueryStatusData data) 
   );
 }
 
+const Map<String, String> _zaloPayApiErrorMessages = {
+  'ORDER_PAYMENT_MISSING': 'Đơn hàng chưa có thông tin thanh toán.',
+  'SHIPPING_NOT_UNPAID': 'Cước vận chuyển của đơn hàng đã được thanh toán hoặc không còn chờ thanh toán.',
+  'RECEIVER_PAYS_SHIPPING': 'Đơn hàng do người nhận trả cước nên không hỗ trợ thanh toán trước.',
+  'SHIPPING_PAY_ON_PICKUP_ONLY': 'Đơn hàng này chọn thanh toán cước khi lấy hàng, không hỗ trợ thanh toán trước.',
+  'INVALID_PICKUP_STATUS_FOR_QR': 'Chỉ có thể tạo mã QR thu cước khi đơn đang ở trạng thái lấy hàng.',
+  'INVALID_ORDER_STATUS_FOR_PREPAY': 'Trạng thái đơn hàng hiện tại không hỗ trợ thanh toán trước cước.',
+  'INVALID_SHIPPING_PAYMENT_TIMING': 'Hình thức thanh toán cước không hợp lệ cho người trả cước đã chọn.',
+  'ZALOPAY_DRIVER_PICKUP_ONLY_PREPAY': 'Chế độ thu tại điểm lấy hàng chỉ áp dụng cho thanh toán cước vận chuyển.',
+  'ZALOPAY_INVALID_COD_ORDER_STATUS': 'Chỉ được tạo mã QR thu tiền khi đơn hàng đang giao hoặc đã giao hàng.',
+  'ZALOPAY_SHIPPING_ALREADY_COLLECTED': 'Cước vận chuyển của đơn hàng đã được thu hoặc thanh toán trước đó.',
+  'ZALOPAY_COD_ALREADY_REMITTED': 'Tiền thu hộ COD của đơn hàng đã được thanh toán hoặc đối soát trước đó.',
+  'ZALOPAY_COD_ALREADY_COLLECTED': 'Tiền thu hộ COD của đơn hàng đã được thu trước đó.',
+  'ZALOPAY_PICKUP_QR_SHIPPER_ONLY': 'Chỉ tài xế được phân công chuyến lấy hàng mới được tạo mã QR thu cước.',
+  'ZALOPAY_DRIVER_PROFILE_MISSING': 'Tài khoản của bạn chưa có hồ sơ tài xế.',
+  'ZALOPAY_PICKUP_NOT_ASSIGNED': 'Đơn hàng này không thuộc lộ trình lấy hàng được phân công cho bạn.',
+  'ZALOPAY_STAFF_NO_FACILITY': 'Tài khoản nhân viên chưa được gán bưu cục quản lý.',
+  'ZALOPAY_ORDER_ACCESS_DENIED': 'Bạn không có quyền thao tác với đơn hàng này.',
+  'ZALOPAY_ROLE_NOT_ALLOWED': 'Vai trò hiện tại không được phép thực hiện thanh toán này.',
+  'ZALOPAY_ORDER_NOT_FOUND': 'Không tìm thấy đơn hàng.',
+};
+
+/// Map `errorCode` chuẩn từ Backend sang thông báo tiếng Việt thân thiện,
+/// fallback về `backendMessage` nếu chưa có mapping riêng.
+String resolveZaloPayApiErrorMessage({
+  String? errorCode,
+  String? backendMessage,
+  required String defaultFallback,
+}) {
+  final normalizedCode = errorCode?.trim();
+  if (normalizedCode != null && normalizedCode.isNotEmpty) {
+    final mapped = _zaloPayApiErrorMessages[normalizedCode];
+    if (mapped != null) return mapped;
+  }
+  final trimmedMsg = backendMessage?.trim();
+  if (trimmedMsg != null && trimmedMsg.isNotEmpty) {
+    return trimmedMsg;
+  }
+  return defaultFallback;
+}
+
 class PaymentService {
   /// Tạo phiên thanh toán ZaloPay (`PREPAY_SHIPPING` hoặc `COD_COLLECTION`).
   static Future<({bool success, String message, ZaloPayCreateOrderData? data})> createZaloPayOrder({
@@ -204,7 +245,11 @@ class PaymentService {
       }
       return (
         success: false,
-        message: (body['message'] ?? 'Không thể tạo phiên thanh toán ZaloPay (${response.statusCode})').toString(),
+        message: resolveZaloPayApiErrorMessage(
+          errorCode: body['errorCode']?.toString(),
+          backendMessage: body['message']?.toString(),
+          defaultFallback: 'Không thể tạo phiên thanh toán ZaloPay (${response.statusCode}).',
+        ),
         data: null,
       );
     } catch (e) {
@@ -251,7 +296,11 @@ class PaymentService {
 
       return (
         success: false,
-        message: (body['message'] ?? 'Không thể tra cứu giao dịch (${response.statusCode})').toString(),
+        message: resolveZaloPayApiErrorMessage(
+          errorCode: body['errorCode']?.toString(),
+          backendMessage: body['message']?.toString(),
+          defaultFallback: 'Không thể tra cứu giao dịch (${response.statusCode}).',
+        ),
         data: null,
       );
     } catch (e) {

@@ -1571,6 +1571,129 @@ export async function runMockedPaymentAndCodUnitScenarios(): Promise<number> {
       console.log('   ✅ ĐẠT: Đủ 8 tổ hợp (feePayer × shippingPaymentTiming) & canPrepayShipping theo enum thật.');
       passed++;
     }
+
+    // =========================================================================
+    // Kịch bản 28: Chuẩn hóa errorCode & thông báo lỗi tiếng Việt tự nhiên
+    // =========================================================================
+    {
+      console.log('▶ Kịch bản 28: Kiểm tra errorCode chuẩn và message không lộ tên biến/trạng thái kỹ thuật...');
+      const forbiddenTechTokens = [
+        'PREPAY_SHIPPING',
+        'OrderPayment',
+        'shippingPaymentStatus=',
+        'paymentStatus=',
+        'ON_PICKUP',
+        'RECEIVER',
+        'DELIVERED',
+        'DRIVER_AT_PICKUP',
+      ];
+      const assertNoTechTokens = (msg: string, label: string) => {
+        for (const token of forbiddenTechTokens) {
+          if (msg.includes(token)) {
+            throw new Error(`[${label}] Thông báo vẫn chứa chuỗi kỹ thuật "${token}": ${msg}`);
+          }
+        }
+      };
+
+      const cases = [
+        {
+          label: 'missing_payment',
+          res: evaluatePrepayShippingEligibility({ status: OrderStatus.CREATED, payment: null }),
+          expectedCode: 'ORDER_PAYMENT_MISSING',
+        },
+        {
+          label: 'already_paid',
+          res: evaluatePrepayShippingEligibility({
+            status: OrderStatus.CREATED,
+            payment: {
+              feePayer: FeePayer.SENDER,
+              shippingPaymentTiming: ShippingPaymentTiming.PREPAID,
+              shippingPaymentStatus: PaymentStatus.PAID,
+              paymentStatus: PaymentStatus.PAID,
+            },
+          }),
+          expectedCode: 'SHIPPING_NOT_UNPAID',
+        },
+        {
+          label: 'receiver_pays',
+          res: evaluatePrepayShippingEligibility({
+            status: OrderStatus.CREATED,
+            payment: {
+              feePayer: FeePayer.RECEIVER,
+              shippingPaymentTiming: ShippingPaymentTiming.ON_DELIVERY,
+              shippingPaymentStatus: PaymentStatus.UNPAID,
+              paymentStatus: PaymentStatus.UNPAID,
+            },
+          }),
+          expectedCode: 'RECEIVER_PAYS_SHIPPING',
+        },
+        {
+          label: 'on_pickup_customer',
+          res: evaluatePrepayShippingEligibility({
+            status: OrderStatus.CREATED,
+            payment: {
+              feePayer: FeePayer.SENDER,
+              shippingPaymentTiming: ShippingPaymentTiming.ON_PICKUP,
+              shippingPaymentStatus: PaymentStatus.UNPAID,
+              paymentStatus: PaymentStatus.UNPAID,
+            },
+          }),
+          expectedCode: 'SHIPPING_PAY_ON_PICKUP_ONLY',
+        },
+        {
+          label: 'invalid_status_customer',
+          res: evaluatePrepayShippingEligibility({
+            status: OrderStatus.DELIVERED,
+            payment: {
+              feePayer: FeePayer.SENDER,
+              shippingPaymentTiming: ShippingPaymentTiming.PREPAID,
+              shippingPaymentStatus: PaymentStatus.UNPAID,
+              paymentStatus: PaymentStatus.UNPAID,
+            },
+          }),
+          expectedCode: 'INVALID_ORDER_STATUS_FOR_PREPAY',
+        },
+        {
+          label: 'invalid_pickup_status_driver',
+          res: evaluatePrepayShippingEligibility(
+            {
+              status: OrderStatus.DELIVERED,
+              payment: {
+                feePayer: FeePayer.SENDER,
+                shippingPaymentTiming: ShippingPaymentTiming.ON_PICKUP,
+                shippingPaymentStatus: PaymentStatus.UNPAID,
+                paymentStatus: PaymentStatus.UNPAID,
+              },
+            },
+            'DRIVER_AT_PICKUP'
+          ),
+          expectedCode: 'INVALID_PICKUP_STATUS_FOR_QR',
+        },
+      ];
+
+      for (const c of cases) {
+        if (c.res.allowed || c.res.errorCode !== c.expectedCode || !c.res.reason) {
+          throw new Error(
+            `[${c.label}] Sai errorCode: kỳ vọng ${c.expectedCode}, nhận ${c.res.errorCode} (${c.res.reason})`
+          );
+        }
+        assertNoTechTokens(c.res.reason, c.label);
+      }
+
+      // Kiểm tra resolveAndValidateShippingPaymentTiming gắn errorCode và không lộ token kỹ thuật
+      try {
+        resolveAndValidateShippingPaymentTiming(FeePayer.RECEIVER, ShippingPaymentTiming.PREPAID);
+        throw new Error('Kỳ vọng BadRequestException cho RECEIVER + PREPAID');
+      } catch (err: any) {
+        if (!(err instanceof BadRequestException) || err.errorCode !== 'INVALID_SHIPPING_PAYMENT_TIMING') {
+          throw new Error(`Sai errorCode cho timing matrix: ${err?.errorCode}`);
+        }
+        assertNoTechTokens(err.message, 'timing_matrix');
+      }
+
+      console.log('   ✅ ĐẠT: 7/7 trường hợp trả đúng errorCode và thông báo tiếng Việt thân thiện.');
+      passed++;
+    }
   } finally {
     prisma.order.findFirst = origOrderFindFirst;
     prisma.customer.findUnique = origCustomerFindUnique;
@@ -1591,7 +1714,7 @@ export async function runMockedPaymentAndCodUnitScenarios(): Promise<number> {
 if (require.main === module) {
   runMockedPaymentAndCodUnitScenarios()
     .then((count) => {
-      console.log(`\n🎉 UNIT TEST MOCKED SCENARIOS PASSED: ${count}/13`);
+      console.log(`\n🎉 UNIT TEST MOCKED SCENARIOS PASSED: ${count}/14`);
       process.exit(0);
     })
     .catch((err) => {
