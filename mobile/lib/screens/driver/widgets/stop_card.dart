@@ -39,6 +39,9 @@ class StopCard extends StatelessWidget {
         status == 'DA LAY HANG' ||
         status == 'ĐÃ HỦY' ||
         status == 'LẤY THẤT BẠI' ||
+        status == 'GIAO THẤT BẠI' ||
+        status == 'THẤT BẠI' ||
+        status == 'THAT BAI' ||
         status == 'ĐÃ XUẤT BƯU CỤC' ||
         status == 'ĐÃ TỚI KHO ĐÍCH' ||
         status == 'COMPLETED';

@@ -19,6 +19,92 @@ import { codService, type CodRemittance } from '../../../../services/cod.service
 import { formatVND, parseCurrencyInput, formatVietnamDateTime } from '../../../../lib/utils';
 import { Toast } from '../../../../components/ui/Toast';
 
+interface NormalizedRemittanceRow {
+  key: string;
+  orderCode: string;
+  receiverName: string;
+  receiverPhone: string;
+  includesCod: boolean;
+  includesShipping: boolean;
+  remittedCod: number;
+  remittedShipping: number;
+  remittedTotal: number;
+  expectedCod: number;
+  expectedShipping: number;
+  hasCodDiff: boolean;
+  hasShippingDiff: boolean;
+  isAutoFallback: boolean;
+  notes: string[];
+}
+
+function normalizeRemittanceRow(item: any, idx: number): NormalizedRemittanceRow {
+  const op = item.orderPayment;
+  const orderCode = item.orderCode || op?.order?.orderCode || `DON-${idx + 1}`;
+  const receiverName = item.receiverName || op?.order?.receiverName || 'Người nhận';
+  const receiverPhone = item.receiverPhone || op?.order?.receiverPhone || '';
+
+  const rawCod = Number(item.codAmount ?? 0) || 0;
+  const rawShip = Number(item.shippingAmount ?? 0) || 0;
+  const rawAmount = Number(item.amount ?? 0) || 0;
+  const isLegacyItem =
+    typeof item.isLegacyItem === 'boolean'
+      ? item.isLegacyItem
+      : rawCod === 0 && rawShip === 0 && rawAmount > 0;
+
+  const includesCod =
+    typeof item.includesCod === 'boolean' ? item.includesCod : isLegacyItem || rawCod > 0;
+  const includesShipping =
+    typeof item.includesShipping === 'boolean' ? item.includesShipping : rawShip > 0;
+
+  const remittedCod = includesCod ? (isLegacyItem ? rawAmount : rawCod) : 0;
+  const remittedShipping = includesShipping ? rawShip : 0;
+  const remittedTotal = rawAmount > 0 ? rawAmount : remittedCod + remittedShipping;
+
+  const expectedCod = includesCod
+    ? Number(item.expectedCodAmount ?? item.finalCodAmount ?? op?.finalCodAmount ?? remittedCod) || 0
+    : 0;
+
+  let expectedShipping = 0;
+  if (includesShipping) {
+    if (item.expectedShippingAmount !== undefined && item.expectedShippingAmount !== null) {
+      expectedShipping = Number(item.expectedShippingAmount) || 0;
+    } else if (op && (op.finalShippingFee !== undefined || op.finalInsuranceFee !== undefined)) {
+      expectedShipping = (Number(op.finalShippingFee ?? 0) || 0) + (Number(op.finalInsuranceFee ?? 0) || 0);
+    } else if (item.finalShippingFee !== undefined || item.finalInsuranceFee !== undefined) {
+      expectedShipping =
+        (Number(item.finalShippingFee ?? 0) || 0) + (Number(item.finalInsuranceFee ?? 0) || 0);
+    } else {
+      expectedShipping = remittedShipping;
+    }
+  }
+
+  const codNote = includesCod ? String(item.codCollectionNote || op?.codCollectionNote || '').trim() : '';
+  const shippingNote = includesShipping
+    ? String(item.shippingCollectionNote || op?.shippingCollectionNote || '').trim()
+    : '';
+  const notes: string[] = [];
+  if (codNote) notes.push(includesShipping ? `COD: ${codNote}` : codNote);
+  if (shippingNote) notes.push(`Cước: ${shippingNote}`);
+
+  return {
+    key: String(item.id || item.orderId || idx),
+    orderCode,
+    receiverName,
+    receiverPhone,
+    includesCod,
+    includesShipping,
+    remittedCod,
+    remittedShipping,
+    remittedTotal,
+    expectedCod,
+    expectedShipping,
+    hasCodDiff: includesCod && remittedCod !== expectedCod,
+    hasShippingDiff: includesShipping && expectedShipping > 0 && remittedShipping !== expectedShipping,
+    isAutoFallback: `${codNote} ${shippingNote}`.includes('AUTO_FALLBACK'),
+    notes,
+  };
+}
+
 export const CodRemittanceTab: React.FC = () => {
   // State danh sách & phân trang
   const [remittances, setRemittances] = useState<CodRemittance[]>([]);
@@ -427,6 +513,9 @@ export const CodRemittanceTab: React.FC = () => {
                         <div>{formatVND(item.expectedAmount)}</div>
                         <div className="text-xs font-normal text-gray-500">
                           {item.ordersCount ?? (item.orders?.length || item.items?.length || 0)} đơn
+                          {(item.codAmount !== undefined || item.shippingAmount !== undefined) && (
+                            <> • COD {formatVND(item.codAmount ?? 0)} • Cước {formatVND(item.shippingAmount ?? 0)}</>
+                          )}
                         </div>
                       </td>
                       <td className="py-3.5 px-4">
@@ -585,6 +674,11 @@ export const CodRemittanceTab: React.FC = () => {
                   <span className="font-bold text-base text-[#bc0100]">
                     {formatVND(selectedRemittance.expectedAmount)}
                   </span>
+                  {(selectedRemittance.codAmount !== undefined || selectedRemittance.shippingAmount !== undefined) && (
+                    <span className="text-[11px] text-gray-500 block mt-0.5">
+                      COD: {formatVND(selectedRemittance.codAmount ?? 0)} • Cước: {formatVND(selectedRemittance.shippingAmount ?? 0)}
+                    </span>
+                  )}
                 </div>
                 <div>
                   <span className="text-xs text-gray-400 block">Thực nhận tại quầy:</span>
@@ -633,126 +727,129 @@ export const CodRemittanceTab: React.FC = () => {
                     <span className="text-xs">Đang tải danh sách đơn...</span>
                   </div>
                 ) : (
-                  <div className="border border-gray-200 rounded-xl overflow-hidden">
-                    <table className="w-full text-left text-xs">
-                      <thead className="bg-gray-100 text-gray-700 uppercase font-semibold">
-                        <tr>
-                          <th className="py-3 px-3">Mã đơn</th>
-                          <th className="py-3 px-3">Người nhận</th>
-                          <th className="py-3 px-3">COD trên đơn</th>
-                          <th className="py-3 px-3">Thực thu</th>
-                          <th className="py-3 px-3">Ghi chú / Cảnh báo</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-gray-100">
-                        {((selectedRemittance.orders && selectedRemittance.orders.length > 0)
-                          ? selectedRemittance.orders
-                          : (selectedRemittance.items || [])
-                        ).map((item: any, idx) => {
-                          const op = item.orderPayment;
-                          const orderCode = item.orderCode || op?.order?.orderCode;
-                          const receiverName = item.receiverName || op?.order?.receiverName;
-                          const receiverPhone = item.receiverPhone || op?.order?.receiverPhone;
-                          const finalCodAmount = item.finalCodAmount ?? item.amount ?? op?.finalCodAmount;
-                          const actualCodCollected = item.actualCodCollected ?? item.amount ?? op?.actualCodCollected;
-                          const note = item.codCollectionNote || op?.codCollectionNote || '';
-                          const isAutoFallback = note.includes('AUTO_FALLBACK');
-                          const isDiff =
-                            actualCodCollected !== null &&
-                            actualCodCollected !== undefined &&
-                            finalCodAmount !== null &&
-                            finalCodAmount !== undefined &&
-                            Number(actualCodCollected) !== Number(finalCodAmount);
+                  (() => {
+                    const rawItems =
+                      selectedRemittance.orders && selectedRemittance.orders.length > 0
+                        ? selectedRemittance.orders
+                        : selectedRemittance.items || [];
+                    const rows = rawItems.map((item: any, idx: number) => normalizeRemittanceRow(item, idx));
+                    const sumCod = rows.reduce((acc, r) => acc + r.remittedCod, 0);
+                    const sumShipping = rows.reduce((acc, r) => acc + r.remittedShipping, 0);
+                    const sumTotal = rows.reduce((acc, r) => acc + r.remittedTotal, 0);
+                    const anyCollectionDiff = rows.some((r) => r.hasCodDiff || r.hasShippingDiff);
 
-                          return (
-                            <tr key={item.id || item.orderId || idx} className="hover:bg-gray-50/60">
-                              <td className="py-3 px-3 font-mono font-bold text-gray-900">
-                                {orderCode}
-                              </td>
-                              <td className="py-3 px-3">
-                                <div className="font-semibold text-gray-800">{receiverName}</div>
-                                <div className="text-gray-400">{receiverPhone}</div>
-                              </td>
-                              <td className="py-3 px-3 font-semibold text-gray-900">
-                                {formatVND(finalCodAmount)}
-                              </td>
-                              <td className={`py-3 px-3 font-semibold ${
-                                isDiff ? 'text-rose-600 font-bold' : 'text-emerald-700'
-                              }`}>
-                                {formatVND(actualCodCollected)}
-                              </td>
-                              <td className="py-3 px-3">
-                                <div className="flex flex-wrap items-center gap-1.5">
-                                  {isAutoFallback && (
-                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-bold bg-amber-100 text-amber-800 border border-amber-300">
-                                      <ShieldAlert size={12} className="text-amber-600" />
-                                      Cần kiểm tra
-                                    </span>
-                                  )}
-                                  {isDiff && (
-                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-bold bg-rose-100 text-rose-800 border border-rose-300">
-                                      Lệch tiền
-                                    </span>
-                                  )}
-                                  {note ? (
-                                    <span className="text-gray-600 italic">{note}</span>
-                                  ) : (
-                                    <span className="text-gray-400">-</span>
-                                  )}
-                                </div>
-                              </td>
+                    return (
+                      <div className="border border-gray-200 rounded-xl overflow-hidden">
+                        <table className="w-full text-left text-xs">
+                          <thead className="bg-gray-100 text-gray-700 uppercase font-semibold">
+                            <tr>
+                              <th className="py-3 px-3">Mã đơn</th>
+                              <th className="py-3 px-3">Người nhận</th>
+                              <th className="py-3 px-3">COD nộp</th>
+                              <th className="py-3 px-3">Cước nộp</th>
+                              <th className="py-3 px-3">Tổng đơn nộp</th>
+                              <th className="py-3 px-3">Ghi chú / Cảnh báo</th>
                             </tr>
-                          );
-                        })}
-                      </tbody>
-                      {(() => {
-                        const orderItems = (selectedRemittance.orders && selectedRemittance.orders.length > 0)
-                          ? selectedRemittance.orders
-                          : (selectedRemittance.items || []);
-                        const sumExpected = orderItems.reduce((acc: number, item: any) => {
-                          const val = item.finalCodAmount ?? item.amount ?? item.orderPayment?.finalCodAmount;
-                          return acc + (Number(val) || 0);
-                        }, 0);
-                        const sumActual = orderItems.reduce((acc: number, item: any) => {
-                          const val = item.actualCodCollected ?? item.amount ?? item.orderPayment?.actualCodCollected;
-                          return acc + (Number(val) || 0);
-                        }, 0);
-                        const diff = sumActual - sumExpected;
-
-                        return (
+                          </thead>
+                          <tbody className="divide-y divide-gray-100">
+                            {rows.map((r) => (
+                              <tr key={r.key} className="hover:bg-gray-50/60">
+                                <td className="py-3 px-3 font-mono font-bold text-gray-900">
+                                  {r.orderCode}
+                                </td>
+                                <td className="py-3 px-3">
+                                  <div className="font-semibold text-gray-800">{r.receiverName}</div>
+                                  <div className="text-gray-400">{r.receiverPhone}</div>
+                                </td>
+                                <td className="py-3 px-3">
+                                  {r.includesCod ? (
+                                    <div>
+                                      <span className={`font-semibold ${r.hasCodDiff ? 'text-rose-600 font-bold' : 'text-gray-900'}`}>
+                                        {formatVND(r.remittedCod)}
+                                      </span>
+                                      {r.hasCodDiff && (
+                                        <span className="block text-[10px] text-gray-500">
+                                          Gốc: {formatVND(r.expectedCod)}
+                                        </span>
+                                      )}
+                                    </div>
+                                  ) : (
+                                    <span className="text-gray-400">—</span>
+                                  )}
+                                </td>
+                                <td className="py-3 px-3">
+                                  {r.includesShipping ? (
+                                    <div>
+                                      <span className={`font-semibold ${r.hasShippingDiff ? 'text-rose-600 font-bold' : 'text-blue-700'}`}>
+                                        {formatVND(r.remittedShipping)}
+                                      </span>
+                                      {r.hasShippingDiff && (
+                                        <span className="block text-[10px] text-gray-500">
+                                          Gốc: {formatVND(r.expectedShipping)}
+                                        </span>
+                                      )}
+                                    </div>
+                                  ) : (
+                                    <span className="text-gray-400">—</span>
+                                  )}
+                                </td>
+                                <td className="py-3 px-3 font-bold text-emerald-700">
+                                  {formatVND(r.remittedTotal)}
+                                </td>
+                                <td className="py-3 px-3">
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    {r.isAutoFallback && (
+                                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-bold bg-amber-100 text-amber-800 border border-amber-300">
+                                        <ShieldAlert size={12} className="text-amber-600" />
+                                        Cần kiểm tra
+                                      </span>
+                                    )}
+                                    {(r.hasCodDiff || r.hasShippingDiff) && (
+                                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-bold bg-rose-100 text-rose-800 border border-rose-300">
+                                        Lệch lúc thu
+                                      </span>
+                                    )}
+                                    {r.notes.length > 0 ? (
+                                      <span className="text-gray-600 italic">{r.notes.join(' • ')}</span>
+                                    ) : (
+                                      <span className="text-gray-400">-</span>
+                                    )}
+                                  </div>
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
                           <tfoot className="bg-gray-100 font-bold text-xs text-gray-900 border-t-2 border-gray-300">
                             <tr>
                               <td colSpan={2} className="py-3 px-3 uppercase text-gray-700">
-                                Dòng tổng ({orderItems.length} đơn):
+                                Dòng tổng ({rows.length} đơn):
+                              </td>
+                              <td className="py-3 px-3 text-gray-900">
+                                <span className="text-gray-500 font-normal block text-[10px]">Tổng COD nộp</span>
+                                {formatVND(sumCod)}
+                              </td>
+                              <td className="py-3 px-3 text-blue-700">
+                                <span className="text-gray-500 font-normal block text-[10px]">Tổng Cước nộp</span>
+                                {formatVND(sumShipping)}
                               </td>
                               <td className="py-3 px-3 text-[#bc0100]">
-                                <span className="text-gray-500 font-normal block text-[10px]">COD gốc</span>
-                                {formatVND(sumExpected)}
-                              </td>
-                              <td className="py-3 px-3 text-emerald-700">
-                                <span className="text-gray-500 font-normal block text-[10px]">Thực thu</span>
-                                {formatVND(sumActual)}
+                                <span className="text-gray-500 font-normal block text-[10px]">Tổng cần nộp</span>
+                                {formatVND(sumTotal)}
                               </td>
                               <td className="py-3 px-3">
-                                <span className="text-gray-500 font-normal block text-[10px]">Chênh lệch</span>
-                                {diff < 0 ? (
-                                  <span className="text-rose-600 font-bold">
-                                    Thiếu: {formatVND(Math.abs(diff))}
-                                  </span>
-                                ) : diff > 0 ? (
-                                  <span className="text-emerald-600 font-bold">
-                                    Thừa: +{formatVND(diff)}
-                                  </span>
+                                <span className="text-gray-500 font-normal block text-[10px]">Đối soát phiếu</span>
+                                {anyCollectionDiff ? (
+                                  <span className="text-amber-700 font-semibold">Có đơn lệch lúc thu</span>
                                 ) : (
                                   <span className="text-emerald-600 font-semibold">Khớp 100%</span>
                                 )}
                               </td>
                             </tr>
                           </tfoot>
-                        );
-                      })()}
-                    </table>
-                  </div>
+                        </table>
+                      </div>
+                    );
+                  })()
                 )}
               </div>
             </div>
@@ -892,7 +989,7 @@ export const CodRemittanceTab: React.FC = () => {
                       Xác nhận đã nhận đủ tiền vào quỹ bưu cục?
                     </h4>
                     <p className="text-xs text-gray-500 mt-1 max-w-sm mx-auto">
-                      Hành động này sẽ cập nhật phiếu sang <span className="font-semibold text-emerald-700">CONFIRMED</span> và toàn bộ đơn hàng chuyển sang trạng thái <span className="font-semibold text-emerald-700">REMITTED</span>.
+                      Hành động này sẽ cập nhật phiếu sang <span className="font-semibold text-emerald-700">CONFIRMED</span>, chuyển phần COD sang <span className="font-semibold text-emerald-700">REMITTED</span> và Cước thu hộ sang <span className="font-semibold text-emerald-700">PAID</span>.
                     </p>
                   </div>
                   <div className="bg-gray-50 p-4 rounded-xl text-sm text-left max-w-sm mx-auto border border-gray-200">

@@ -644,5 +644,163 @@ void main() {
       expect(refreshedStopC['proofFileUrl'], isNull);
       expect(refreshedStopC['proofPublicId'], isNull);
     });
+
+    test('CodRemittanceRecord.fromJson doc ordersCount + codAmount/shippingAmount (sua loi 0 muc)', () {
+      final rec = CodRemittanceRecord.fromJson({
+        'id': 'rem-1',
+        'code': 'NT-20261204-001',
+        'expectedAmount': '391750',
+        'codAmount': '350000',
+        'shippingAmount': '41750',
+        'ordersCount': 2,
+        'status': 'PENDING',
+        'facility': {'facilityName': 'Bưu cục Tăng Nhơn Phú'},
+        'createdAt': '2026-12-04T04:26:18.000Z',
+      });
+
+      expect(rec.itemsCount, 2);
+      expect(rec.expectedAmount, 391750);
+      expect(rec.codAmount, 350000);
+      expect(rec.shippingAmount, 41750);
+
+      // Fallback _count neu API cu/mock khong co ordersCount
+      final legacyRec = CodRemittanceRecord.fromJson({
+        'id': 'rem-2',
+        'code': 'NT-LEGACY',
+        'expectedAmount': 200000,
+        'status': 'CONFIRMED',
+        '_count': {'items': 3},
+      });
+      expect(legacyRec.itemsCount, 3);
+      expect(legacyRec.codAmount, isNull);
+    });
+
+    test('CodRemittanceDetail.fromJson co lap thanh phan tach biet giua 2 tai xe', () {
+      final shippingOnlyDetail = CodRemittanceDetail.fromJson({
+        'id': 'rem-ship-only',
+        'code': 'NT-SHIP-01',
+        'status': 'PENDING',
+        'expectedAmount': '41750',
+        'orders': [
+          {
+            'orderId': 'ord-1',
+            'orderCode': 'ORD-SPLIT-1',
+            'receiverName': 'Anh An',
+            'receiverPhone': '0901112223',
+            'amount': '41750',
+            'codAmount': '0',
+            'shippingAmount': '41750',
+            'includesCod': false,
+            'includesShipping': true,
+            // Gia lap truong hop note COD cua tai xe khac bi gui kem -> van phai bi chan
+            'codCollectionNote': 'Khong duoc lo note tai xe B',
+            'shippingCollectionNote': 'Tai xe A thu cuoc tai diem lay',
+          },
+        ],
+      });
+
+      expect(shippingOnlyDetail.codAmount, 0);
+      expect(shippingOnlyDetail.shippingAmount, 41750);
+      expect(shippingOnlyDetail.orders.first.includesCod, false);
+      expect(shippingOnlyDetail.orders.first.codAmount, 0);
+      expect(shippingOnlyDetail.orders.first.codCollectionNote, isNull);
+      expect(shippingOnlyDetail.orders.first.includesShipping, true);
+      expect(shippingOnlyDetail.orders.first.shippingAmount, 41750);
+      expect(
+        shippingOnlyDetail.orders.first.shippingCollectionNote,
+        'Tai xe A thu cuoc tai diem lay',
+      );
+    });
+
+    testWidgets('DriverCodWalletScreen hien dung so don va mo chi tiet phieu gom COD + Cuoc',
+        (tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: DriverCodWalletScreen(
+            fetchBalanceFn: () async => (
+              success: true,
+              message: '',
+              data: CodBalanceData.fromJson({
+                'totalHoldingCod': 0,
+                'totalHoldingShipping': 0,
+                'totalHoldingAmount': 0,
+                'orders': const [],
+                'pendingRemittances': const [],
+              }),
+            ),
+            fetchRemittancesFn: () async => (
+              success: true,
+              message: '',
+              items: [
+                CodRemittanceRecord.fromJson({
+                  'id': 'rem-20261204',
+                  'code': 'NT-20261204-001',
+                  'expectedAmount': '391750',
+                  'codAmount': '350000',
+                  'shippingAmount': '41750',
+                  'ordersCount': 2,
+                  'status': 'PENDING',
+                  'facility': {'facilityName': 'Bưu cục Tăng Nhơn Phú'},
+                  'createdAt': '2026-12-04T04:26:18.000Z',
+                }),
+              ],
+            ),
+            fetchRemittanceDetailFn: (id) async => (
+              success: true,
+              message: '',
+              data: CodRemittanceDetail.fromJson({
+                'id': id,
+                'code': 'NT-20261204-001',
+                'status': 'PENDING',
+                'expectedAmount': '391750',
+                'codAmount': '350000',
+                'shippingAmount': '41750',
+                'orders': [
+                  {
+                    'orderId': 'o1',
+                    'orderCode': 'ORD-9944000001',
+                    'receiverName': 'Trần Văn Bảo',
+                    'receiverPhone': '0912345002',
+                    'amount': '241750',
+                    'codAmount': '200000',
+                    'shippingAmount': '41750',
+                    'includesCod': true,
+                    'includesShipping': true,
+                  },
+                  {
+                    'orderId': 'o2',
+                    'orderCode': 'ORD-0871000002',
+                    'receiverName': 'Nguyễn Minh Anh',
+                    'receiverPhone': '0912345001',
+                    'amount': '150000',
+                    'codAmount': '150000',
+                    'shippingAmount': '0',
+                    'includesCod': true,
+                    'includesShipping': false,
+                  },
+                ],
+              }),
+            ),
+          ),
+        ),
+      );
+
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Phiếu nộp (1)'));
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('2 đơn • Bưu cục Tăng Nhơn Phú'), findsOneWidget);
+      expect(find.textContaining('COD: 350.000 đ • Cước: 41.750 đ'), findsOneWidget);
+
+      await tester.tap(find.text('NT-20261204-001'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Chi tiết phiếu NT-20261204-001'), findsOneWidget);
+      expect(find.text('ORD-9944000001'), findsOneWidget);
+      expect(find.text('ORD-0871000002'), findsOneWidget);
+      expect(find.text('Tiền COD: 200.000 đ'), findsOneWidget);
+      expect(find.text('Tiền cước: 41.750 đ'), findsOneWidget);
+    });
   });
 }

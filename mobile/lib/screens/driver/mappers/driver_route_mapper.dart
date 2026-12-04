@@ -51,7 +51,17 @@ PickupHandoverProgress computePickupHandoverProgress(
 
     final String rawStatus =
         (stop['orderStatus']?.toString() ?? '').trim().toUpperCase();
-    if (kPickupExemptOrderStatuses.contains(rawStatus)) continue;
+    final String stopStatus =
+        (stop['stopStatus']?.toString() ?? '').trim().toUpperCase();
+    final String displayStatus =
+        (stop['status']?.toString() ?? '').trim().toUpperCase();
+
+    if (stopStatus == 'FAILED' ||
+        displayStatus == 'LẤY THẤT BẠI' ||
+        displayStatus == 'ĐÃ HỦY' ||
+        kPickupExemptOrderStatuses.contains(rawStatus)) {
+      continue;
+    }
 
     required++;
     if (isPickupOrderHandedOver(rawStatus)) {
@@ -69,6 +79,85 @@ PickupHandoverProgress computePickupHandoverProgress(
 
   return PickupHandoverProgress(
     handedOverCount: handedOver,
+    requiredCount: required,
+    pendingOrderCodes: pendingCodes,
+  );
+}
+
+class DeliveryReturnProgress {
+  final int returnedCount;
+  final int requiredCount;
+  final List<String> pendingOrderCodes;
+
+  const DeliveryReturnProgress({
+    required this.returnedCount,
+    required this.requiredCount,
+    required this.pendingOrderCodes,
+  });
+
+  bool get allReturned => requiredCount == 0 || returnedCount >= requiredCount;
+}
+
+DeliveryReturnProgress computeDeliveryReturnProgress(
+  List<Map<String, dynamic>> stops,
+) {
+  int returned = 0;
+  int required = 0;
+  final List<String> pendingCodes = [];
+
+  for (final stop in stops) {
+    final bool isPickupStop =
+        stop['stopType'] == 'PICKUP' || stop['isPickup'] == true;
+    if (isPickupStop || stop['isLinehaul'] == true) continue;
+
+    final String rawOrderStatus =
+        (stop['orderStatus']?.toString() ?? '').trim().toUpperCase();
+    final String stopStatus =
+        (stop['stopStatus']?.toString() ?? '').trim().toUpperCase();
+    final String displayStatus =
+        (stop['status']?.toString() ?? '').trim().toUpperCase();
+
+    if (rawOrderStatus == 'DELIVERED' ||
+        rawOrderStatus == 'COMPLETED' ||
+        rawOrderStatus == 'CANCELLED' ||
+        ((stopStatus == 'COMPLETED' || stopStatus == 'DEPARTED') &&
+            rawOrderStatus != 'DELIVERY_FAILED' &&
+            rawOrderStatus != 'RETURNING' &&
+            rawOrderStatus != 'RETURNED')) {
+      continue;
+    }
+
+    final bool isAlreadyReturned = rawOrderStatus == 'RETURNED' ||
+        ((rawOrderStatus == 'DELIVERY_FAILED' ||
+                rawOrderStatus == 'RETURNING') &&
+            stopStatus == 'DEPARTED');
+
+    if (isAlreadyReturned) {
+      required++;
+      returned++;
+      continue;
+    }
+
+    final bool isFailedOnTruck = stopStatus == 'FAILED' ||
+        displayStatus == 'GIAO THẤT BẠI' ||
+        displayStatus == 'THẤT BẠI' ||
+        displayStatus == 'THAT BAI' ||
+        rawOrderStatus == 'DELIVERY_FAILED' ||
+        rawOrderStatus == 'RETURNING';
+
+    if (isFailedOnTruck) {
+      required++;
+      final String code = stop['orderCode']?.toString().trim() ?? '';
+      pendingCodes.add(
+        code.isNotEmpty
+            ? code
+            : (stop['title']?.toString().trim() ?? 'Đơn hàng'),
+      );
+    }
+  }
+
+  return DeliveryReturnProgress(
+    returnedCount: returned,
     requiredCount: required,
     pendingOrderCodes: pendingCodes,
   );
@@ -362,13 +451,26 @@ _LastMileStatus _resolveLastMileStatus({
       }
     }
   } else {
-    isCompleted = (rawStopStatus == 'COMPLETED' ||
-        rawStopStatus == 'DEPARTED' ||
-        rawOrderStatus == 'DELIVERED' ||
-        rawOrderStatus == 'COMPLETED');
-    if (isCompleted) {
-      displayStatus = 'ĐÃ GIAO';
+    if (rawOrderStatus == 'CANCELLED') {
+      isCompleted = true;
+      displayStatus = 'ĐÃ HỦY';
       isActive = false;
+    } else if (rawStopStatus == 'FAILED' ||
+        rawOrderStatus == 'DELIVERY_FAILED' ||
+        rawOrderStatus == 'RETURNING' ||
+        rawOrderStatus == 'RETURNED') {
+      isCompleted = true;
+      displayStatus = 'GIAO THẤT BẠI';
+      isActive = false;
+    } else {
+      isCompleted = (rawStopStatus == 'COMPLETED' ||
+          rawStopStatus == 'DEPARTED' ||
+          rawOrderStatus == 'DELIVERED' ||
+          rawOrderStatus == 'COMPLETED');
+      if (isCompleted) {
+        displayStatus = 'ĐÃ GIAO';
+        isActive = false;
+      }
     }
   }
 
@@ -559,6 +661,7 @@ DriverRouteMapResult mapRouteToStops({
         'eta': 'Chờ giao',
         'distance': 'Theo tuyến',
         'status': displayStatus,
+        'stopStatus': rawStopStatus,
         'orderStatus': rawOrderStatus,
         'isActive': isActive,
         'isCheckedIn': isCompleted,
@@ -610,6 +713,7 @@ bool isStopTerminalForLocalDraft(Map<String, dynamic> stop) {
     'ĐÃ GIAO',
     'ĐÃ LẤY HÀNG',
     'LẤY THẤT BẠI',
+    'GIAO THẤT BẠI',
     'THẤT BẠI',
     'THAT BAI',
     'ĐÃ HỦY',

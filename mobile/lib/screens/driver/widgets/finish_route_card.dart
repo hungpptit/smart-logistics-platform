@@ -6,6 +6,7 @@ class FinishRouteCard extends StatelessWidget {
   final bool isFinished;
   final VoidCallback onFinish;
   final bool isPickupHandover;
+  final bool isDeliveryReturnHandover;
   final int handedOverCount;
   final int requiredHandoverCount;
   final List<String> pendingOrderCodes;
@@ -18,6 +19,7 @@ class FinishRouteCard extends StatelessWidget {
     this.isFinished = false,
     required this.onFinish,
     this.isPickupHandover = false,
+    this.isDeliveryReturnHandover = false,
     this.handedOverCount = 0,
     this.requiredHandoverCount = 0,
     this.pendingOrderCodes = const [],
@@ -27,7 +29,8 @@ class FinishRouteCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final bool waitingWarehouseHandover = isPickupHandover &&
+    final bool waitingWarehouseHandover =
+        (isPickupHandover || isDeliveryReturnHandover) &&
         !isFinished &&
         requiredHandoverCount > 0 &&
         handedOverCount < requiredHandoverCount;
@@ -144,19 +147,21 @@ class FinishRouteCard extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              const Row(
+              Row(
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
-                  Icon(
+                  const Icon(
                     Icons.warehouse_outlined,
                     color: Color(0xFF1D4ED8),
                     size: 24,
                   ),
-                  SizedBox(width: 8),
+                  const SizedBox(width: 8),
                   Flexible(
                     child: Text(
-                      'CHỜ KHO KIỂM ĐẾM BÀN GIAO',
-                      style: TextStyle(
+                      isDeliveryReturnHandover
+                          ? 'CHỜ KHO KIỂM ĐẾM NHẬN HÀNG HOÀN'
+                          : 'CHỜ KHO KIỂM ĐẾM BÀN GIAO',
+                      style: const TextStyle(
                         fontWeight: FontWeight.w900,
                         color: Color(0xFF1E3A8A),
                         fontSize: 13,
@@ -166,10 +171,12 @@ class FinishRouteCard extends StatelessWidget {
                 ],
               ),
               const SizedBox(height: 8),
-              const Text(
-                'Hãy quay về bưu cục để nhân viên kho quét QR dán trên từng kiện hàng nhập kho. Hệ thống sẽ tự chốt hoàn thành chuyến khi đủ số kiện.',
+              Text(
+                isDeliveryReturnHandover
+                    ? 'Bạn đang có kiện hàng giao thất bại trên xe. Hãy quay về bưu cục để nhân viên kho quét QR chuyến và nhận lại từng kiện hoàn kho trước khi chốt chuyến.'
+                    : 'Hãy quay về bưu cục để nhân viên kho quét QR dán trên từng kiện hàng nhập kho. Hệ thống sẽ tự chốt hoàn thành chuyến khi đủ số kiện.',
                 textAlign: TextAlign.center,
-                style: TextStyle(
+                style: const TextStyle(
                   fontSize: 11.5,
                   color: Color(0xFF1E40AF),
                   height: 1.35,
@@ -208,7 +215,9 @@ class FinishRouteCard extends StatelessWidget {
                           ],
                         ),
                         Text(
-                          '$handedOverCount / $requiredHandoverCount kiện đã nhập kho',
+                          isDeliveryReturnHandover
+                              ? '$handedOverCount / $requiredHandoverCount kiện đã trả kho'
+                              : '$handedOverCount / $requiredHandoverCount kiện đã nhập kho',
                           style: const TextStyle(
                             fontSize: 12,
                             fontWeight: FontWeight.w900,
@@ -231,9 +240,11 @@ class FinishRouteCard extends StatelessWidget {
                     ),
                     if (pendingOrderCodes.isNotEmpty) ...[
                       const SizedBox(height: 10),
-                      const Text(
-                        'Đơn chờ kho quét:',
-                        style: TextStyle(
+                      Text(
+                        isDeliveryReturnHandover
+                            ? 'Kiện giao thất bại cần trả kho:'
+                            : 'Đơn chờ kho quét:',
+                        style: const TextStyle(
                           fontSize: 11,
                           fontWeight: FontWeight.w700,
                           color: Color(0xFF475569),

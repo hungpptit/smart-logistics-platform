@@ -1599,5 +1599,154 @@ void main() {
       expect(progress.pendingOrderCodes, ['ORD-6369000002']);
       expect(progress.allHandedOver, isFalse);
     });
+
+    test('PICKUP stopStatus == FAILED is exempt even if orderStatus was reassigned (PICKUP_ASSIGNED)', () {
+      final result = mapRouteToStops(
+        firstRoute: {
+          'id': 'route-pickup-failed-old',
+          'routeCode': 'RT-14045913',
+          'status': 'IN_PROGRESS',
+        },
+        stopsRaw: [
+          {
+            'id': 'st-old-fail',
+            'stopType': 'PICKUP',
+            'sequence': 1,
+            'status': 'FAILED',
+            'facilityId': null,
+            'orderId': 'ord-207',
+            'order': {
+              'id': 'ord-207',
+              'orderCode': 'ORD-2070000001',
+              'status': 'PICKUP_ASSIGNED',
+            },
+          },
+        ],
+        isLinehaulDriverProfile: false,
+        isRouteStarted: true,
+        prevLoadedTotesCount: 0,
+      );
+
+      expect(result.mappedStops[0]['stopStatus'], 'FAILED');
+      expect(result.mappedStops[0]['status'], 'LẤY THẤT BẠI');
+      expect(result.mappedStops[0]['isCheckedIn'], isTrue);
+      final progress = computePickupHandoverProgress(result.mappedStops);
+      expect(progress.requiredCount, 0);
+      expect(progress.handedOverCount, 0);
+      expect(progress.pendingOrderCodes, isEmpty);
+      expect(progress.allHandedOver, isTrue);
+    });
+
+    test('PICKUP mixed 2 stops (1 PICKED_UP + 1 FAILED) only counts the succeeded stop', () {
+      final result = mapRouteToStops(
+        firstRoute: {
+          'id': 'route-pu-mix-fail',
+          'routeCode': 'RT-PU-MIX',
+          'status': 'IN_PROGRESS',
+        },
+        stopsRaw: [
+          {
+            'id': 'st-ok',
+            'stopType': 'PICKUP',
+            'sequence': 1,
+            'status': 'DEPARTED',
+            'facilityId': null,
+            'orderId': 'ord-ok',
+            'order': {
+              'id': 'ord-ok',
+              'orderCode': 'ORD-PU-OK',
+              'status': 'PICKED_UP',
+            },
+          },
+          {
+            'id': 'st-fail',
+            'stopType': 'PICKUP',
+            'sequence': 2,
+            'status': 'FAILED',
+            'facilityId': null,
+            'orderId': 'ord-fail',
+            'order': {
+              'id': 'ord-fail',
+              'orderCode': 'ORD-PU-FAIL',
+              'status': 'PICK_FAILED',
+            },
+          },
+        ],
+        isLinehaulDriverProfile: false,
+        isRouteStarted: true,
+        prevLoadedTotesCount: 0,
+      );
+
+      expect(result.mappedStops[0]['status'], 'ĐÃ LẤY HÀNG');
+      expect(result.mappedStops[1]['status'], 'LẤY THẤT BẠI');
+      final progress = computePickupHandoverProgress(result.mappedStops);
+      expect(progress.requiredCount, 1);
+      expect(progress.handedOverCount, 0);
+      expect(progress.pendingOrderCodes, ['ORD-PU-OK']);
+      expect(progress.allHandedOver, isFalse);
+    });
+
+    test('DELIVERY_FAILED maps to GIAO THẤT BẠI and computeDeliveryReturnProgress tracks FAILED -> DEPARTED', () {
+      final beforeScan = mapRouteToStops(
+        firstRoute: {
+          'id': 'route-del-mix',
+          'routeCode': 'RT-DEL-MIX',
+          'status': 'IN_PROGRESS',
+        },
+        stopsRaw: [
+          {
+            'id': 'st-del-ok',
+            'stopType': 'DELIVERY',
+            'sequence': 1,
+            'status': 'DEPARTED',
+            'facilityId': null,
+            'orderId': 'ord-del-ok',
+            'order': {
+              'id': 'ord-del-ok',
+              'orderCode': 'ORD-DEL-OK',
+              'status': 'DELIVERED',
+            },
+          },
+          {
+            'id': 'st-del-fail',
+            'stopType': 'DELIVERY',
+            'sequence': 2,
+            'status': 'FAILED',
+            'facilityId': null,
+            'orderId': 'ord-del-fail',
+            'order': {
+              'id': 'ord-del-fail',
+              'orderCode': 'ORD-DEL-FAIL',
+              'status': 'DELIVERY_FAILED',
+            },
+          },
+        ],
+        isLinehaulDriverProfile: false,
+        isRouteStarted: true,
+        prevLoadedTotesCount: 0,
+      );
+
+      expect(beforeScan.mappedStops[0]['status'], 'ĐÃ GIAO');
+      expect(beforeScan.mappedStops[1]['status'], 'GIAO THẤT BẠI');
+      expect(beforeScan.mappedStops[1]['isCheckedIn'], isTrue);
+      expect(beforeScan.mappedStops[1]['stopStatus'], 'FAILED');
+
+      final progBefore = computeDeliveryReturnProgress(beforeScan.mappedStops);
+      expect(progBefore.requiredCount, 1);
+      expect(progBefore.returnedCount, 0);
+      expect(progBefore.pendingOrderCodes, ['ORD-DEL-FAIL']);
+      expect(progBefore.allReturned, isFalse);
+
+      final afterScanStops = beforeScan.mappedStops
+          .map((s) => Map<String, dynamic>.from(s))
+          .toList();
+      afterScanStops[1]['stopStatus'] = 'DEPARTED';
+
+      final progAfter = computeDeliveryReturnProgress(afterScanStops);
+      expect(progAfter.requiredCount, 1);
+      expect(progAfter.returnedCount, 1);
+      expect(progAfter.pendingOrderCodes, isEmpty);
+      expect(progAfter.allReturned, isTrue);
+    });
   });
 }

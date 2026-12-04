@@ -24,7 +24,9 @@ import {
   FileSpreadsheet,
   CheckCircle,
   AlertCircle,
-  CreditCard
+  CreditCard,
+  RotateCcw,
+  Banknote
 } from 'lucide-react';
 
 interface PackageItem {
@@ -37,6 +39,7 @@ interface PackageItem {
   volume: number;
   isFragile: boolean;
   temperatureRequirement?: string;
+  currentFacilityId?: string | null;
 }
 
 interface OrderPayment {
@@ -92,8 +95,16 @@ interface Order {
   estimatedDuration?: number;
   estimatedDeliveryDate?: string;
   canPrepayShipping?: boolean;
+  deliveryFailedCount?: number;
+  collectedShippingAmount?: number;
+  refundedShippingAmount?: number;
+  refundableShippingAmount?: number;
+  hasSuccessfulRefund?: boolean;
+  hasPendingRefund?: boolean;
+  hasPendingNeedRefundFlag?: boolean;
   createdAt: string;
   updatedAt: string;
+  package?: PackageItem | null;
   service: {
     serviceCode: string;
     serviceName: string;
@@ -166,6 +177,7 @@ export const OrderTab: React.FC = () => {
   // Filter & Search states
   const [searchTerm, setSearchTerm] = useState<string>('');
   const [statusFilter, setStatusFilter] = useState<string>('');
+  const [pickFailedPaidCount, setPickFailedPaidCount] = useState<number>(0);
   const [filterScope, setFilterScope] = useState<string>('CURRENT');
   const [currentPage, setCurrentPage] = useState<number>(1);
 
@@ -184,6 +196,23 @@ export const OrderTab: React.FC = () => {
   const [isZaloPayModalOpen, setIsZaloPayModalOpen] = useState<boolean>(false);
   const [zaloPayCreateData, setZaloPayCreateData] = useState<ZaloPayCreateOrderData | null>(null);
   const [payingOrder, setPayingOrder] = useState<Order | null>(null);
+
+  // Manual Refund Modal State (Staff hoàn tiền cước thủ công)
+  const [manualRefundModal, setManualRefundModal] = useState<{
+    isOpen: boolean;
+    order: Order | null;
+    refundChannel: 'CASH' | 'BANK_TRANSFER' | 'OTHER';
+    amount: string;
+    referenceCode: string;
+    reason: string;
+  }>({
+    isOpen: false,
+    order: null,
+    refundChannel: 'CASH',
+    amount: '',
+    referenceCode: '',
+    reason: '',
+  });
 
   // Custom Confirmation & Notification Popup State
   const [confirmDialog, setConfirmDialog] = useState<{
@@ -233,7 +262,42 @@ export const OrderTab: React.FC = () => {
 
   const isStaffOnly = isStaff;
   const userAssignedFacilityId = user?.staffProfile?.assignedFacilityId;
-  const canOperateOnCurrentFacility = isAdmin || (isStaffOnly && facilityFilter === userAssignedFacilityId);
+  const staffAllowedFacilityIds = [
+    ...(userAssignedFacilityId ? [userAssignedFacilityId] : []),
+    ...((user?.managedFacilities || []).map((f: any) => f.id).filter(Boolean)),
+  ];
+  const canOperateOnCurrentFacility =
+    isAdmin || (isStaffOnly && Boolean(facilityFilter) && staffAllowedFacilityIds.includes(facilityFilter));
+  const canOperateOriginFacility = (originFacilityId?: string | null) =>
+    isAdmin || (isStaffOnly && Boolean(originFacilityId) && staffAllowedFacilityIds.includes(originFacilityId!));
+  const getPhysicalFacilityId = (order?: Order | null): string | null =>
+    order?.package?.currentFacilityId ??
+    order?.packages?.[0]?.currentFacilityId ??
+    order?.destinationFacilityId ??
+    null;
+  const canOperatePhysicalFacility = (order?: Order | null) => {
+    if (isAdmin) return true;
+    const targetFac = getPhysicalFacilityId(order);
+    return Boolean(isStaffOnly && targetFac && staffAllowedFacilityIds.includes(targetFac));
+  };
+  const canOperateRefundFacility = (order?: Order | null) => {
+    if (!order) return false;
+    if (isAdmin) return true;
+    if (order.status === 'PICK_FAILED' || order.status === 'CANCELLED') {
+      return canOperateOriginFacility(order.originFacilityId);
+    }
+    return canOperatePhysicalFacility(order);
+  };
+  const isManualRefundEligibleOrder = (order?: Order | null) => {
+    if (!order || (order.refundableShippingAmount ?? 0) <= 0) return false;
+    if (order.hasSuccessfulRefund || order.hasPendingRefund) return false;
+    if (order.status === 'DELIVERY_FAILED') {
+      return (order.deliveryFailedCount ?? 0) >= 3;
+    }
+    return ['PICK_FAILED', 'CANCELLED', 'RETURNING', 'RETURNED'].includes(order.status);
+  };
+  const isPickFailedPaidOrder = (order: Order) =>
+    order.status === 'PICK_FAILED' && order.payment?.shippingPaymentStatus === 'PAID';
 
   const handleRunAiOptimization = (type: 'ALL' | 'PICKUP' | 'DELIVERY' = 'DELIVERY') => {
     setSelectedAiRouteType(type);
@@ -272,13 +336,47 @@ export const OrderTab: React.FC = () => {
     fetchFacilitiesForFilter();
   }, [token, isAdminOrStaff]);
 
+  const fetchPickFailedPaidCount = async (effectiveFacilityId: string) => {
+    if (!token || !isAdminOrStaff) return;
+    try {
+      const countUrl = `${CONFIG.API_BASE_URL}/orders?page=1&limit=1&status=PICK_FAILED&shippingPaymentStatus=PAID&facilityId=${encodeURIComponent(effectiveFacilityId)}`;
+      const res = await fetch(countUrl, {
+        method: 'GET',
+        headers: {
+          'Authorization': `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+      });
+      const data = await res.json();
+      if (res.ok && data.success) {
+        const total =
+          typeof data.pagination?.total === 'number'
+            ? data.pagination.total
+            : Array.isArray(data.data)
+              ? data.data.length
+              : 0;
+        setPickFailedPaidCount(total);
+      }
+    } catch (err) {
+      console.error('Error fetching PICK_FAILED + PAID count:', err);
+    }
+  };
+
   const fetchOrders = async (page: number = 1) => {
     if (!token) return;
     setLoading(true);
     setError(null);
     try {
       const effectiveFacilityId = facilityFilter || user?.staffProfile?.assignedFacilityId || user?.managedFacilities?.[0]?.id || '';
-      const url = `${CONFIG.API_BASE_URL}/orders?page=${page}&limit=10&search=${encodeURIComponent(searchTerm)}&status=${statusFilter}&facilityId=${effectiveFacilityId}&filterScope=${filterScope}`;
+      const isPickFailedPaidFilter = statusFilter === 'PICK_FAILED_PAID';
+      const effectiveStatus = isPickFailedPaidFilter ? 'PICK_FAILED' : statusFilter;
+      const shippingPaymentQuery = isPickFailedPaidFilter ? '&shippingPaymentStatus=PAID' : '';
+      const url = `${CONFIG.API_BASE_URL}/orders?page=${page}&limit=10&search=${encodeURIComponent(searchTerm)}&status=${encodeURIComponent(effectiveStatus)}${shippingPaymentQuery}&facilityId=${encodeURIComponent(effectiveFacilityId)}&filterScope=${encodeURIComponent(filterScope)}`;
+
+      if (isAdminOrStaff && !isPickFailedPaidFilter) {
+        void fetchPickFailedPaidCount(effectiveFacilityId);
+      }
+
       const response = await fetch(url, {
         method: 'GET',
         headers: {
@@ -291,6 +389,9 @@ export const OrderTab: React.FC = () => {
         setOrders(data.data || []);
         if (data.pagination) {
           setPagination(data.pagination);
+          if (isAdminOrStaff && isPickFailedPaidFilter && typeof data.pagination.total === 'number') {
+            setPickFailedPaidCount(data.pagination.total);
+          }
         }
       } else {
         setError(data.message || 'Không thể lấy danh sách đơn hàng.');
@@ -334,7 +435,7 @@ export const OrderTab: React.FC = () => {
       socket.emit('leave:admin');
       socket.disconnect();
     };
-  }, [token, currentPage, statusFilter, facilityFilter, searchTerm]);
+  }, [token, currentPage, statusFilter, filterScope, facilityFilter, searchTerm]);
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -479,12 +580,14 @@ export const OrderTab: React.FC = () => {
     });
   };
 
-  const handleReadyForPickup = (orderId: string) => {
+  const handleReadyForPickup = (orderId: string, fromPickFailed: boolean = false) => {
     if (!token) return;
     setConfirmDialog({
       isOpen: true,
-      title: 'SẴN SÀNG LẤY HÀNG',
-      message: 'Báo cho Shipper biết đơn hàng này đã được đóng gói xong và SẴN SÀNG LẤY HÀNG?',
+      title: fromPickFailed ? 'CHUYỂN VỀ SẴN SÀNG LẤY HÀNG' : 'SẴN SÀNG LẤY HÀNG',
+      message: fromPickFailed
+        ? 'Xác nhận chuyển đơn lấy hàng thất bại này về trạng thái Sẵn sàng lấy hàng để điều phối viên xếp chuyến lấy lại?'
+        : 'Báo cho Shipper biết đơn hàng này đã được đóng gói xong và SẴN SÀNG LẤY HÀNG?',
       type: 'info',
       confirmText: 'Xác nhận sẵn sàng',
       cancelText: 'Hủy bỏ',
@@ -498,11 +601,22 @@ export const OrderTab: React.FC = () => {
               'Authorization': `Bearer ${token}`,
               'Content-Type': 'application/json'
             },
-            body: JSON.stringify({ status: 'READY_FOR_PICKUP' })
+            body: JSON.stringify({
+              status: 'READY_FOR_PICKUP',
+              ...(fromPickFailed
+                ? { reason: 'Điều phối viên chuyển đơn lấy thất bại về Sẵn sàng lấy hàng' }
+                : {}),
+            })
           });
           const data = await response.json();
           if (response.ok && data.success) {
-            showAlert('THÔNG BÁO THÀNH CÔNG', 'Đã báo trạng thái Sẵn sàng lấy hàng! Hệ thống đã thông báo cho Shipper khu vực.', 'success');
+            showAlert(
+              'THÔNG BÁO THÀNH CÔNG',
+              fromPickFailed
+                ? 'Đã chuyển đơn hàng về Sẵn sàng lấy hàng. Điều phối viên có thể xếp chuyến lấy lại.'
+                : 'Đã báo trạng thái Sẵn sàng lấy hàng! Hệ thống đã thông báo cho Shipper khu vực.',
+              'success'
+            );
             if (selectedOrder?.id === orderId) {
               fetchOrderDetail(orderId);
             }
@@ -518,6 +632,127 @@ export const OrderTab: React.FC = () => {
         }
       }
     });
+  };
+
+  const handleTransitionRecoveryStatus = (
+    order: Order,
+    targetStatus: 'AT_HUB' | 'RETURNING' | 'RETURNED',
+    title: string,
+    message: string,
+    defaultReason: string
+  ) => {
+    if (!token) return;
+    setConfirmDialog({
+      isOpen: true,
+      title,
+      message,
+      type: targetStatus === 'AT_HUB' ? 'info' : 'warning',
+      confirmText: 'Xác nhận thực hiện',
+      cancelText: 'Hủy bỏ',
+      onConfirm: async () => {
+        setConfirmDialog((prev) => ({ ...prev, isOpen: false }));
+        setActionLoading(true);
+        try {
+          const response = await fetch(`${CONFIG.API_BASE_URL}/orders/${order.id}/status`, {
+            method: 'PUT',
+            headers: {
+              Authorization: `Bearer ${token}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              status: targetStatus,
+              reason: defaultReason,
+            }),
+          });
+          const data = await response.json();
+          if (response.ok && data.success) {
+            showAlert(
+              'CẬP NHẬT THÀNH CÔNG',
+              targetStatus === 'AT_HUB'
+                ? 'Đã chuyển đơn hàng về trạng thái Sẵn sàng giao lại (AT_HUB) và tạm gỡ cờ hoàn tiền nếu có.'
+                : targetStatus === 'RETURNING'
+                  ? 'Đã chuyển đơn hàng sang Đang chuyển hoàn về người gửi.'
+                  : 'Đã xác nhận hoàn trả đơn hàng cho người gửi thành công.',
+              'success'
+            );
+            if (selectedOrder?.id === order.id) {
+              fetchOrderDetail(order.id);
+            }
+            fetchOrders(currentPage);
+          } else {
+            showAlert('KHÔNG THỂ CẬP NHẬT', data.message || 'Thao tác không hợp lệ.', 'error');
+          }
+        } catch (err) {
+          console.error(err);
+          showAlert('LỖI KẾT NỐI', 'Lỗi kết nối máy chủ khi cập nhật trạng thái đơn hàng.', 'error');
+        } finally {
+          setActionLoading(false);
+        }
+      },
+    });
+  };
+
+  const openManualRefundDialog = (order: Order) => {
+    setManualRefundModal({
+      isOpen: true,
+      order,
+      refundChannel: 'CASH',
+      amount: String(order.refundableShippingAmount ?? 0),
+      referenceCode: '',
+      reason: `Hoàn tiền cước thủ công cho đơn ${order.orderCode}`,
+    });
+  };
+
+  const handleSubmitManualRefund = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!token || !manualRefundModal.order) return;
+    const numericAmount = Number(manualRefundModal.amount);
+    if (!Number.isFinite(numericAmount) || numericAmount <= 0) {
+      showAlert('DỮ LIỆU KHÔNG HỢP LỆ', 'Vui lòng nhập số tiền hoàn hợp lệ lớn hơn 0.', 'error');
+      return;
+    }
+    if (!manualRefundModal.reason.trim()) {
+      showAlert('THIẾU LÝ DO', 'Vui lòng nhập lý do/ghi chú hoàn tiền thủ công.', 'error');
+      return;
+    }
+
+    setActionLoading(true);
+    try {
+      const targetOrder = manualRefundModal.order;
+      const response = await fetch(`${CONFIG.API_BASE_URL}/orders/${targetOrder.id}/manual-refund`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          refundChannel: manualRefundModal.refundChannel,
+          amount: numericAmount,
+          referenceCode: manualRefundModal.referenceCode.trim() || undefined,
+          reason: manualRefundModal.reason.trim(),
+        }),
+      });
+      const data = await response.json();
+      if (response.ok && data.success) {
+        setManualRefundModal((prev) => ({ ...prev, isOpen: false, order: null }));
+        showAlert(
+          'HOÀN TIỀN THỦ CÔNG THÀNH CÔNG',
+          `Đã ghi nhận hoàn ${numericAmount.toLocaleString('vi-VN')} đ tiền cước cho đơn ${targetOrder.orderCode}. Đơn hàng đã được khóa giao lại.`,
+          'success'
+        );
+        if (selectedOrder?.id === targetOrder.id) {
+          fetchOrderDetail(targetOrder.id);
+        }
+        fetchOrders(currentPage);
+      } else {
+        showAlert('LỖI HOÀN TIỀN', data.message || 'Không thể xác nhận hoàn tiền thủ công.', 'error');
+      }
+    } catch (err) {
+      console.error(err);
+      showAlert('LỖI KẾT NỐI', 'Lỗi kết nối máy chủ khi ghi nhận hoàn tiền.', 'error');
+    } finally {
+      setActionLoading(false);
+    }
   };
 
   const formatPrice = (value: any) => {
@@ -671,19 +906,51 @@ export const OrderTab: React.FC = () => {
               </select>
             )}
 
-            <select
-              value={statusFilter}
-              onChange={(e) => {
-                setStatusFilter(e.target.value);
-                setCurrentPage(1);
-              }}
-              className="px-3 py-2 border border-[#e2e8f0] rounded text-xs focus:outline-none bg-white font-medium"
-            >
-              <option value="">Tất cả trạng thái</option>
-              {Object.entries(STATUS_MAP).map(([key, val]) => (
-                <option key={key} value={key}>{val.label}</option>
-              ))}
-            </select>
+            <div className="relative inline-flex items-center">
+              <select
+                value={statusFilter}
+                onChange={(e) => {
+                  setStatusFilter(e.target.value);
+                  setCurrentPage(1);
+                }}
+                className={`px-3 py-2 border rounded text-xs focus:outline-none font-medium transition-colors ${
+                  statusFilter === 'PICK_FAILED_PAID'
+                    ? 'border-amber-500 bg-amber-50 text-amber-900 font-bold'
+                    : isAdminOrStaff && pickFailedPaidCount > 0
+                      ? 'border-red-400 bg-white text-slate-800 pr-5'
+                      : 'border-[#e2e8f0] bg-white'
+                }`}
+                title={
+                  isAdminOrStaff && pickFailedPaidCount > 0
+                    ? `Có ${pickFailedPaidCount} đơn lấy hàng thất bại đã trả cước tại bưu cục hiện tại`
+                    : undefined
+                }
+              >
+                <option value="">Tất cả trạng thái</option>
+                {isAdminOrStaff && (
+                  <option value="PICK_FAILED_PAID">
+                    {pickFailedPaidCount > 0
+                      ? `● Lấy hàng thất bại • Đã trả cước (${pickFailedPaidCount})`
+                      : 'Lấy hàng thất bại • Đã trả cước (0)'}
+                  </option>
+                )}
+                {Object.entries(STATUS_MAP).map(([key, val]) => (
+                  <option key={key} value={key}>{val.label}</option>
+                ))}
+              </select>
+
+              {isAdminOrStaff && pickFailedPaidCount > 0 && statusFilter !== 'PICK_FAILED_PAID' && (
+                <span
+                  className="pointer-events-none absolute -top-2 -right-2 flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-red-600 text-white text-[10px] font-extrabold shadow-sm ring-2 ring-white"
+                  aria-label={`${pickFailedPaidCount} đơn lấy hàng thất bại đã trả cước`}
+                >
+                  <span className="absolute inset-0 rounded-full bg-red-500 opacity-75 animate-ping" />
+                  <span className="relative">
+                    {pickFailedPaidCount > 99 ? '99+' : pickFailedPaidCount}
+                  </span>
+                </span>
+              )}
+            </div>
 
             <button
               onClick={() => fetchOrders(currentPage)}
@@ -824,12 +1091,37 @@ export const OrderTab: React.FC = () => {
                               {formatPrice(getOrderTotalAmount(order))}
                             </td>
                             <td className="px-6 py-4">
-                              <span
-                                className="px-2.5 py-1 rounded-full text-[10px] font-bold uppercase tracking-wider"
-                                style={{ color: statusInfo.color, backgroundColor: statusInfo.bg }}
-                              >
-                                {statusInfo.label}
-                              </span>
+                              <div className="flex flex-col items-start gap-1">
+                                <span
+                                  className="px-2.5 py-1 rounded-full text-[10px] font-bold uppercase tracking-wider inline-block"
+                                  style={{ color: statusInfo.color, backgroundColor: statusInfo.bg }}
+                                >
+                                  {statusInfo.label}
+                                </span>
+                                {isPickFailedPaidOrder(order) && (
+                                  <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold bg-amber-100 text-amber-800 border border-amber-300">
+                                    Đã trả cước, cần xem xét lấy lại
+                                  </span>
+                                )}
+                                {order.status === 'DELIVERY_FAILED' && (
+                                  <span
+                                    className={`inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold border ${
+                                      (order.deliveryFailedCount ?? 1) >= 3
+                                        ? 'bg-purple-50 text-purple-800 border-purple-300'
+                                        : 'bg-sky-50 text-sky-800 border-sky-300'
+                                    }`}
+                                  >
+                                    {(order.deliveryFailedCount ?? 1) >= 3
+                                      ? `Lần ${order.deliveryFailedCount}/3 • Đủ ĐK chuyển hoàn`
+                                      : `Lần ${order.deliveryFailedCount ?? 1}/3 • Bắt buộc giao lại`}
+                                  </span>
+                                )}
+                                {order.hasSuccessfulRefund && (
+                                  <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-300">
+                                    Đã hoàn tiền cước
+                                  </span>
+                                )}
+                              </div>
                             </td>
                             <td className="px-6 py-4 text-center flex items-center justify-center gap-2">
                               {isUnpaidShipping(order) && (
@@ -1013,6 +1305,64 @@ export const OrderTab: React.FC = () => {
                   </button>
                 </div>
 
+                {/* Pick Failed + Paid Alert Banner */}
+                {isPickFailedPaidOrder(selectedOrder) && (
+                  <div className="bg-amber-50 border border-amber-300 rounded-lg p-3 flex items-start gap-2.5 text-amber-900">
+                    <AlertTriangle size={16} className="text-amber-600 shrink-0 mt-0.5" />
+                    <div className="space-y-0.5">
+                      <p className="font-extrabold text-[11px] uppercase tracking-wide">
+                        Đã trả cước, cần xem xét lấy lại
+                      </p>
+                      <p className="text-[11px] text-amber-800 leading-relaxed">
+                        Khách hàng đã thanh toán cước trực tuyến sau khi đơn báo lấy thất bại. Vui lòng kiểm tra lý do bên dưới trước khi chuyển thủ công về Sẵn sàng lấy hàng.
+                      </p>
+                    </div>
+                  </div>
+                )}
+
+                {/* Delivery Failed / Returning Recovery & Refund Summary Banner */}
+                {(selectedOrder.status === 'DELIVERY_FAILED' ||
+                  selectedOrder.status === 'RETURNING' ||
+                  selectedOrder.status === 'RETURNED' ||
+                  selectedOrder.hasSuccessfulRefund) && (
+                  <div
+                    className={`rounded-lg p-3 border flex flex-col gap-1.5 ${
+                      selectedOrder.hasSuccessfulRefund
+                        ? 'bg-emerald-50 border-emerald-300 text-emerald-900'
+                        : (selectedOrder.deliveryFailedCount ?? 1) >= 3 || selectedOrder.status !== 'DELIVERY_FAILED'
+                          ? 'bg-purple-50 border-purple-300 text-purple-900'
+                          : 'bg-sky-50 border-sky-300 text-sky-900'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <span className="font-extrabold text-[11px] uppercase tracking-wide flex items-center gap-1.5">
+                        <RotateCcw size={14} />
+                        <span>
+                          {selectedOrder.hasSuccessfulRefund
+                            ? 'Đã xác nhận hoàn tiền cước thủ công'
+                            : selectedOrder.status === 'DELIVERY_FAILED'
+                              ? `Giao thất bại lần ${selectedOrder.deliveryFailedCount ?? 1}/3`
+                              : selectedOrder.status === 'RETURNING'
+                                ? `Đang chuyển hoàn (đã giao thất bại ${selectedOrder.deliveryFailedCount ?? 3} lần)`
+                                : 'Đơn hàng đã hoàn trả người gửi'}
+                        </span>
+                      </span>
+                      {(selectedOrder.collectedShippingAmount ?? 0) > 0 && (
+                        <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-white/80 border border-current/20">
+                          Cước khả hoàn: {formatPrice(selectedOrder.refundableShippingAmount ?? 0)}
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-[11px] leading-relaxed">
+                      {selectedOrder.hasSuccessfulRefund
+                        ? 'Khoản cước trả trước của đơn hàng này đã được hoàn thủ công. Hệ thống đã khóa không cho đi giao lại.'
+                        : selectedOrder.status === 'DELIVERY_FAILED' && (selectedOrder.deliveryFailedCount ?? 1) < 3
+                          ? 'Theo quy định bắt buộc giao lại tối thiểu 2 lần (tổng 3 lần thất bại), hiện chưa được phép chuyển hoàn hay hoàn tiền. Chỉ kho đang giữ hàng được bấm Cho đi giao lại.'
+                          : 'Đơn đã đủ điều kiện chuyển hoàn. Lưu ý: hoàn tiền thủ công chỉ tính tiền cước trả trước đã thu, tuyệt đối không cộng COD vì chưa thu từ người nhận.'}
+                    </p>
+                  </div>
+                )}
+
                 {/* Quick Summary Row */}
                 <div className="flex items-center justify-between border-b border-gray-100 pb-3">
                   <div>
@@ -1176,6 +1526,112 @@ export const OrderTab: React.FC = () => {
                   </button>
                 </div>
               )}
+
+              {/* Dispatcher Manual Recovery Action for PICK_FAILED (Origin Facility Only) */}
+              {isAdminOrStaff && selectedOrder.status === 'PICK_FAILED' && (
+                <div className="p-4 border-t border-amber-200 bg-amber-50/70 flex flex-wrap gap-2 shrink-0">
+                  {canOperateOriginFacility(selectedOrder.originFacilityId) && !selectedOrder.hasSuccessfulRefund && (
+                    <button
+                      onClick={() => handleReadyForPickup(selectedOrder.id, true)}
+                      disabled={actionLoading}
+                      className="flex-1 bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs py-2.5 px-4 rounded-lg flex items-center justify-center gap-2 shadow-sm transition-all cursor-pointer uppercase tracking-wider disabled:opacity-50"
+                    >
+                      <CheckCircle size={16} />
+                      <span>Chuyển về Sẵn sàng lấy hàng</span>
+                    </button>
+                  )}
+                  {isManualRefundEligibleOrder(selectedOrder) && canOperateRefundFacility(selectedOrder) && (
+                    <button
+                      onClick={() => openManualRefundDialog(selectedOrder)}
+                      disabled={actionLoading}
+                      className="bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-xs py-2.5 px-4 rounded-lg flex items-center justify-center gap-2 shadow-sm transition-all cursor-pointer uppercase tracking-wider disabled:opacity-50"
+                    >
+                      <Banknote size={16} />
+                      <span>Hoàn cước thủ công ({formatPrice(selectedOrder.refundableShippingAmount ?? 0)})</span>
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {/* Dispatcher Recovery & Manual Refund Actions for DELIVERY_FAILED / RETURNING / RETURNED (Physical Facility Lock) */}
+              {isAdminOrStaff &&
+                (selectedOrder.status === 'DELIVERY_FAILED' ||
+                  selectedOrder.status === 'RETURNING' ||
+                  selectedOrder.status === 'RETURNED' ||
+                  selectedOrder.status === 'CANCELLED') &&
+                canOperateRefundFacility(selectedOrder) && (
+                  <div className="p-4 border-t border-slate-200 bg-slate-50 flex flex-wrap gap-2 shrink-0">
+                    {selectedOrder.status === 'DELIVERY_FAILED' &&
+                      !selectedOrder.hasSuccessfulRefund &&
+                      !selectedOrder.hasPendingRefund && (
+                        <button
+                          onClick={() =>
+                            handleTransitionRecoveryStatus(
+                              selectedOrder,
+                              'AT_HUB',
+                              'CHO ĐƠN HÀNG ĐI GIAO LẠI',
+                              `Xác nhận chuyển đơn ${selectedOrder.orderCode} (thất bại ${selectedOrder.deliveryFailedCount ?? 1}/3 lần) sang AT_HUB để AI Gom Cụm xếp chuyến giao lại? Cờ hoàn tiền (nếu có) sẽ được tạm gỡ.`,
+                              `Điều phối viên cho đi giao lại (sau lần giao thất bại #${selectedOrder.deliveryFailedCount ?? 1})`
+                            )
+                          }
+                          disabled={actionLoading}
+                          className="flex-1 bg-sky-600 hover:bg-sky-700 text-white font-bold text-xs py-2.5 px-4 rounded-lg flex items-center justify-center gap-2 shadow-sm transition-all cursor-pointer uppercase tracking-wider disabled:opacity-50"
+                        >
+                          <RotateCcw size={15} />
+                          <span>Cho đi giao lại (AT_HUB)</span>
+                        </button>
+                      )}
+
+                    {selectedOrder.status === 'DELIVERY_FAILED' && (selectedOrder.deliveryFailedCount ?? 1) >= 3 && (
+                      <button
+                        onClick={() =>
+                          handleTransitionRecoveryStatus(
+                            selectedOrder,
+                            'RETURNING',
+                            'CHUYỂN HOÀN VỀ NGƯỜI GỬI',
+                            `Đơn ${selectedOrder.orderCode} đã giao thất bại đủ ${selectedOrder.deliveryFailedCount ?? 3} lần. Xác nhận chuyển sang Đang chuyển hoàn (RETURNING)?`,
+                            `Chuyển hoàn về người gửi sau ${selectedOrder.deliveryFailedCount ?? 3} lần giao thất bại`
+                          )
+                        }
+                        disabled={actionLoading}
+                        className="flex-1 bg-purple-700 hover:bg-purple-800 text-white font-bold text-xs py-2.5 px-4 rounded-lg flex items-center justify-center gap-2 shadow-sm transition-all cursor-pointer uppercase tracking-wider disabled:opacity-50"
+                      >
+                        <Package size={15} />
+                        <span>Chuyển hoàn (RETURNING)</span>
+                      </button>
+                    )}
+
+                    {selectedOrder.status === 'RETURNING' && (
+                      <button
+                        onClick={() =>
+                          handleTransitionRecoveryStatus(
+                            selectedOrder,
+                            'RETURNED',
+                            'XÁC NHẬN ĐÃ HOÀN TRẢ NGƯỜI GỬI',
+                            `Xác nhận đã bàn giao trả lại kiện hàng ${selectedOrder.orderCode} cho người gửi thành công?`,
+                            'Đã hoàn trả kiện hàng thành công cho người gửi'
+                          )
+                        }
+                        disabled={actionLoading}
+                        className="flex-1 bg-slate-800 hover:bg-slate-900 text-white font-bold text-xs py-2.5 px-4 rounded-lg flex items-center justify-center gap-2 shadow-sm transition-all cursor-pointer uppercase tracking-wider disabled:opacity-50"
+                      >
+                        <CheckCircle size={15} />
+                        <span>Xác nhận đã hoàn trả (RETURNED)</span>
+                      </button>
+                    )}
+
+                    {isManualRefundEligibleOrder(selectedOrder) && (
+                      <button
+                        onClick={() => openManualRefundDialog(selectedOrder)}
+                        disabled={actionLoading}
+                        className="flex-1 bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-xs py-2.5 px-4 rounded-lg flex items-center justify-center gap-2 shadow-sm transition-all cursor-pointer uppercase tracking-wider disabled:opacity-50"
+                      >
+                        <Banknote size={16} />
+                        <span>Hoàn cước thủ công ({formatPrice(selectedOrder.refundableShippingAmount ?? 0)})</span>
+                      </button>
+                    )}
+                  </div>
+                )}
             </>
           ) : null}
           </div>
@@ -1454,6 +1910,123 @@ export const OrderTab: React.FC = () => {
           onPaymentSuccess={handleZaloPaySuccess}
           onRetryPayment={() => handleOpenZaloPay(payingOrder)}
         />
+      )}
+
+      {/* Manual Refund Modal (Staff hoàn tiền cước thủ công) */}
+      {manualRefundModal.isOpen && manualRefundModal.order && (
+        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs z-50 flex items-center justify-center p-4 animate-fade-in">
+          <form
+            onSubmit={handleSubmitManualRefund}
+            className="bg-white rounded-2xl shadow-2xl max-w-md w-full p-6 border border-slate-200 space-y-4"
+          >
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div className="flex items-center gap-2">
+                <div className="p-2 rounded-lg bg-emerald-100 text-emerald-700">
+                  <Banknote size={18} />
+                </div>
+                <div>
+                  <h3 className="text-sm font-extrabold text-slate-800 uppercase">
+                    Xác nhận hoàn tiền cước thủ công
+                  </h3>
+                  <p className="text-[11px] font-mono text-slate-500">
+                    Đơn {manualRefundModal.order.orderCode}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setManualRefundModal((prev) => ({ ...prev, isOpen: false, order: null }))}
+                className="text-xs font-bold text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
+                Đóng
+              </button>
+            </div>
+
+            <div className="bg-emerald-50 border border-emerald-200 rounded-lg p-3 text-xs text-emerald-900 space-y-1">
+              <div className="flex justify-between font-bold">
+                <span>Tiền cước thực thu tối đa có thể hoàn:</span>
+                <span>{formatPrice(manualRefundModal.order.refundableShippingAmount ?? 0)}</span>
+              </div>
+              <p className="text-[11px] text-emerald-800">
+                Chỉ hoàn phần cước trả trước đã thu (không bao gồm COD). Sau khi xác nhận, đơn hàng sẽ khóa không cho đi giao lại.
+              </p>
+            </div>
+
+            <div className="space-y-3 text-xs">
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Hình thức hoàn tiền</label>
+                <select
+                  value={manualRefundModal.refundChannel}
+                  onChange={(e) =>
+                    setManualRefundModal((prev) => ({
+                      ...prev,
+                      refundChannel: e.target.value as 'CASH' | 'BANK_TRANSFER' | 'OTHER',
+                    }))
+                  }
+                  className="w-full border border-slate-300 rounded-lg px-3 py-2 bg-white font-semibold"
+                >
+                  <option value="CASH">Tiền mặt tại quầy / bưu cục</option>
+                  <option value="BANK_TRANSFER">Chuyển khoản ngân hàng / ví</option>
+                  <option value="OTHER">Hình thức thủ công khác</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Số tiền đã hoàn (VNĐ)</label>
+                <input
+                  type="number"
+                  min={1}
+                  max={manualRefundModal.order.refundableShippingAmount ?? 0}
+                  value={manualRefundModal.amount}
+                  onChange={(e) => setManualRefundModal((prev) => ({ ...prev, amount: e.target.value }))}
+                  required
+                  className="w-full border border-slate-300 rounded-lg px-3 py-2 font-mono font-bold"
+                />
+              </div>
+
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Mã tham chiếu / Số phiếu chi (nếu có)</label>
+                <input
+                  type="text"
+                  maxLength={100}
+                  placeholder="VD: PC-20261204-01 hoặc mã GD ngân hàng"
+                  value={manualRefundModal.referenceCode}
+                  onChange={(e) => setManualRefundModal((prev) => ({ ...prev, referenceCode: e.target.value }))}
+                  className="w-full border border-slate-300 rounded-lg px-3 py-2"
+                />
+              </div>
+
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">Lý do & Ghi chú hoàn tiền</label>
+                <textarea
+                  rows={2}
+                  maxLength={500}
+                  required
+                  value={manualRefundModal.reason}
+                  onChange={(e) => setManualRefundModal((prev) => ({ ...prev, reason: e.target.value }))}
+                  className="w-full border border-slate-300 rounded-lg px-3 py-2"
+                />
+              </div>
+            </div>
+
+            <div className="flex gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setManualRefundModal((prev) => ({ ...prev, isOpen: false, order: null }))}
+                className="flex-1 px-4 py-2.5 rounded-xl border border-slate-300 text-slate-700 hover:bg-slate-100 text-xs font-bold cursor-pointer"
+              >
+                Hủy bỏ
+              </button>
+              <button
+                type="submit"
+                disabled={actionLoading}
+                className="flex-1 px-4 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+              >
+                {actionLoading ? 'Đang xử lý...' : 'Xác nhận đã hoàn tiền'}
+              </button>
+            </div>
+          </form>
+        </div>
       )}
     </div>
   );

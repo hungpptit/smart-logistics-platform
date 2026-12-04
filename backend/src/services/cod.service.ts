@@ -26,7 +26,11 @@ import {
   isDriverAssignedToOrder,
 } from '../utils/order-access.util';
 import { resolveCashCollectionInput } from '../utils/payment-collection.util';
-import { isCodSettleable } from '../utils/cod-settlement.util';
+import {
+  isCodSettleable,
+  resolveRemittanceItemBreakdown,
+  summarizeRemittanceItems,
+} from '../utils/cod-settlement.util';
 import {
   assertSafeForCashCollectionInTx,
   reconcilePendingZaloPayBeforeCash,
@@ -797,6 +801,13 @@ export class CodService {
               employeeCode: true,
             },
           },
+          items: {
+            select: {
+              codAmount: true,
+              shippingAmount: true,
+              amount: true,
+            },
+          },
           _count: {
             select: {
               orderPayments: true,
@@ -809,25 +820,30 @@ export class CodService {
     ]);
 
     return {
-      remittances: remittances.map((r) => ({
-        id: r.id,
-        code: r.code,
-        expectedAmount: r.expectedAmount,
-        actualAmount: r.actualAmount,
-        difference: r.difference,
-        status: r.status,
-        note: r.note,
-        rejectReason: r.rejectReason,
-        createdAt: r.createdAt,
-        confirmedAt: r.confirmedAt,
-        shipper: r.shipper,
-        facility: r.facility,
-        confirmedBy: r.confirmedBy,
-        ordersCount:
-          r.status === RemittanceStatus.REJECTED
-            ? r._count.items
-            : Math.max(r._count.items, r._count.orderPayments, r._count.shippingOrderPayments),
-      })),
+      remittances: remittances.map((r) => {
+        const summary = summarizeRemittanceItems(r.items);
+        return {
+          id: r.id,
+          code: r.code,
+          expectedAmount: r.expectedAmount,
+          codAmount: summary.codAmount,
+          shippingAmount: summary.shippingAmount,
+          actualAmount: r.actualAmount,
+          difference: r.difference,
+          status: r.status,
+          note: r.note,
+          rejectReason: r.rejectReason,
+          createdAt: r.createdAt,
+          confirmedAt: r.confirmedAt,
+          shipper: r.shipper,
+          facility: r.facility,
+          confirmedBy: r.confirmedBy,
+          ordersCount:
+            r.status === RemittanceStatus.REJECTED
+              ? r._count.items
+              : Math.max(r._count.items, r._count.orderPayments, r._count.shippingOrderPayments),
+        };
+      }),
       pagination: {
         page,
         limit,
@@ -921,30 +937,66 @@ export class CodService {
 
     // Nếu phiếu đã bị REJECTED, danh sách đơn trong orderPayments có thể rỗng do đã gỡ remittanceId,
     // lúc này lấy từ bảng CodRemittanceItem để đảm bảo luôn xem lại được chi tiết lịch sử.
-    const orders = remittance.items.map((item) => ({
-      orderId: item.orderPayment.order.id,
-      orderCode: item.orderPayment.order.orderCode,
-      receiverName: item.orderPayment.order.receiverName,
-      receiverPhone: item.orderPayment.order.receiverPhone,
-      deliveryAddressText: item.orderPayment.order.deliveryAddressText,
-      amount: item.amount,
-      codAmount: item.codAmount,
-      shippingAmount: item.shippingAmount,
-      finalCodAmount: item.orderPayment.finalCodAmount,
-      actualCodCollected: item.orderPayment.actualCodCollected,
-      codCollectionNote: item.orderPayment.codCollectionNote,
-      codCollectionStatus: item.orderPayment.codCollectionStatus,
-      codCollectedAt: item.orderPayment.codCollectedAt,
-      actualShippingCollected: item.orderPayment.actualShippingCollected,
-      shippingCollectionNote: item.orderPayment.shippingCollectionNote,
-      shippingCollectionStatus: item.orderPayment.shippingCollectionStatus,
-      shippingCollectedAt: item.orderPayment.shippingCollectedAt,
-    }));
+    // Luôn cô lập theo từng thành phần thực nộp của phiếu để không lộ/lẫn khoản thu của tài xế khác.
+    const summary = summarizeRemittanceItems(remittance.items);
+    const orders = remittance.items.map((item) => {
+      const breakdown = resolveRemittanceItemBreakdown(item);
+      const expectedCodAmount = breakdown.includesCod
+        ? new Prisma.Decimal(item.orderPayment.finalCodAmount ?? 0)
+        : new Prisma.Decimal(0);
+      const expectedShippingAmount = breakdown.includesShipping
+        ? new Prisma.Decimal(item.orderPayment.finalShippingFee ?? 0).plus(
+            item.orderPayment.finalInsuranceFee ?? 0
+          )
+        : new Prisma.Decimal(0);
+
+      return {
+        orderId: item.orderPayment.order.id,
+        orderCode: item.orderPayment.order.orderCode,
+        receiverName: item.orderPayment.order.receiverName,
+        receiverPhone: item.orderPayment.order.receiverPhone,
+        deliveryAddressText: item.orderPayment.order.deliveryAddressText,
+        amount: breakdown.totalAmount,
+        codAmount: breakdown.codAmount,
+        shippingAmount: breakdown.shippingAmount,
+        includesCod: breakdown.includesCod,
+        includesShipping: breakdown.includesShipping,
+        isLegacyItem: breakdown.isLegacyItem,
+        expectedCodAmount,
+        expectedShippingAmount,
+        feePayer: item.orderPayment.feePayer,
+        shippingPaymentTiming: item.orderPayment.shippingPaymentTiming,
+        finalCodAmount: expectedCodAmount,
+        actualCodCollected: breakdown.includesCod ? breakdown.codAmount : null,
+        codCollectionNote: breakdown.includesCod ? item.orderPayment.codCollectionNote : null,
+        codCollectionStatus: breakdown.includesCod ? item.orderPayment.codCollectionStatus : null,
+        codCollectedAt: breakdown.includesCod ? item.orderPayment.codCollectedAt : null,
+        finalShippingFee: breakdown.includesShipping
+          ? item.orderPayment.finalShippingFee
+          : new Prisma.Decimal(0),
+        finalInsuranceFee: breakdown.includesShipping
+          ? item.orderPayment.finalInsuranceFee
+          : new Prisma.Decimal(0),
+        actualShippingCollected: breakdown.includesShipping ? breakdown.shippingAmount : null,
+        shippingCollectionNote: breakdown.includesShipping
+          ? item.orderPayment.shippingCollectionNote
+          : null,
+        shippingCollectionStatus: breakdown.includesShipping
+          ? item.orderPayment.shippingCollectionStatus
+          : null,
+        shippingCollectedAt: breakdown.includesShipping
+          ? item.orderPayment.shippingCollectedAt
+          : null,
+      };
+    });
 
     return {
       id: remittance.id,
       code: remittance.code,
       expectedAmount: remittance.expectedAmount,
+      codAmount: summary.codAmount,
+      shippingAmount: summary.shippingAmount,
+      ordersCount: orders.length,
       actualAmount: remittance.actualAmount,
       difference: remittance.difference,
       status: remittance.status,
@@ -1057,20 +1109,13 @@ export class CodService {
 
       for (const op of orderPayments) {
         const item = itemsByPaymentId.get(op.id);
-        const itemCodAmt = item ? new Prisma.Decimal(item.codAmount || 0) : new Prisma.Decimal(0);
-        const itemShipAmt = item ? new Prisma.Decimal(item.shippingAmount || 0) : new Prisma.Decimal(0);
-        // Phiếu cũ (trước khi có cột codAmount/shippingAmount) có codAmount=0 & shippingAmount=0 -> chỉ chốt COD
-        const isLegacyItem =
-          item !== undefined &&
-          itemCodAmt.isZero() &&
-          itemShipAmt.isZero() &&
-          new Prisma.Decimal(item.amount || 0).gt(0);
+        const breakdown = resolveRemittanceItemBreakdown(item);
 
         const hasCodComponent = item
-          ? (op.remittanceId === undefined || op.remittanceId === id) && (isLegacyItem || itemCodAmt.gt(0))
+          ? (op.remittanceId === undefined || op.remittanceId === id) && breakdown.includesCod
           : op.remittanceId === undefined || op.remittanceId === id;
         const hasShippingComponent = item
-          ? op.shippingRemittanceId === id && itemShipAmt.gt(0)
+          ? op.shippingRemittanceId === id && breakdown.includesShipping
           : op.shippingRemittanceId === id;
 
         const nextShippingPaid =
@@ -1102,8 +1147,9 @@ export class CodService {
 
         const now = new Date();
         if (hasCodComponent) {
-          const codTransAmount =
-            !itemCodAmt.isZero() ? itemCodAmt : new Prisma.Decimal(op.actualCodCollected || op.finalCodAmount);
+          const codTransAmount = !breakdown.codAmount.isZero()
+            ? breakdown.codAmount
+            : new Prisma.Decimal(op.actualCodCollected || op.finalCodAmount);
           await tx.paymentTransaction.create({
             data: {
               orderPaymentId: op.id,
@@ -1128,8 +1174,8 @@ export class CodService {
         }
 
         if (hasShippingComponent) {
-          const shipTransAmount = !itemShipAmt.isZero()
-            ? itemShipAmt
+          const shipTransAmount = !breakdown.shippingAmount.isZero()
+            ? breakdown.shippingAmount
             : new Prisma.Decimal(
                 op.actualShippingCollected ??
                   new Prisma.Decimal(op.finalShippingFee).plus(op.finalInsuranceFee)

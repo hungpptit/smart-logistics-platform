@@ -571,6 +571,7 @@ model Order {
   pickupType            PickupType    @default(PICKUP) @map("pickup_type")
   originFacilityId      String?       @map("origin_facility_id") @db.Uuid
   destinationFacilityId String?       @map("destination_facility_id") @db.Uuid
+  deliveryFailedCount   Int           @default(0) @map("delivery_failed_count")
 
   createdBy             String?       @map("created_by") @db.Uuid
   updatedBy             String?       @map("updated_by") @db.Uuid

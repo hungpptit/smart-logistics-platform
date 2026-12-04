@@ -164,6 +164,8 @@ class CodRemittanceRecord {
   final String id;
   final String code;
   final double expectedAmount;
+  final double? codAmount;
+  final double? shippingAmount;
   final double? actualAmount;
   final String status;
   final String? facilityName;
@@ -176,6 +178,8 @@ class CodRemittanceRecord {
     required this.id,
     required this.code,
     required this.expectedAmount,
+    this.codAmount,
+    this.shippingAmount,
     this.actualAmount,
     required this.status,
     this.facilityName,
@@ -188,19 +192,143 @@ class CodRemittanceRecord {
   factory CodRemittanceRecord.fromJson(Map<String, dynamic> json) {
     final facility = json['facility'] is Map ? json['facility'] as Map : null;
     final count = json['_count'] is Map ? json['_count'] as Map : null;
+    final int resolvedCount = json['ordersCount'] is num
+        ? (json['ordersCount'] as num).toInt()
+        : (count?['items'] is num
+            ? (count!['items'] as num).toInt()
+            : (count?['orderPayments'] is num
+                ? (count!['orderPayments'] as num).toInt()
+                : 0));
     return CodRemittanceRecord(
       id: (json['id'] ?? '').toString(),
       code: (json['code'] ?? '').toString(),
       expectedAmount: _toDouble(json['expectedAmount']),
+      codAmount: json['codAmount'] != null ? _toDouble(json['codAmount']) : null,
+      shippingAmount: json['shippingAmount'] != null ? _toDouble(json['shippingAmount']) : null,
       actualAmount: json['actualAmount'] != null ? _toDouble(json['actualAmount']) : null,
       status: (json['status'] ?? 'PENDING').toString().toUpperCase(),
       facilityName: facility?['facilityName']?.toString(),
       note: json['note']?.toString(),
       rejectReason: json['rejectReason']?.toString(),
       createdAt: (json['createdAt'] ?? '').toString(),
-      itemsCount: count?['items'] is num
-          ? (count!['items'] as num).toInt()
-          : (count?['orderPayments'] is num ? (count!['orderPayments'] as num).toInt() : 0),
+      itemsCount: resolvedCount,
+    );
+  }
+}
+
+class CodRemittanceDetailOrder {
+  final String orderId;
+  final String orderCode;
+  final String receiverName;
+  final String receiverPhone;
+  final double amount;
+  final double codAmount;
+  final double shippingAmount;
+  final bool includesCod;
+  final bool includesShipping;
+  final String? codCollectionNote;
+  final String? shippingCollectionNote;
+
+  const CodRemittanceDetailOrder({
+    required this.orderId,
+    required this.orderCode,
+    required this.receiverName,
+    required this.receiverPhone,
+    required this.amount,
+    required this.codAmount,
+    required this.shippingAmount,
+    required this.includesCod,
+    required this.includesShipping,
+    this.codCollectionNote,
+    this.shippingCollectionNote,
+  });
+
+  factory CodRemittanceDetailOrder.fromJson(Map<String, dynamic> json) {
+    final rawCod = _toDouble(json['codAmount']);
+    final rawShip = _toDouble(json['shippingAmount']);
+    final rawTotal = _toDouble(json['amount']);
+    final isLegacy = json['isLegacyItem'] == true ||
+        (rawCod == 0 && rawShip == 0 && rawTotal > 0);
+    final includesCod = json['includesCod'] is bool
+        ? json['includesCod'] as bool
+        : (isLegacy || rawCod > 0);
+    final includesShipping = json['includesShipping'] is bool
+        ? json['includesShipping'] as bool
+        : rawShip > 0;
+    final effectiveCod = includesCod ? (isLegacy ? rawTotal : rawCod) : 0.0;
+    final effectiveShip = includesShipping ? rawShip : 0.0;
+
+    return CodRemittanceDetailOrder(
+      orderId: (json['orderId'] ?? '').toString(),
+      orderCode: (json['orderCode'] ?? '').toString(),
+      receiverName: (json['receiverName'] ?? 'Người nhận').toString(),
+      receiverPhone: (json['receiverPhone'] ?? '').toString(),
+      amount: rawTotal > 0 ? rawTotal : (effectiveCod + effectiveShip),
+      codAmount: effectiveCod,
+      shippingAmount: effectiveShip,
+      includesCod: includesCod,
+      includesShipping: includesShipping,
+      codCollectionNote: includesCod ? json['codCollectionNote']?.toString() : null,
+      shippingCollectionNote:
+          includesShipping ? json['shippingCollectionNote']?.toString() : null,
+    );
+  }
+}
+
+class CodRemittanceDetail {
+  final String id;
+  final String code;
+  final String status;
+  final double expectedAmount;
+  final double codAmount;
+  final double shippingAmount;
+  final double? actualAmount;
+  final String? facilityName;
+  final String? note;
+  final String? rejectReason;
+  final List<CodRemittanceDetailOrder> orders;
+
+  const CodRemittanceDetail({
+    required this.id,
+    required this.code,
+    required this.status,
+    required this.expectedAmount,
+    required this.codAmount,
+    required this.shippingAmount,
+    this.actualAmount,
+    this.facilityName,
+    this.note,
+    this.rejectReason,
+    required this.orders,
+  });
+
+  factory CodRemittanceDetail.fromJson(Map<String, dynamic> json) {
+    final facility = json['facility'] is Map ? json['facility'] as Map : null;
+    final rawOrders = json['orders'] is List ? json['orders'] as List : const [];
+    final parsedOrders = rawOrders
+        .whereType<Map>()
+        .map((m) => CodRemittanceDetailOrder.fromJson(Map<String, dynamic>.from(m)))
+        .toList();
+
+    final double computedCod = json['codAmount'] != null
+        ? _toDouble(json['codAmount'])
+        : parsedOrders.fold(0.0, (acc, o) => acc + o.codAmount);
+    final double computedShip = json['shippingAmount'] != null
+        ? _toDouble(json['shippingAmount'])
+        : parsedOrders.fold(0.0, (acc, o) => acc + o.shippingAmount);
+
+    return CodRemittanceDetail(
+      id: (json['id'] ?? '').toString(),
+      code: (json['code'] ?? '').toString(),
+      status: (json['status'] ?? 'PENDING').toString().toUpperCase(),
+      expectedAmount: _toDouble(json['expectedAmount']),
+      codAmount: computedCod,
+      shippingAmount: computedShip,
+      actualAmount: json['actualAmount'] != null ? _toDouble(json['actualAmount']) : null,
+      facilityName: facility?['facilityName']?.toString(),
+      note: json['note']?.toString(),
+      rejectReason: json['rejectReason']?.toString(),
+      orders: parsedOrders,
     );
   }
 }
@@ -358,6 +486,39 @@ class CodService {
         success: false,
         message: 'Lỗi kết nối khi tải lịch sử phiếu nộp tiền.',
         items: <CodRemittanceRecord>[],
+      );
+    }
+  }
+
+  static Future<({bool success, String message, CodRemittanceDetail? data})>
+      fetchRemittanceDetail(String id) async {
+    try {
+      final token = await AuthService.getToken();
+      if (token == null || token.isEmpty) {
+        return (success: false, message: 'Phiên đăng nhập đã hết hạn.', data: null);
+      }
+      final uri = Uri.parse(ApiConstants.codRemittanceDetail(id));
+      final res = await http.get(uri, headers: _headers(token)).timeout(const Duration(seconds: 15));
+      final body = jsonDecode(res.body);
+      if (res.statusCode == 200 && body is Map && body['success'] == true && body['data'] is Map) {
+        return (
+          success: true,
+          message: '',
+          data: CodRemittanceDetail.fromJson(Map<String, dynamic>.from(body['data'] as Map)),
+        );
+      }
+      return (
+        success: false,
+        message: (body is Map ? body['message']?.toString() : null) ??
+            'Không thể tải chi tiết phiếu nộp tiền.',
+        data: null,
+      );
+    } catch (e) {
+      debugPrint('💥 [CodService] fetchRemittanceDetail error: $e');
+      return (
+        success: false,
+        message: 'Lỗi kết nối khi tải chi tiết phiếu nộp tiền.',
+        data: null,
       );
     }
   }
