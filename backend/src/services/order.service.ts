@@ -327,9 +327,9 @@ export class OrderService {
     // Estimated delivery date calculated dynamically from pricing service
     const estDeliveryDate = pricing.estimatedDeliveryDate ? new Date(pricing.estimatedDeliveryDate) : new Date(Date.now() + 24 * 60 * 60 * 1000);
 
-    // Resolve origin and destination facilities based on distance
-    const originFacilityId = await this.findNearestFacility(pickupLat, pickupLon);
-    const destinationFacilityId = await this.findNearestFacility(deliveryLat, deliveryLon);
+    // Resolve origin and destination last-mile facilities (preferring matching wardCode, then nearest distance)
+    const originFacilityId = await this.findNearestFacility(pickupLat, pickupLon, pickupAddrObj?.wardCode);
+    const destinationFacilityId = await this.findNearestFacility(deliveryLat, deliveryLon, deliveryAddrObj?.wardCode);
 
     // 8. Create Order in Transaction
     return await prisma.$transaction(async (tx) => {
@@ -2300,37 +2300,55 @@ export class OrderService {
     });
   }
 
-  private async findNearestFacility(lat: number, lon: number): Promise<string | null> {
-    const facilities = await prisma.facility.findMany({
+  private async findNearestFacility(lat: number, lon: number, wardCode?: string | null): Promise<string | null> {
+    const LAST_MILE_FACILITY_TYPES = ['WARD_STATION', 'LAST_MILE_STATION', 'MICRO_HUB'];
+    let facilities = await prisma.facility.findMany({
       where: {
         operatingStatus: 'ACTIVE',
+        facilityType: { typeCode: { in: LAST_MILE_FACILITY_TYPES } },
       },
       include: {
         address: true,
       },
     });
 
+    if (facilities.length === 0) {
+      facilities = await prisma.facility.findMany({
+        where: { operatingStatus: 'ACTIVE' },
+        include: { address: true },
+      });
+    }
+
     if (facilities.length === 0) return null;
 
-    let nearestFacilityId: string | null = null;
-    let minDistance = Infinity;
-
-    for (const fac of facilities) {
-      if (fac.address && fac.address.latitude !== null && fac.address.longitude !== null) {
-        const dist = this.geocodingService.calculateDistance(
-          lat,
-          lon,
-          fac.address.latitude,
-          fac.address.longitude
-        );
-        if (dist < minDistance) {
-          minDistance = dist;
-          nearestFacilityId = fac.id;
+    const pickClosest = (candidates: typeof facilities): string | null => {
+      let nearestId: string | null = null;
+      let minDistance = Infinity;
+      for (const fac of candidates) {
+        if (fac.address && fac.address.latitude !== null && fac.address.longitude !== null) {
+          const dist = this.geocodingService.calculateDistance(
+            lat,
+            lon,
+            fac.address.latitude,
+            fac.address.longitude
+          );
+          if (dist < minDistance) {
+            minDistance = dist;
+            nearestId = fac.id;
+          }
         }
+      }
+      return nearestId;
+    };
+
+    if (wardCode) {
+      const wardMatches = facilities.filter((f) => f.address?.wardCode === wardCode);
+      if (wardMatches.length > 0) {
+        return pickClosest(wardMatches) || wardMatches[0].id;
       }
     }
 
-    return nearestFacilityId;
+    return pickClosest(facilities) || facilities[0].id;
   }
 
   /**

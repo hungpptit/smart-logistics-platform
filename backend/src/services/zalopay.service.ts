@@ -1818,6 +1818,16 @@ export class ZaloPayService {
       );
     }
 
+    if (
+      transaction.transactionType === TransactionType.COD_COLLECTION &&
+      transaction.orderPayment?.shopSettlementStatus &&
+      transaction.orderPayment.shopSettlementStatus !== 'UNSETTLED'
+    ) {
+      throw new BadRequestException(
+        `Khoản thu hộ COD của đơn hàng ${linkedOrder?.orderCode || ''} đã hoặc đang được đối soát trả về cho Shop, không thể hoàn trực tiếp qua cổng thanh toán.`
+      );
+    }
+
     if (transaction.transactionStatus !== TransactionStatus.SUCCESS) {
       throw new BadRequestException('Chỉ có thể hoàn tiền cho giao dịch đã thanh toán thành công (SUCCESS)');
     }

@@ -2,6 +2,7 @@ import { prisma } from '../config/prisma';
 import { CreateFacilityDto, UpdateFacilityDto, CreateFacilityZoneDto, UpdateFacilityZoneDto } from '../dtos/facility.dto';
 import { BadRequestException, NotFoundException } from '../middlewares/error.middleware';
 import { resolveAddressDetails } from '../utils/address-resolver';
+import { getDefaultZonesForFacility } from '../utils/facility-zones.util';
 
 export class FacilityService {
   /**
@@ -165,6 +166,21 @@ export class FacilityService {
           openedAt: new Date(dto.openedAt),
         },
       });
+
+      // 3. Tự động khởi tạo bộ phân khu kho (FacilityZone) chuẩn theo cấp kho
+      const defaultZones = getDefaultZonesForFacility(typeCode, facilityCode, dto.facilityName);
+      if (defaultZones.length > 0) {
+        await tx.facilityZone.createMany({
+          data: defaultZones.map((z) => ({
+            facilityId: facility.id,
+            zoneCode: z.zoneCode,
+            zoneName: z.zoneName,
+            zoneType: z.zoneType,
+            capacity: z.capacity,
+          })),
+          skipDuplicates: true,
+        });
+      }
 
       return {
         ...facility,

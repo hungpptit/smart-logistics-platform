@@ -3,6 +3,8 @@ import { CustomerController } from '../controllers/customer.controller';
 import { validationMiddleware } from '../middlewares/validation.middleware';
 import { authMiddleware, requirePermissions, requireRoles } from '../middlewares/auth.middleware';
 import { CreateCustomerDto, UpdateCustomerDto, CreateAddressDto, UpdateAddressDto } from '../dtos/customer.dto';
+import { settlementController } from '../controllers/settlement.controller';
+import { UpsertBankAccountDto, VerifyBankAccountDto } from '../dtos/settlement.dto';
 
 const router = Router();
 const customerController = new CustomerController();
@@ -127,6 +129,39 @@ router.get(
 router.get(
   '/me/addresses',
   customerController.getMeAddresses
+);
+
+// Phase C: Tài khoản ngân hàng của Shop (đặt trước '/:id' để không bị match nhầm thành param :id)
+router.get(
+  '/bank-accounts/my',
+  requireRoles(['CUSTOMER']),
+  settlementController.getMyBankAccounts
+);
+
+router.post(
+  '/bank-accounts/my',
+  requireRoles(['CUSTOMER']),
+  validationMiddleware(UpsertBankAccountDto),
+  settlementController.upsertMyBankAccount
+);
+
+router.delete(
+  '/bank-accounts/my/:id',
+  requireRoles(['CUSTOMER']),
+  settlementController.deleteMyBankAccount
+);
+
+router.get(
+  '/bank-accounts',
+  requireRoles(['ADMIN']),
+  settlementController.listBankAccountsForAdmin
+);
+
+router.patch(
+  '/bank-accounts/:id/verify',
+  requireRoles(['ADMIN']),
+  validationMiddleware(VerifyBankAccountDto),
+  settlementController.verifyBankAccount
 );
 
 router.get(

@@ -1,9 +1,10 @@
 import React from 'react';
-import { Package, User, Bot } from 'lucide-react';
+import { Package, User, Bot, Wallet } from 'lucide-react';
 import { DashboardShell } from '../layouts/DashboardShell';
 import type { MenuItem } from '../layouts/Sidebar';
 import { OrderTab } from '../OrderTab';
 import { CustomerChatTab } from './CustomerChatTab';
+import { CustomerSettlementTab } from './CustomerSettlementTab';
 
 interface CustomerDashboardProps {
   onBackToHome?: () => void;
@@ -17,6 +18,14 @@ export const CustomerDashboard: React.FC<CustomerDashboardProps> = ({ onBackToHo
       icon: Package,
       component: OrderTab,
       allowed: true,
+    },
+    {
+      id: 'settlements',
+      label: 'Đối soát COD & Ngân hàng',
+      icon: Wallet,
+      component: CustomerSettlementTab,
+      allowed: true,
+      hideShellHeader: true,
     },
     {
       id: 'ai-chat',
