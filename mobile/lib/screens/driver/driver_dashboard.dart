@@ -94,7 +94,12 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
 
   // GPS
   StreamSubscription<Position>? _positionSubscription;
+  StreamSubscription<ServiceStatus>? _serviceStatusSubscription;
   LatLng _currentLocation = AppConstants.defaultHcmLocation;
+  bool _hasRealGpsFix = false;
+  DateTime? _lastGpsFixAt;
+  bool _isInitLocationRunning = false;
+  bool _isLocationPromptOpen = false;
   final MapController _mapController = MapController();
   final MapController _navMapController = MapController();
   NavigationEngine? _navigationEngine;
@@ -164,6 +169,9 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed && mounted) {
       _refreshUnreadChatCount();
+      if (!_isLocationPromptOpen && !_isInitLocationRunning) {
+        _initLocationService();
+      }
     }
   }
 
@@ -172,6 +180,7 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
     WidgetsBinding.instance.removeObserver(this);
     _routeRefreshTimer?.cancel();
     _positionSubscription?.cancel();
+    _serviceStatusSubscription?.cancel();
     _navigationEngine?.dispose();
     SocketService().removeRoutesUpdatedListener(_handleRoutesUpdatedSocket);
     SocketService().removeChatUnreadUpdatedListener(_handleChatUnreadSocket);
@@ -369,49 +378,128 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
   }
 
   // ------ Location Service ------
-  Future<void> _initLocationService() async {
-    bool serviceEnabled = await Geolocator.isLocationServiceEnabled();
-    if (!serviceEnabled) {
-      if (mounted) LocationServiceDialog.show(context, onRetryInit: _initLocationService);
-      return;
-    }
-    LocationPermission permission = await Geolocator.checkPermission();
-    if (permission == LocationPermission.denied) {
-      permission = await Geolocator.requestPermission();
-      if (permission == LocationPermission.denied) {
-        if (mounted) LocationPermissionDialog.show(context, permanent: false, onRetryInit: _initLocationService);
-        return;
-      }
-    }
-    if (permission == LocationPermission.deniedForever) {
-      if (mounted) LocationPermissionDialog.show(context, permanent: true, onRetryInit: _initLocationService);
-      return;
-    }
+  Future<void> _showMandatoryLocationServiceDialog() async {
+    if (!mounted || _isLocationPromptOpen) return;
+    _isLocationPromptOpen = true;
     try {
-      final position = await Geolocator.getCurrentPosition(
-        locationSettings: const LocationSettings(accuracy: LocationAccuracy.high),
-      );
-      if (mounted) {
-        setState(() => _currentLocation = LatLng(position.latitude, position.longitude));
-        _mapController.move(_currentLocation, 13.0);
-        _navMapController.move(_currentLocation, 14.5);
-        _updateGoongPolyline(force: true);
-      }
-    } catch (e) {
-      debugPrint('Loi lay vi tri ban dau: $e');
+      await LocationServiceDialog.show(context, onRetryInit: _initLocationService);
+    } finally {
+      _isLocationPromptOpen = false;
     }
-    await _positionSubscription?.cancel();
-    _positionSubscription = Geolocator.getPositionStream(
-      locationSettings: const LocationSettings(
-        accuracy: LocationAccuracy.bestForNavigation,
-        distanceFilter: 0,
-      ),
-    ).listen((Position position) {
-      if (mounted) {
+  }
+
+  Future<void> _showMandatoryLocationPermissionDialog({required bool permanent}) async {
+    if (!mounted || _isLocationPromptOpen) return;
+    _isLocationPromptOpen = true;
+    try {
+      await LocationPermissionDialog.show(
+        context,
+        permanent: permanent,
+        onRetryInit: _initLocationService,
+      );
+    } finally {
+      _isLocationPromptOpen = false;
+    }
+  }
+
+  void _applyGpsPosition(Position position, {bool moveMap = false}) {
+    if (!mounted) return;
+    final LatLng next = LatLng(position.latitude, position.longitude);
+    setState(() {
+      _currentLocation = next;
+      _hasRealGpsFix = true;
+      _lastGpsFixAt = DateTime.now();
+    });
+    if (moveMap) {
+      try {
+        _mapController.move(next, 14.5);
+      } catch (_) {}
+      try {
+        _navMapController.move(next, 15.0);
+      } catch (_) {}
+      _updateGoongPolyline(force: true);
+    }
+  }
+
+  void _ensureServiceStatusListener() {
+    if (_serviceStatusSubscription != null) return;
+    _serviceStatusSubscription = Geolocator.getServiceStatusStream().listen((ServiceStatus status) {
+      if (!mounted) return;
+      if (status == ServiceStatus.disabled) {
+        setState(() => _hasRealGpsFix = false);
+        _showMandatoryLocationServiceDialog();
+      } else if (status == ServiceStatus.enabled) {
+        _initLocationService();
+      }
+    });
+  }
+
+  Future<bool> _initLocationService() async {
+    if (_isInitLocationRunning) return _hasRealGpsFix;
+    _isInitLocationRunning = true;
+    try {
+      _ensureServiceStatusListener();
+
+      bool serviceEnabled = await Geolocator.isLocationServiceEnabled();
+      if (!serviceEnabled) {
+        _hasRealGpsFix = false;
+        await _showMandatoryLocationServiceDialog();
+        return false;
+      }
+
+      LocationPermission permission = await Geolocator.checkPermission();
+      if (permission == LocationPermission.denied) {
+        permission = await Geolocator.requestPermission();
+        if (permission == LocationPermission.denied) {
+          _hasRealGpsFix = false;
+          await _showMandatoryLocationPermissionDialog(permanent: false);
+          return false;
+        }
+      }
+      if (permission == LocationPermission.deniedForever) {
+        _hasRealGpsFix = false;
+        await _showMandatoryLocationPermissionDialog(permanent: true);
+        return false;
+      }
+
+      // 1. Lấy nhanh vị trí gần nhất của thiết bị để thay thế ngay tọa độ fallback TP.HCM
+      if (!_hasRealGpsFix) {
+        try {
+          final lastKnown = await Geolocator.getLastKnownPosition();
+          if (lastKnown != null) {
+            _applyGpsPosition(lastKnown, moveMap: true);
+          }
+        } catch (e) {
+          debugPrint('Loi doc lastKnownPosition: $e');
+        }
+      }
+
+      // 2. Lấy tọa độ GPS mới nhất (có timeout tránh treo mãi khi ở trong nhà)
+      try {
+        final position = await Geolocator.getCurrentPosition(
+          locationSettings: const LocationSettings(accuracy: LocationAccuracy.high),
+        ).timeout(const Duration(seconds: 6));
+        _applyGpsPosition(position, moveMap: true);
+      } catch (e) {
+        debugPrint('Loi lay vi tri ban dau: $e');
+      }
+
+      await _positionSubscription?.cancel();
+      _positionSubscription = Geolocator.getPositionStream(
+        locationSettings: const LocationSettings(
+          accuracy: LocationAccuracy.bestForNavigation,
+          distanceFilter: 0,
+        ),
+      ).listen((Position position) {
+        if (!mounted) return;
         final bool isNavSimulating =
             _isNavigating && (_navigationEngine?.isSimulationActive ?? false);
         if (!isNavSimulating) {
-          setState(() => _currentLocation = LatLng(position.latitude, position.longitude));
+          setState(() {
+            _currentLocation = LatLng(position.latitude, position.longitude);
+            _hasRealGpsFix = true;
+            _lastGpsFixAt = DateTime.now();
+          });
           if (_activeRouteId != null && _activeRouteId!.isNotEmpty) {
             SocketService().emitLocation(
               routeId: _activeRouteId!,
@@ -426,10 +514,73 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
         if (_isNavigating && _navigationEngine != null) {
           _navigationEngine!.processLiveGpsPosition(position);
         } else {
-          _mapController.move(_currentLocation, 13.0);
+          try {
+            _mapController.move(_currentLocation, 14.0);
+          } catch (_) {}
+        }
+      });
+
+      return _hasRealGpsFix;
+    } finally {
+      _isInitLocationRunning = false;
+    }
+  }
+
+  /// Đảm bảo đã có GPS thật trước khi kiểm tra ngưỡng 100 m (tránh dùng nhầm tọa độ mặc định TP.HCM gây lệch 17.4 km).
+  Future<bool> _ensureFreshGpsBeforeStopCheck() async {
+    final bool serviceEnabled = await Geolocator.isLocationServiceEnabled();
+    if (!serviceEnabled) {
+      _hasRealGpsFix = false;
+      await _showMandatoryLocationServiceDialog();
+      return false;
+    }
+    final LocationPermission permission = await Geolocator.checkPermission();
+    if (permission == LocationPermission.denied) {
+      _hasRealGpsFix = false;
+      await _showMandatoryLocationPermissionDialog(permanent: false);
+      return false;
+    }
+    if (permission == LocationPermission.deniedForever) {
+      _hasRealGpsFix = false;
+      await _showMandatoryLocationPermissionDialog(permanent: true);
+      return false;
+    }
+
+    final bool isStale = _lastGpsFixAt == null ||
+        DateTime.now().difference(_lastGpsFixAt!) > const Duration(seconds: 10);
+
+    if (!_hasRealGpsFix || isStale) {
+      try {
+        final freshPos = await Geolocator.getCurrentPosition(
+          locationSettings: const LocationSettings(accuracy: LocationAccuracy.high),
+        ).timeout(const Duration(seconds: 4));
+        _applyGpsPosition(freshPos);
+      } catch (_) {
+        if (!_hasRealGpsFix) {
+          try {
+            final lastKnown = await Geolocator.getLastKnownPosition();
+            if (lastKnown != null) {
+              _applyGpsPosition(lastKnown);
+            }
+          } catch (_) {}
         }
       }
-    });
+    }
+
+    if (!_hasRealGpsFix) {
+      if (mounted) {
+        AppSnackBar.show(
+          context,
+          content: const Text(
+            'Chưa lấy được tọa độ GPS thực tế của thiết bị. Vui lòng chờ vài giây ở nơi thoáng sóng rồi thử lại.',
+          ),
+          backgroundColor: AppColors.logisticsRed,
+        );
+      }
+      unawaited(_initLocationService());
+      return false;
+    }
+    return true;
   }
 
   Future<void> _updateGoongPolyline({bool force = false}) async {
@@ -866,6 +1017,12 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
         : 'Shipper đã hoàn thành giao hàng cho người nhận';
 
     // Kiểm tra khoảng cách GPS với điểm lấy/giao (ngưỡng 100m) cho luồng Last-Mile
+    final bool hasReadyGps = await _ensureFreshGpsBeforeStopCheck();
+    if (!hasReadyGps || !mounted) {
+      _discardPendingStopDraft(stop);
+      return;
+    }
+
     final double? stopLat = double.tryParse((stop['latitude'] ?? stop['lat'])?.toString() ?? '');
     final double? stopLng = double.tryParse((stop['longitude'] ?? stop['lng'])?.toString() ?? '');
     final locationCheck = DeliveryLocationGuard.evaluate(
