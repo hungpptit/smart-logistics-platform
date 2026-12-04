@@ -1347,6 +1347,9 @@ export class RoutingService {
           o.status !== OrderStatus.DELIVERED &&
           o.status !== OrderStatus.COMPLETED &&
           o.status !== OrderStatus.DELIVERY_FAILED &&
+          o.status !== OrderStatus.RETURNING &&
+          o.status !== OrderStatus.RETURNED &&
+          o.status !== OrderStatus.PICK_FAILED &&
           o.status !== OrderStatus.CANCELLED
         ) {
           deliveryOrderIds.push(o.id);

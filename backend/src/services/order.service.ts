@@ -1,9 +1,9 @@
 import { prisma } from '../config/prisma';
 import { GeocodingService } from './geocoding.service';
 import { PricingService } from './pricing/pricing.service';
-import { CreateOrderDto, UpdateOrderStatusDto } from '../dtos/order.dto';
+import { CreateOrderDto, ManualRefundOrderDto, UpdateOrderStatusDto } from '../dtos/order.dto';
 import { BadRequestException, NotFoundException, ForbiddenException, ConflictException } from '../middlewares/error.middleware';
-import { OrderStatus, PaymentStatus, CustomerAddressType, RouteStopStatus, RouteStopType, RouteStatus, DriverEmploymentStatus, Prisma, CodCollectionStatus, DeliveryResult, ShippingPaymentTiming, TransactionType, TransactionStatus, CashCollectionSource } from '@prisma/client';
+import { OrderStatus, PaymentStatus, CustomerAddressType, RouteStopStatus, RouteStopType, RouteStatus, DriverEmploymentStatus, Prisma, CodCollectionStatus, DeliveryResult, ShippingPaymentTiming, TransactionType, TransactionStatus, CashCollectionSource, ShipmentStatus, GatewayProvider, RefundStatus } from '@prisma/client';
 import { resolveAddressDetails } from '../utils/address-resolver';
 import { getTrackingGateway } from '../gateways/tracking.gateway';
 import { buildOrderRouteChecklist } from './routing/order_route_checklist.service';
@@ -28,6 +28,22 @@ import {
   reconcilePendingZaloPayBeforeCash,
 } from './payment/cash-guard.service';
 import { enqueueOrderRefundIfApplicable } from './payment/refund-queue.service';
+import {
+  canReturnOrderFromDeliveryFailed,
+  canStaffManualRefundOrder,
+  computeRefundableShippingSummary,
+  MAX_MANDATORY_DELIVERY_ATTEMPTS,
+  resolveManualRefundReasonCode,
+} from '../utils/delivery-recovery.util';
+
+const DEPARTED_FROM_OPEN_TOTE_ORDER_STATUSES: ReadonlySet<OrderStatus> = new Set([
+  OrderStatus.OUT_FOR_DELIVERY,
+  OrderStatus.IN_TRANSIT,
+  OrderStatus.DELIVERED,
+  OrderStatus.RETURNED,
+  OrderStatus.COMPLETED,
+  OrderStatus.CANCELLED,
+]);
 
 export class OrderService {
   private geocodingService = new GeocodingService();
@@ -561,6 +577,43 @@ export class OrderService {
           status: { in: atFacilityStatuses },
         });
         facilityOrConditions.push({
+          package: { currentFacilityId: targetFacilityId },
+          status: OrderStatus.DELIVERY_FAILED,
+          routeStops: {
+            none: {
+              stopType: RouteStopType.DELIVERY,
+              facilityId: null,
+              status: RouteStopStatus.FAILED,
+              route: {
+                status: RouteStatus.IN_PROGRESS,
+              },
+            },
+          },
+        });
+        facilityOrConditions.push({
+          package: {
+            currentFacilityId: targetFacilityId,
+            shipmentPackages: {
+              none: {
+                shipment: {
+                  status: ShipmentStatus.IN_TRANSIT,
+                },
+              },
+            },
+          },
+          status: OrderStatus.RETURNING,
+          routeStops: {
+            none: {
+              stopType: RouteStopType.DELIVERY,
+              facilityId: null,
+              status: RouteStopStatus.FAILED,
+              route: {
+                status: RouteStatus.IN_PROGRESS,
+              },
+            },
+          },
+        });
+        facilityOrConditions.push({
           originFacilityId: targetFacilityId,
           status: {
             in: [
@@ -641,7 +694,15 @@ export class OrderService {
           customer: true,
           service: true,
           package: true,
-          payment: true,
+          payment: {
+            include: {
+              transactions: {
+                include: {
+                  refunds: true,
+                },
+              },
+            },
+          },
           originFacility: true,
           destinationFacility: true,
           pickupAddress: {
@@ -677,11 +738,24 @@ export class OrderService {
     const senderName = matchingCustAddr?.contactName || order.customer?.fullName || 'Người gửi';
     const senderPhone = matchingCustAddr?.contactPhone || order.customer?.phone || 'N/A';
 
+    const refundSummary = computeRefundableShippingSummary(order.payment);
+    const hasPendingNeedRefundFlag = Boolean(
+      order.payment?.transactions?.some(
+        (t: any) => t.failureCode === 'NEED_REFUND' || t.failureCode === 'NEED_CASH_REFUND'
+      )
+    );
+
     return {
       ...order,
       senderName,
       senderPhone,
       canPrepayShipping: canPrepayShipping(order),
+      collectedShippingAmount: refundSummary.collectedShippingAmount,
+      refundedShippingAmount: refundSummary.refundedOrPendingAmount,
+      refundableShippingAmount: refundSummary.refundableShippingAmount,
+      hasSuccessfulRefund: refundSummary.hasSuccessfulRefund,
+      hasPendingRefund: refundSummary.hasPendingRefund,
+      hasPendingNeedRefundFlag,
     };
   }
 
@@ -769,7 +843,15 @@ export class OrderService {
             },
           },
         },
-        payment: true,
+        payment: {
+          include: {
+            transactions: {
+              include: {
+                refunds: true,
+              },
+            },
+          },
+        },
         originFacility: {
           include: {
             facilityType: true,
@@ -989,6 +1071,9 @@ export class OrderService {
         : { orderCode: idOrCode },
       include: {
         payment: true,
+        package: {
+          select: { id: true, currentFacilityId: true },
+        },
       },
     });
 
@@ -1052,7 +1137,22 @@ export class OrderService {
       const staffScope = await getStaffFacilityScope(userId);
       staffFacilityId = staffScope.assignedFacilityId ?? staffScope.allowedFacilityIds[0] ?? null;
 
-      if (order.status === OrderStatus.PICK_FAILED && dto.status === OrderStatus.READY_FOR_PICKUP) {
+      if (
+        order.status === OrderStatus.DELIVERY_FAILED ||
+        order.status === OrderStatus.RETURNING
+      ) {
+        const physicalFacilityId =
+          order.package?.currentFacilityId ?? order.destinationFacilityId;
+        if (
+          !physicalFacilityId ||
+          !staffScope.allowedFacilityIds.includes(physicalFacilityId)
+        ) {
+          throw new ForbiddenException(
+            'Chỉ nhân viên tại bưu cục đang lưu giữ kiện hàng mới có quyền xử lý đơn giao thất bại / chuyển hoàn này',
+            'ORDER_PHYSICAL_FACILITY_FORBIDDEN'
+          );
+        }
+      } else if (order.status === OrderStatus.PICK_FAILED && dto.status === OrderStatus.READY_FOR_PICKUP) {
         if (order.originFacilityId) {
           if (!staffScope.allowedFacilityIds.includes(order.originFacilityId)) {
             throw new ForbiddenException(
@@ -1215,7 +1315,132 @@ export class OrderService {
         return { order: freshOrder, didTransition: false };
       }
 
+      // Kiểm tra quy trình xử lý tiếp theo đối với đơn DELIVERY_FAILED (giao lại tối thiểu 2 lần / khóa sau hoàn tiền)
+      if (
+        freshOrder.status === OrderStatus.DELIVERY_FAILED &&
+        (dto.status === OrderStatus.AT_HUB ||
+          dto.status === OrderStatus.RETURNING ||
+          dto.status === OrderStatus.RETURNED)
+      ) {
+        const unreturnedDeliveryStop = await tx.routeStop.findFirst({
+          where: {
+            stopType: RouteStopType.DELIVERY,
+            facilityId: null,
+            status: RouteStopStatus.FAILED,
+            route: { status: RouteStatus.IN_PROGRESS },
+            OR: [
+              { orderId: freshOrder.id },
+              { shipment: { shipmentPackages: { some: { package: { orderId: freshOrder.id } } } } },
+            ],
+          },
+          select: { id: true, route: { select: { routeCode: true } } },
+        });
+        if (unreturnedDeliveryStop) {
+          throw new BadRequestException(
+            `Kiện hàng của đơn [${freshOrder.orderCode}] vẫn đang ở trên xe tài xế (chuyến ${unreturnedDeliveryStop.route.routeCode}). Vui lòng quét QR chuyến & nhận lại kiện vào kho trước khi điều phối tiếp.`
+          );
+        }
+      }
+
+      if (
+        freshOrder.status === OrderStatus.DELIVERY_FAILED &&
+        (dto.status === OrderStatus.RETURNING || dto.status === OrderStatus.RETURNED) &&
+        !canReturnOrderFromDeliveryFailed(freshOrder.deliveryFailedCount)
+      ) {
+        throw new BadRequestException(
+          `Đơn hàng [${freshOrder.orderCode}] mới giao thất bại ${freshOrder.deliveryFailedCount}/${MAX_MANDATORY_DELIVERY_ATTEMPTS} lần. Bắt buộc cho đi giao lại đủ 2 lần (tổng ${MAX_MANDATORY_DELIVERY_ATTEMPTS} lần thất bại) mới được phép chuyển hoàn.`
+        );
+      }
+
+      if (
+        (freshOrder.status === OrderStatus.DELIVERY_FAILED ||
+          freshOrder.status === OrderStatus.PICK_FAILED ||
+          freshOrder.status === OrderStatus.RETURNING) &&
+        (dto.status === OrderStatus.AT_HUB || dto.status === OrderStatus.READY_FOR_PICKUP) &&
+        freshOrder.payment
+      ) {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${freshOrder.payment.id}))`;
+        const paymentWithTxs = await tx.orderPayment.findUnique({
+          where: { id: freshOrder.payment.id },
+          include: {
+            transactions: {
+              include: { refunds: true },
+            },
+          },
+        });
+        const hasRefundedOrPending = Boolean(
+          paymentWithTxs?.transactions?.some((t) =>
+            t.refunds.some(
+              (r) => r.refundStatus === RefundStatus.SUCCESS || r.refundStatus === RefundStatus.PENDING
+            )
+          )
+        );
+        if (hasRefundedOrPending) {
+          throw new BadRequestException(
+            `Đơn hàng [${freshOrder.orderCode}] đã hoàn tiền cho khách hàng (hoặc đang chờ cổng thanh toán hoàn), không thể cho đi giao/lấy lại. Vui lòng tạo đơn hàng mới.`
+          );
+        }
+
+        // Khi cho đi giao lại (DELIVERY_FAILED -> AT_HUB): tạm gỡ cờ NEED_REFUND / NEED_CASH_REFUND
+        // để nếu lần giao lại thành công thì isCodSettleable() không bị kẹt quyết toán COD.
+        if (freshOrder.status === OrderStatus.DELIVERY_FAILED && dto.status === OrderStatus.AT_HUB && paymentWithTxs) {
+          const flaggedTxs = paymentWithTxs.transactions.filter(
+            (t) => t.failureCode === 'NEED_REFUND' || t.failureCode === 'NEED_CASH_REFUND'
+          );
+          const nowIso = new Date().toISOString();
+          for (const flaggedTx of flaggedTxs) {
+            const oldFailureCode = flaggedTx.failureCode;
+            const prevMeta =
+              flaggedTx.providerMetadata &&
+              typeof flaggedTx.providerMetadata === 'object' &&
+              !Array.isArray(flaggedTx.providerMetadata)
+                ? (flaggedTx.providerMetadata as Record<string, any>)
+                : {};
+            const prevCleared = Array.isArray(prevMeta.refundClearedHistory)
+              ? prevMeta.refundClearedHistory
+              : [];
+
+            await tx.paymentTransaction.update({
+              where: { id: flaggedTx.id },
+              data: {
+                failureCode: null,
+                failureMessage: null,
+                providerMetadata: {
+                  ...prevMeta,
+                  needRefund: false,
+                  needCashRefund: false,
+                  refundClearedHistory: [
+                    ...prevCleared,
+                    {
+                      previousFailureCode: oldFailureCode,
+                      reason: 'REOPEN_FOR_REDELIVERY',
+                      deliveryFailedCount: freshOrder.deliveryFailedCount,
+                      clearedAt: nowIso,
+                      clearedByUserId: userId,
+                    },
+                  ],
+                },
+              },
+            });
+
+            await tx.orderPaymentAudit.create({
+              data: {
+                orderPaymentId: paymentWithTxs.id,
+                field: 'refundQueue',
+                oldValue: oldFailureCode,
+                newValue: 'CLEARED_FOR_REDELIVERY',
+                changedByUserId: userId,
+                reason: `Tạm gỡ cờ ${oldFailureCode} khi chuyển đơn ${freshOrder.orderCode} sang AT_HUB để giao lại (sau lần thất bại #${freshOrder.deliveryFailedCount}).`,
+              },
+            });
+          }
+        }
+      }
+
       const updateData: any = { status: dto.status, updatedBy: userId };
+      if (dto.status === OrderStatus.DELIVERY_FAILED) {
+        updateData.deliveryFailedCount = { increment: 1 };
+      }
       if (
         staffFacilityId &&
         !freshOrder.originFacilityId &&
@@ -1720,6 +1945,255 @@ export class OrderService {
     }
 
     return txResult.order;
+  }
+
+  /**
+   * Staff/Admin xác nhận đã hoàn tiền cước thủ công cho đơn đủ điều kiện:
+   * - Chỉ hoàn khoản cước trả trước thực thu (tuyệt đối không cộng COD)
+   * - Bắt buộc với DELIVERY_FAILED phải đạt tối thiểu 3 lần giao thất bại (hoặc đang RETURNING/RETURNED/CANCELLED/PICK_FAILED)
+   * - Ghi RefundTransaction(SUCCESS), gỡ cờ NEED_REFUND/NEED_CASH_REFUND, ghi OrderPaymentAudit
+   */
+  public async confirmManualRefund(
+    idOrCode: string,
+    dto: ManualRefundOrderDto,
+    userId: string,
+    userRoles: string[]
+  ) {
+    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(idOrCode);
+    const order = await prisma.order.findFirst({
+      where: isUuid ? { id: idOrCode } : { orderCode: idOrCode },
+      include: {
+        payment: true,
+        package: { select: { id: true, currentFacilityId: true } },
+      },
+    });
+
+    if (!order) {
+      throw new NotFoundException('Không tìm thấy đơn hàng');
+    }
+
+    if (userRoles.includes('STAFF') && !userRoles.includes('ADMIN')) {
+      const staffScope = await getStaffFacilityScope(userId);
+      if (staffScope.allowedFacilityIds.length === 0) {
+        throw new ForbiddenException('Bạn không có quyền hoàn tiền do tài khoản chưa được gán kho');
+      }
+
+      const requiredFacilityId =
+        order.status === OrderStatus.DELIVERY_FAILED ||
+        order.status === OrderStatus.RETURNING ||
+        order.status === OrderStatus.RETURNED
+          ? order.package?.currentFacilityId ?? order.destinationFacilityId
+          : order.originFacilityId ?? order.package?.currentFacilityId;
+
+      if (!requiredFacilityId || !staffScope.allowedFacilityIds.includes(requiredFacilityId)) {
+        throw new ForbiddenException(
+          'Chỉ nhân viên tại bưu cục đang quản lý/lưu giữ đơn hàng mới được xác nhận hoàn tiền thủ công',
+          'ORDER_PHYSICAL_FACILITY_FORBIDDEN'
+        );
+      }
+    }
+
+    if (!order.payment) {
+      throw new BadRequestException('Đơn hàng không có thông tin thanh toán để hoàn tiền');
+    }
+
+    return await prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${order.id}))`;
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${order.payment!.id}))`;
+
+      const freshOrder = await tx.order.findUniqueOrThrow({
+        where: { id: order.id },
+        include: {
+          payment: {
+            include: {
+              transactions: {
+                include: { refunds: true },
+              },
+            },
+          },
+        },
+      });
+
+      const eligibility = canStaffManualRefundOrder({
+        orderStatus: freshOrder.status,
+        deliveryFailedCount: freshOrder.deliveryFailedCount,
+      });
+      if (!eligibility.allowed) {
+        throw new BadRequestException(eligibility.reason || 'Đơn hàng chưa đủ điều kiện hoàn tiền');
+      }
+
+      const freshPayment = freshOrder.payment;
+      if (!freshPayment) {
+        throw new BadRequestException('Đơn hàng không có hồ sơ thanh toán');
+      }
+
+      const summary = computeRefundableShippingSummary(freshPayment);
+      if (summary.hasPendingRefund) {
+        throw new BadRequestException(
+          `Đơn hàng [${freshOrder.orderCode}] đang có giao dịch hoàn tiền chờ xử lý trên cổng ZaloPay, không thể xác nhận hoàn thủ công.`
+        );
+      }
+      if (summary.hasSuccessfulRefund || summary.refundableShippingAmount <= 0) {
+        throw new BadRequestException(
+          `Đơn hàng [${freshOrder.orderCode}] không có khoản cước trả trước nào khả dụng để hoàn (hoặc đã được hoàn tiền trước đó).`
+        );
+      }
+
+      const requestedAmount =
+        dto.amount !== undefined && dto.amount !== null
+          ? Math.round(Number(dto.amount))
+          : summary.refundableShippingAmount;
+
+      if (!Number.isFinite(requestedAmount) || requestedAmount <= 0) {
+        throw new BadRequestException('Số tiền hoàn thủ công phải lớn hơn 0 đ');
+      }
+      if (requestedAmount > summary.refundableShippingAmount) {
+        throw new BadRequestException(
+          `Số tiền hoàn (${requestedAmount.toLocaleString()} đ) vượt quá tiền cước thực thu còn lại (${summary.refundableShippingAmount.toLocaleString()} đ). Lưu ý: không hoàn COD chưa thu.`
+        );
+      }
+
+      const prepayTxs = freshPayment.transactions.filter(
+        (t) =>
+          t.transactionType === TransactionType.PREPAY_SHIPPING &&
+          t.transactionStatus === TransactionStatus.SUCCESS
+      );
+
+      let sourceTx =
+        prepayTxs.find((t) => t.gatewayProvider !== GatewayProvider.CASH) ?? prepayTxs[0];
+
+      const now = new Date();
+      const nowIso = now.toISOString();
+
+      if (!sourceTx) {
+        sourceTx = await tx.paymentTransaction.create({
+          data: {
+            orderPaymentId: freshPayment.id,
+            gatewayProvider: GatewayProvider.CASH,
+            merchantTransCode: `CASH_SHIP_${freshOrder.orderCode}`,
+            amount: summary.collectedShippingAmount,
+            shippingAmount: summary.collectedShippingAmount,
+            currency: 'VND',
+            transactionType: TransactionType.PREPAY_SHIPPING,
+            transactionStatus: TransactionStatus.SUCCESS,
+            paidAt: freshPayment.shippingCollectedAt || now,
+            collectedByDriverId: freshPayment.shippingCollectedByDriverId,
+            providerMetadata: {
+              createdForManualRefund: true,
+            },
+          },
+          include: { refunds: true },
+        });
+      }
+
+      const refCode = dto.referenceCode?.trim() || null;
+      const cleanReason = dto.reason.trim();
+      const merchantRefundCode = `MANUAL_${freshOrder.orderCode}_${Date.now()}`;
+
+      const refundRecord = await tx.refundTransaction.create({
+        data: {
+          paymentTransactionId: sourceTx.id,
+          merchantRefundCode,
+          gatewayRefundCode: refCode,
+          amount: requestedAmount,
+          reasonCode: resolveManualRefundReasonCode(freshOrder.status),
+          reason: `[Hoàn thủ công - ${dto.refundChannel}] ${cleanReason}`,
+          refundStatus: RefundStatus.SUCCESS,
+          requestedByUserId: userId,
+          refundedAt: now,
+          rawGatewayResponse: {
+            mode: 'MANUAL_STAFF_REFUND',
+            refundChannel: dto.refundChannel,
+            referenceCode: refCode,
+            refundedByUserId: userId,
+            note: cleanReason,
+          },
+        },
+      });
+
+      const allFlaggedTxs = freshPayment.transactions.filter(
+        (t) =>
+          t.id === sourceTx.id ||
+          t.failureCode === 'NEED_REFUND' ||
+          t.failureCode === 'NEED_CASH_REFUND'
+      );
+
+      for (const targetTx of allFlaggedTxs) {
+        const prevMeta =
+          targetTx.providerMetadata &&
+          typeof targetTx.providerMetadata === 'object' &&
+          !Array.isArray(targetTx.providerMetadata)
+            ? (targetTx.providerMetadata as Record<string, any>)
+            : {};
+        await tx.paymentTransaction.update({
+          where: { id: targetTx.id },
+          data: {
+            failureCode: null,
+            failureMessage: null,
+            providerMetadata: {
+              ...prevMeta,
+              needRefund: false,
+              needCashRefund: false,
+              manualRefunded: true,
+              manualRefundChannel: dto.refundChannel,
+              manualRefundCode: merchantRefundCode,
+              manualRefundReference: refCode,
+              manualRefundedAt: nowIso,
+              manualRefundedByUserId: userId,
+            },
+          },
+        });
+      }
+
+      const isFullyRefunded = requestedAmount >= summary.refundableShippingAmount;
+      const hasCollectedCod =
+        freshPayment.codCollectionStatus === CodCollectionStatus.COLLECTED ||
+        freshPayment.codCollectionStatus === CodCollectionStatus.REMITTED;
+
+      if (isFullyRefunded) {
+        await tx.orderPayment.update({
+          where: { id: freshPayment.id },
+          data: {
+            shippingPaymentStatus: PaymentStatus.REFUNDED,
+            ...(!hasCollectedCod ? { paymentStatus: PaymentStatus.REFUNDED } : {}),
+            version: { increment: 1 },
+          },
+        });
+      }
+
+      await tx.orderPaymentAudit.create({
+        data: {
+          orderPaymentId: freshPayment.id,
+          field: 'manualRefund',
+          oldValue: `${freshPayment.shippingPaymentStatus}`,
+          newValue: `MANUAL_REFUNDED (${requestedAmount} VND via ${dto.refundChannel})`,
+          changedByUserId: userId,
+          reason: `${cleanReason}${refCode ? ` [Chứng từ: ${refCode}]` : ''}`,
+        },
+      });
+
+      await tx.orderStatusHistory.create({
+        data: {
+          orderId: freshOrder.id,
+          status: freshOrder.status,
+          changedByUserId: userId,
+          reason: `Nhân viên xác nhận hoàn tiền cước thủ công ${requestedAmount.toLocaleString()} đ (${dto.refundChannel}${refCode ? ` - Mã: ${refCode}` : ''}): ${cleanReason}`,
+        },
+      });
+
+      return {
+        orderId: freshOrder.id,
+        orderCode: freshOrder.orderCode,
+        refundTransactionId: refundRecord.id,
+        merchantRefundCode,
+        refundedAmount: requestedAmount,
+        refundChannel: dto.refundChannel,
+        referenceCode: refCode,
+        shippingPaymentStatus: isFullyRefunded
+          ? PaymentStatus.REFUNDED
+          : freshPayment.shippingPaymentStatus,
+      };
+    });
   }
 
   /**
@@ -2603,11 +3077,27 @@ export class OrderService {
       throw new NotFoundException('Không tìm thấy Phân Khu Kho phù hợp');
     }
 
+    if (order.status === OrderStatus.RETURNED || order.status === OrderStatus.CANCELLED) {
+      throw new BadRequestException(
+        `Đơn hàng [${order.orderCode}] đang ở trạng thái [${order.status}], không thể phân loại vào phân khu kho đi giao.`
+      );
+    }
+
     const validationRes = await this.validatePickupHandoverForZoneScan(
       order,
       expectedRouteRef,
       zone.facilityId
     );
+
+    if (
+      !validationRes.isDeliveryReturn &&
+      order.status === OrderStatus.RETURNING &&
+      (zone.zoneCode === 'ZONE-W-LOCAL-DELIVERY' || zone.zoneCode === 'ZONE-W-PROVINCE-DISPATCH')
+    ) {
+      throw new BadRequestException(
+        `Đơn hàng [${order.orderCode}] đang chuyển hoàn (RETURNING), không thể phân loại vào khu vực xuất đi giao (${zone.zoneName}).`
+      );
+    }
 
     const activeToteCode = toteCode || `TOTE-${zone.zoneCode}-001`;
     const resolvedZone = zone;
@@ -2731,6 +3221,34 @@ export class OrderService {
         return {
           pickupHandover: deliverySync.summary,
           shouldBroadcast: deliverySync.shouldBroadcast,
+        };
+      }
+
+      // Bảo vệ trạng thái khi quét phân khu lại đối với đơn đang chuyển hoàn (RETURNING)
+      // hoặc đơn giao thất bại đã hoàn kho (DELIVERY_FAILED): tuyệt đối không ép ngược thành AT_HUB.
+      if (
+        order.status === OrderStatus.RETURNING ||
+        order.status === OrderStatus.DELIVERY_FAILED
+      ) {
+        await tx.order.update({
+          where: { id: order.id },
+          data: {
+            updatedBy: userId || undefined,
+          },
+        });
+
+        await tx.orderStatusHistory.create({
+          data: {
+            orderId: order.id,
+            status: order.status,
+            changedByUserId: userId,
+            reason: `Bưu kiện (${order.status}) đã được quét kiểm lưu tại ${resolvedZone.zoneName} (${resolvedZone.zoneCode}) - ${resolvedZone.facility?.facilityName || 'Kho trung chuyển'}`,
+          },
+        });
+
+        return {
+          pickupHandover: null,
+          shouldBroadcast: false,
         };
       }
 
@@ -2954,12 +3472,36 @@ export class OrderService {
 
     const scans = await prisma.warehouseScan.findMany({
       where: scansWhere,
-      select: { toteBagId: true, packageId: true },
+      select: {
+        toteBagId: true,
+        packageId: true,
+        package: {
+          select: {
+            order: {
+              select: { status: true },
+            },
+          },
+        },
+      },
     });
+
+    const toteStatusMap = new Map<string, string>();
+    for (const tote of dbTotes) {
+      toteStatusMap.set(tote.id, tote.status || 'OPEN');
+    }
 
     const totePackageSetMap = new Map<string, Set<string>>();
     for (const s of scans) {
       if (s.toteBagId && s.packageId) {
+        const toteStatus = toteStatusMap.get(s.toteBagId) || 'OPEN';
+        const ordStatus = s.package?.order?.status;
+        if (
+          toteStatus === 'OPEN' &&
+          ordStatus &&
+          DEPARTED_FROM_OPEN_TOTE_ORDER_STATUSES.has(ordStatus)
+        ) {
+          continue;
+        }
         if (!totePackageSetMap.has(s.toteBagId)) {
           totePackageSetMap.set(s.toteBagId, new Set());
         }
@@ -3034,10 +3576,18 @@ export class OrderService {
       },
     });
 
+    const isOpenTote = (toteObj.status || 'OPEN') === 'OPEN';
     const uniquePackages = new Map<string, any>();
 
     for (const s of scans) {
       if (!s.package) continue;
+      if (
+        isOpenTote &&
+        s.package.order?.status &&
+        DEPARTED_FROM_OPEN_TOTE_ORDER_STATUSES.has(s.package.order.status)
+      ) {
+        continue;
+      }
       const pkgCode = s.package.packageCode || s.package.order?.orderCode || 'N/A';
       if (!uniquePackages.has(pkgCode)) {
         uniquePackages.set(pkgCode, {

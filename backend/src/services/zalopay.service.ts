@@ -35,6 +35,7 @@ import {
   formatOrderStatusVi,
   PrepayShippingInitiatedBy,
 } from '../utils/payment-eligibility';
+import { canReturnOrderFromDeliveryFailed } from '../utils/delivery-recovery.util';
 
 /** Thời hạn hiệu lực phiên thanh toán ZaloPay theo loại giao dịch (Phase A.3 & PICKUP QR) */
 export const ZALOPAY_PREPAY_EXPIRE_MS = 15 * 60 * 1000;              // 15 phút (900s) cho CUSTOMER PREPAY_SHIPPING
@@ -991,6 +992,7 @@ export class ZaloPayService {
 
       const isOrderTerminalRefundable =
         currentOrderStatus === OrderStatus.CANCELLED ||
+        currentOrderStatus === OrderStatus.RETURNING ||
         currentOrderStatus === OrderStatus.RETURNED ||
         currentOrderStatus === OrderStatus.DELIVERY_FAILED;
 
@@ -1787,12 +1789,33 @@ export class ZaloPayService {
             refundStatus: { in: [RefundStatus.PENDING, RefundStatus.SUCCESS] },
           },
         },
-        orderPayment: true,
+        orderPayment: {
+          include: {
+            order: {
+              select: {
+                id: true,
+                orderCode: true,
+                status: true,
+                deliveryFailedCount: true,
+              },
+            },
+          },
+        },
       },
     });
 
     if (!transaction) {
       throw new NotFoundException('Không tìm thấy giao dịch gốc để hoàn tiền');
+    }
+
+    const linkedOrder = transaction.orderPayment?.order;
+    if (
+      linkedOrder?.status === OrderStatus.DELIVERY_FAILED &&
+      !canReturnOrderFromDeliveryFailed(linkedOrder.deliveryFailedCount)
+    ) {
+      throw new BadRequestException(
+        `Đơn hàng ${linkedOrder.orderCode} mới giao thất bại ${linkedOrder.deliveryFailedCount}/3 lần (bắt buộc giao lại đủ 2 lần). Chưa được phép hoàn tiền lúc này.`
+      );
     }
 
     if (transaction.transactionStatus !== TransactionStatus.SUCCESS) {

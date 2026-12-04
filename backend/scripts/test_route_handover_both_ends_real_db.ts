@@ -556,6 +556,16 @@ async function main() {
         'E2E-3 chưa trả kiện hoàn phải chặn confirmRouteComplete'
       );
 
+      // Khi chưa quét trả kho (đang trên xe tài xế), tab Quản lý đơn hàng (filterScope=CURRENT) chưa liệt kê là hàng trong kho
+      const beforeReturnList = await orderService.getOrders(staffUser.id, ['STAFF'], {
+        filterScope: 'CURRENT',
+        search: ord.orderCode,
+      } as any);
+      assert(
+        !beforeReturnList.orders.some((o: any) => o.id === ord.id),
+        'Trước khi kho quét nhận lại, đơn DELIVERY_FAILED trên xe CHƯA được tính vào Hàng đang ở trong kho'
+      );
+
       // Quét tại bưu cục khác (zoneB) -> chặn 400
       await expectThrows(
         () => orderService.assignPackageToZone(ord.orderCode, zoneB.id, staffUser.id, undefined, d.route.routeCode),
@@ -596,7 +606,17 @@ async function main() {
       assert(Boolean(scanRow), 'Phải tạo bản ghi WarehouseScan');
       assert(txRow?.failureCode === 'NEED_REFUND', `Hàng đợi hoàn tiền NEED_REFUND phải được giữ nguyên (got=${txRow?.failureCode})`);
 
-      recordPass('E2E-3', 'DELIVERY 1 đơn DELIVERY_FAILED', 'Chặn chốt/sai kho/thiếu QR; nhận lại kiện giữ DELIVERY_FAILED + NEED_REFUND + tự chốt chuyến');
+      // Sau khi kho quét nhận lại vào Zone -> tab Quản lý đơn hàng (filterScope=CURRENT) PHẢI thấy ngay đơn DELIVERY_FAILED này
+      const afterReturnList = await orderService.getOrders(staffUser.id, ['STAFF'], {
+        filterScope: 'CURRENT',
+        search: ord.orderCode,
+      } as any);
+      assert(
+        afterReturnList.orders.some((o: any) => o.id === ord.id),
+        'Sau khi kho quét nhận lại vào Zone, đơn DELIVERY_FAILED phải hiện trong Hàng đang ở trong kho (filterScope=CURRENT)'
+      );
+
+      recordPass('E2E-3', 'DELIVERY 1 đơn DELIVERY_FAILED', 'Chặn chốt/sai kho/thiếu QR; nhận lại kiện giữ DELIVERY_FAILED + hiện CURRENT + NEED_REFUND + tự chốt chuyến');
     }
 
     // =========================================================================

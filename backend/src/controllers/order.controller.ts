@@ -110,6 +110,21 @@ export class OrderController {
     }
   };
 
+  public manualRefund = async (req: RequestWithUser, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const userId = req.user?.id!;
+      const roles = req.user?.roles || [];
+      const result = await this.orderService.confirmManualRefund(req.params.id, req.body, userId, roles);
+      res.status(200).json({
+        success: true,
+        message: 'Xác nhận hoàn tiền cước thủ công thành công',
+        data: result,
+      });
+    } catch (error) {
+      next(error);
+    }
+  };
+
   public uploadProofPhoto = async (req: RequestWithUser, res: Response, next: NextFunction): Promise<void> => {
     try {
       const idOrCode = req.params.id;
