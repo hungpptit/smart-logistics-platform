@@ -7,21 +7,43 @@ export interface CodRemittanceOrder {
   receiverPhone: string;
   deliveryAddressText?: string;
   amount: number | string;
+  codAmount?: number | string;
+  shippingAmount?: number | string;
+  includesCod?: boolean;
+  includesShipping?: boolean;
+  isLegacyItem?: boolean;
+  expectedCodAmount?: number | string;
+  expectedShippingAmount?: number | string;
+  feePayer?: string;
+  shippingPaymentTiming?: string;
   finalCodAmount?: number | string;
   actualCodCollected?: number | string | null;
   codCollectionNote?: string | null;
-  codCollectionStatus?: string;
+  codCollectionStatus?: string | null;
   codCollectedAt?: string | null;
+  finalShippingFee?: number | string;
+  finalInsuranceFee?: number | string;
+  actualShippingCollected?: number | string | null;
+  shippingCollectionNote?: string | null;
+  shippingCollectionStatus?: string | null;
+  shippingCollectedAt?: string | null;
 }
 
 export interface CodRemittanceItem {
   id: string;
   orderPaymentId: string;
+  amount?: number | string;
+  codAmount?: number | string;
+  shippingAmount?: number | string;
   orderPayment?: {
     id: string;
     finalCodAmount: number | string;
     actualCodCollected?: number | string | null;
     codCollectionNote?: string | null;
+    finalShippingFee?: number | string;
+    finalInsuranceFee?: number | string;
+    actualShippingCollected?: number | string | null;
+    shippingCollectionNote?: string | null;
     order: {
       id: string;
       orderCode: string;
@@ -39,6 +61,8 @@ export interface CodRemittance {
   shipperId: string;
   facilityId: string;
   expectedAmount: number | string;
+  codAmount?: number | string;
+  shippingAmount?: number | string;
   actualAmount?: number | string | null;
   difference?: number | string | null;
   status: 'PENDING' | 'CONFIRMED' | 'REJECTED';
