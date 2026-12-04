@@ -1,7 +1,10 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:latlong2/latlong.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 import 'package:velocity_mobile/screens/driver/widgets/finish_route_card.dart';
+import 'package:velocity_mobile/screens/driver/widgets/map_preview_card.dart';
 import 'package:velocity_mobile/screens/driver/widgets/route_handover_qr_dialog.dart';
 
 void main() {
@@ -100,6 +103,141 @@ void main() {
 
       expect(find.text('CHỐT HOÀN THÀNH CHUYẾN ĐI'), findsOneWidget);
       expect(find.text('CHỜ KHO KIỂM ĐẾM BÀN GIAO'), findsNothing);
+    });
+
+    testWidgets(
+        'PICKUP 100% failed (requiredHandoverCount == 0) shows complete button instead of waiting card',
+        (tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: FinishRouteCard(
+              isDutyLoading: false,
+              isFinished: false,
+              isPickupHandover: true,
+              handedOverCount: 0,
+              requiredHandoverCount: 0,
+              pendingOrderCodes: const [],
+              onFinish: () {},
+            ),
+          ),
+        ),
+      );
+
+      expect(find.text('CHỐT HOÀN THÀNH CHUYẾN ĐI'), findsOneWidget);
+      expect(find.text('CHỜ KHO KIỂM ĐẾM BÀN GIAO'), findsNothing);
+    });
+
+    testWidgets(
+        'DELIVERY_RETURN waiting handover hides complete button, shows return QR copy, and opens MÃ QR HOÀN HÀNG VỀ KHO',
+        (tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => FinishRouteCard(
+                isDutyLoading: false,
+                isFinished: false,
+                isPickupHandover: false,
+                isDeliveryReturnHandover: true,
+                handedOverCount: 0,
+                requiredHandoverCount: 1,
+                pendingOrderCodes: const ['ORD-DEL-FAIL-1'],
+                onFinish: () {},
+                onRefreshStatus: () {},
+                onShowRouteQr: () => RouteHandoverQrDialog.show(
+                  context,
+                  routeCode: 'RT-DEL-FAIL-1',
+                  handedOverCount: 0,
+                  requiredHandoverCount: 1,
+                  pendingOrderCodes: const ['ORD-DEL-FAIL-1'],
+                  isDeliveryReturn: true,
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      expect(find.text('CHỜ KHO KIỂM ĐẾM NHẬN HÀNG HOÀN'), findsOneWidget);
+      expect(find.text('0 / 1 kiện đã trả kho'), findsOneWidget);
+      expect(find.text('Kiện giao thất bại cần trả kho:'), findsOneWidget);
+      expect(find.text('ORD-DEL-FAIL-1'), findsOneWidget);
+      expect(find.text('CHỐT HOÀN THÀNH CHUYẾN ĐI'), findsNothing);
+
+      await tester.tap(find.text('HIỆN MÃ QR CHUYẾN'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('MÃ QR HOÀN HÀNG VỀ KHO'), findsOneWidget);
+      expect(find.text('RT-DEL-FAIL-1'), findsOneWidget);
+      expect(find.byType(QrImageView), findsOneWidget);
+    });
+  });
+
+  group('MapPreviewCard needsReturnToHub behavior', () {
+    final stopsCompleted = [
+      <String, dynamic>{
+        'id': 'st-1',
+        'orderCode': 'ORD-MAP-1',
+        'status': 'LẤY THẤT BẠI',
+        'isCheckedIn': true,
+        'latitude': 10.84,
+        'longitude': 106.78,
+        'address': '10 Lê Văn Việt',
+      },
+    ];
+
+    testWidgets('hides Về bưu cục button when allCompleted && needsReturnToHub = false',
+        (tester) async {
+      final controller = MapController();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: MapPreviewCard(
+              mapController: controller,
+              currentLocation: const LatLng(10.84, 106.78),
+              stops: stopsCompleted,
+              roadPolylinePoints: const [],
+              onStartNavigation: () {},
+              isRouteStarted: true,
+              needsReturnToHub: false,
+            ),
+          ),
+        ),
+      );
+
+      expect(find.text('Đã hoàn thành các điểm dừng'), findsOneWidget);
+      expect(find.text('Không có kiện hàng cần quay về bưu cục'), findsOneWidget);
+      expect(find.text('Về bưu cục'), findsNothing);
+    });
+
+    testWidgets('shows delivery return banner and Về bưu cục button when needsReturnToHub = true & isDeliveryReturn = true',
+        (tester) async {
+      final controller = MapController();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: MapPreviewCard(
+              mapController: controller,
+              currentLocation: const LatLng(10.84, 106.78),
+              stops: [
+                {
+                  ...stopsCompleted.first,
+                  'status': 'GIAO THẤT BẠI',
+                },
+              ],
+              roadPolylinePoints: const [],
+              onStartNavigation: () {},
+              isRouteStarted: true,
+              needsReturnToHub: true,
+              isDeliveryReturn: true,
+            ),
+          ),
+        ),
+      );
+
+      expect(find.text('Quay về Bưu cục trả hàng giao thất bại'), findsOneWidget);
+      expect(find.text('Về bưu cục'), findsOneWidget);
     });
   });
 }

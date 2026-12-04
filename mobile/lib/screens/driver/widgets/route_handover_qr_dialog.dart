@@ -10,6 +10,7 @@ class RouteHandoverQrDialog extends StatelessWidget {
   final int requiredHandoverCount;
   final List<String> pendingOrderCodes;
   final VoidCallback? onRefresh;
+  final bool isDeliveryReturn;
 
   const RouteHandoverQrDialog({
     super.key,
@@ -18,6 +19,7 @@ class RouteHandoverQrDialog extends StatelessWidget {
     required this.requiredHandoverCount,
     this.pendingOrderCodes = const [],
     this.onRefresh,
+    this.isDeliveryReturn = false,
   });
 
   static Future<void> show(
@@ -27,6 +29,7 @@ class RouteHandoverQrDialog extends StatelessWidget {
     required int requiredHandoverCount,
     List<String> pendingOrderCodes = const [],
     VoidCallback? onRefresh,
+    bool isDeliveryReturn = false,
   }) {
     return showDialog<void>(
       context: context,
@@ -36,6 +39,7 @@ class RouteHandoverQrDialog extends StatelessWidget {
         requiredHandoverCount: requiredHandoverCount,
         pendingOrderCodes: pendingOrderCodes,
         onRefresh: onRefresh,
+        isDeliveryReturn: isDeliveryReturn,
       ),
     );
   }
@@ -69,10 +73,12 @@ class RouteHandoverQrDialog extends StatelessWidget {
                     ),
                   ),
                   const SizedBox(width: 10),
-                  const Expanded(
+                  Expanded(
                     child: Text(
-                      'MÃ QR BÀN GIAO VỀ KHO',
-                      style: TextStyle(
+                      isDeliveryReturn
+                          ? 'MÃ QR HOÀN HÀNG VỀ KHO'
+                          : 'MÃ QR BÀN GIAO VỀ KHO',
+                      style: const TextStyle(
                         fontWeight: FontWeight.w900,
                         fontSize: 15,
                         color: Color(0xFF0F172A),
@@ -88,10 +94,12 @@ class RouteHandoverQrDialog extends StatelessWidget {
                 ],
               ),
               const SizedBox(height: 10),
-              const Text(
-                'Đưa mã QR chuyến dưới đây để nhân viên kho mở đúng danh sách đơn của bạn, sau đó quét từng bưu kiện để nhập kho & phân loại.',
+              Text(
+                isDeliveryReturn
+                    ? 'Đưa mã QR chuyến dưới đây để nhân viên kho mở phiên nhận hàng hoàn, sau đó quét từng kiện giao thất bại để nhận lại vào kho.'
+                    : 'Đưa mã QR chuyến dưới đây để nhân viên kho mở đúng danh sách đơn của bạn, sau đó quét từng bưu kiện để nhập kho & phân loại.',
                 textAlign: TextAlign.center,
-                style: TextStyle(
+                style: const TextStyle(
                   fontSize: 12,
                   color: Color(0xFF475569),
                   height: 1.4,
@@ -169,7 +177,9 @@ class RouteHandoverQrDialog extends StatelessWidget {
                         const SizedBox(width: 6),
                         Flexible(
                           child: Text(
-                            'Kho đã kiểm đếm: $handedOverCount / $requiredHandoverCount kiện',
+                            isDeliveryReturn
+                                ? 'Kho đã nhận lại: $handedOverCount / $requiredHandoverCount kiện'
+                                : 'Kho đã kiểm đếm: $handedOverCount / $requiredHandoverCount kiện',
                             style: TextStyle(
                               fontWeight: FontWeight.w800,
                               fontSize: 12.5,

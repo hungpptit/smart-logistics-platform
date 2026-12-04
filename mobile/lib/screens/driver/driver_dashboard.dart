@@ -298,6 +298,12 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
                   hasPickupStop &&
                   _isRouteStarted;
 
+              final bool isLastMileDeliveryStarted =
+                  !_isLinehaulDriverProfile &&
+                  !isLinehaul &&
+                  !hasPickupStop &&
+                  _isRouteStarted;
+
               if (isLastMilePickupStarted && _activeRouteId != null) {
                 final bool allStopsCheckedIn = mappedStops.every(
                   (s) =>
@@ -308,6 +314,24 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
                 );
                 final progress = computePickupHandoverProgress(mappedStops);
                 if (allStopsCheckedIn && !progress.allHandedOver) {
+                  _awaitingHandoverRouteId = _activeRouteId;
+                } else if (progress.allHandedOver &&
+                    _awaitingHandoverRouteId == _activeRouteId) {
+                  _awaitingHandoverRouteId = null;
+                }
+              } else if (isLastMileDeliveryStarted && _activeRouteId != null) {
+                final bool allDeliveryStopsDone = mappedStops.every(
+                  (s) =>
+                      s['isCheckedIn'] == true ||
+                      s['status'] == 'ĐÃ GIAO' ||
+                      s['status'] == 'GIAO THẤT BẠI' ||
+                      s['status'] == 'THẤT BẠI' ||
+                      s['status'] == 'THAT BAI' ||
+                      s['status'] == 'ĐÃ HỦY',
+                );
+                final delivProgress =
+                    computeDeliveryReturnProgress(mappedStops);
+                if (allDeliveryStopsDone && !delivProgress.allReturned) {
                   _awaitingHandoverRouteId = _activeRouteId;
                 }
               }
@@ -659,6 +683,10 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
           return s['isCheckedIn'] == true ||
               s['status'] == 'DA GIAO' ||
               s['status'] == 'ĐÃ GIAO' ||
+              s['status'] == 'GIAO THẤT BẠI' ||
+              s['status'] == 'THẤT BẠI' ||
+              s['status'] == 'THAT BAI' ||
+              s['status'] == 'ĐÃ HỦY' ||
               s['status'] == 'COMPLETED';
         });
 
@@ -774,17 +802,26 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
             stop['stopType'] == 'PICKUP' || stop['isPickup'] == true;
         _discardPendingStopDraft(stop);
         setState(() {
+          stop['isCheckedIn'] = true;
+          stop['stopStatus'] = 'FAILED';
           if (isPickupStop) {
-            stop['isCheckedIn'] = true;
             stop['status'] = 'LẤY THẤT BẠI';
             stop['orderStatus'] = 'PICK_FAILED';
             if (!_isLinehaulDriverProfile &&
                 !_isLinehaulRoute &&
                 _activeRouteId != null) {
-              _awaitingHandoverRouteId = _activeRouteId;
+              final progress = computePickupHandoverProgress(_driverStops);
+              _awaitingHandoverRouteId =
+                  progress.allHandedOver ? null : _activeRouteId;
             }
           } else {
-            stop['status'] = 'THAT BAI';
+            stop['status'] = 'GIAO THẤT BẠI';
+            stop['orderStatus'] = 'DELIVERY_FAILED';
+            if (!_isLinehaulDriverProfile &&
+                !_isLinehaulRoute &&
+                _activeRouteId != null) {
+              _awaitingHandoverRouteId = _activeRouteId;
+            }
           }
           stop['isActive'] = false;
           final currentIndex = stop['index'] as int;
@@ -1446,6 +1483,10 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
           return s['isCheckedIn'] == true ||
               s['status'] == 'DA GIAO' ||
               s['status'] == 'ĐÃ GIAO' ||
+              s['status'] == 'GIAO THẤT BẠI' ||
+              s['status'] == 'THẤT BẠI' ||
+              s['status'] == 'THAT BAI' ||
+              s['status'] == 'ĐÃ HỦY' ||
               s['status'] == 'COMPLETED';
         });
 
@@ -1465,10 +1506,30 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
     final bool isLastMilePickupRoute =
         isPickupRoute && !_isLinehaulRoute && !_isLinehaulDriverProfile;
 
+    final bool isLastMileDeliveryRoute = !isPickupRoute &&
+        !_isLinehaulRoute &&
+        !_isLinehaulDriverProfile &&
+        _driverStops.isNotEmpty;
+
     final PickupHandoverProgress? pickupHandoverProgress =
         (isLastMilePickupRoute && allCompleted)
             ? computePickupHandoverProgress(_driverStops)
             : null;
+
+    final DeliveryReturnProgress? deliveryReturnProgress =
+        (isLastMileDeliveryRoute && allCompleted)
+            ? computeDeliveryReturnProgress(_driverStops)
+            : null;
+
+    final bool needsReturnToHub = (_isLinehaulDriverProfile || _isLinehaulRoute)
+        ? true
+        : isLastMilePickupRoute
+            ? (pickupHandoverProgress != null &&
+                !pickupHandoverProgress.allHandedOver)
+            : isLastMileDeliveryRoute
+                ? (deliveryReturnProgress != null &&
+                    !deliveryReturnProgress.allReturned)
+                : false;
 
     final bool showPickupAssignmentBanner = !effectiveRouteStarted &&
         _activeRouteCode != null &&
@@ -1574,10 +1635,17 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
                   isFinished: _isRouteFinished,
                   onFinish: _handleFinishRouteAndShift,
                   isPickupHandover: isLastMilePickupRoute,
-                  handedOverCount: pickupHandoverProgress?.handedOverCount ?? 0,
-                  requiredHandoverCount: pickupHandoverProgress?.requiredCount ?? 0,
-                  pendingOrderCodes: pickupHandoverProgress?.pendingOrderCodes ?? const [],
-                  onShowRouteQr: isLastMilePickupRoute
+                  isDeliveryReturnHandover: isLastMileDeliveryRoute,
+                  handedOverCount: isLastMileDeliveryRoute
+                      ? (deliveryReturnProgress?.returnedCount ?? 0)
+                      : (pickupHandoverProgress?.handedOverCount ?? 0),
+                  requiredHandoverCount: isLastMileDeliveryRoute
+                      ? (deliveryReturnProgress?.requiredCount ?? 0)
+                      : (pickupHandoverProgress?.requiredCount ?? 0),
+                  pendingOrderCodes: isLastMileDeliveryRoute
+                      ? (deliveryReturnProgress?.pendingOrderCodes ?? const [])
+                      : (pickupHandoverProgress?.pendingOrderCodes ?? const []),
+                  onShowRouteQr: (isLastMilePickupRoute || isLastMileDeliveryRoute)
                       ? () {
                           final routeCodeDisplay =
                               _activeRouteCode ?? _activeRouteId ?? '';
@@ -1585,19 +1653,24 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
                           RouteHandoverQrDialog.show(
                             context,
                             routeCode: routeCodeDisplay,
-                            handedOverCount:
-                                pickupHandoverProgress?.handedOverCount ?? 0,
-                            requiredHandoverCount:
-                                pickupHandoverProgress?.requiredCount ?? 0,
-                            pendingOrderCodes:
-                                pickupHandoverProgress?.pendingOrderCodes ??
-                                    const [],
+                            handedOverCount: isLastMileDeliveryRoute
+                                ? (deliveryReturnProgress?.returnedCount ?? 0)
+                                : (pickupHandoverProgress?.handedOverCount ?? 0),
+                            requiredHandoverCount: isLastMileDeliveryRoute
+                                ? (deliveryReturnProgress?.requiredCount ?? 0)
+                                : (pickupHandoverProgress?.requiredCount ?? 0),
+                            pendingOrderCodes: isLastMileDeliveryRoute
+                                ? (deliveryReturnProgress?.pendingOrderCodes ??
+                                    const [])
+                                : (pickupHandoverProgress?.pendingOrderCodes ??
+                                    const []),
+                            isDeliveryReturn: isLastMileDeliveryRoute,
                             onRefresh: () =>
                                 _initSocketAndFetchRoutes(force: true),
                           );
                         }
                       : null,
-                  onRefreshStatus: isLastMilePickupRoute
+                  onRefreshStatus: (isLastMilePickupRoute || isLastMileDeliveryRoute)
                       ? () => _initSocketAndFetchRoutes(force: true)
                       : null,
                 ),
@@ -1611,6 +1684,8 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
                 onStartNavigation: _startNavigation,
                 isRouteStarted: effectiveRouteStarted,
                 isLinehaul: _isLinehaulDriverProfile || _isLinehaulRoute,
+                needsReturnToHub: needsReturnToHub,
+                isDeliveryReturn: isLastMileDeliveryRoute,
               ),
               const SizedBox(height: 24.0),
 

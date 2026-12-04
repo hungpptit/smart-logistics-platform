@@ -14,7 +14,12 @@ import { BadRequestException, NotFoundException } from '../../middlewares/error.
 import { getTrackingGateway } from '../../gateways/tracking.gateway';
 import { OrderStatus, RouteStatus, RouteStopStatus, RouteStopType, DriverEmploymentStatus, TransferStatus, DispatchTaskStatus } from '@prisma/client';
 import { selectBatchDrivers, DriverRole } from './express_insertion';
-import { evaluatePickupRouteHandover, isLastMilePickupStop } from '../../utils/pickup-handover.util';
+import {
+  evaluateDeliveryReturnHandover,
+  evaluatePickupRouteHandover,
+  isLastMileDeliveryStop,
+  isLastMilePickupStop,
+} from '../../utils/pickup-handover.util';
 
 export class RoutingService {
   private kmeansService = new KMeansService();
@@ -1435,6 +1440,25 @@ export class RoutingService {
                 status: true,
               },
             },
+            shipment: {
+              include: {
+                shipmentPackages: {
+                  include: {
+                    package: {
+                      select: {
+                        order: {
+                          select: {
+                            id: true,
+                            orderCode: true,
+                            status: true,
+                          },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            },
           },
         },
       },
@@ -1444,10 +1468,15 @@ export class RoutingService {
       throw new NotFoundException('Không tìm thấy lộ trình / chuyến đi này');
     }
 
-    // Chuyến Lấy hàng chặng cuối (PICKUP): bắt buộc kho phải quét kiểm đếm nhập kho tất cả kiện hợp lệ trước khi chốt COMPLETED
+    // Chuyến Lấy hàng chặng cuối (PICKUP): bắt buộc xử lý xong tất cả điểm dừng và kho quét đủ các kiện lấy thành công (miễn đơn PICK_FAILED / stop FAILED)
     const hasLastMilePickupStops = route.stops.some(isLastMilePickupStop);
     if (hasLastMilePickupStops) {
-      const { missingOrderCodes } = evaluatePickupRouteHandover(route.stops);
+      const { unfinishedOrderCodes, missingOrderCodes } = evaluatePickupRouteHandover(route.stops);
+      if (unfinishedOrderCodes.length > 0) {
+        throw new BadRequestException(
+          `Chưa thể hoàn thành chuyến [${route.routeCode}] do còn ${unfinishedOrderCodes.length} điểm lấy hàng chưa xử lý xong: ${unfinishedOrderCodes.join(', ')}`
+        );
+      }
       if (missingOrderCodes.length > 0) {
         throw new BadRequestException(
           `Chưa thể hoàn thành chuyến [${route.routeCode}] do còn ${missingOrderCodes.length} đơn chưa được nhân viên kho quét nhập kho & phân loại: ${missingOrderCodes.join(', ')}`
@@ -1455,9 +1484,28 @@ export class RoutingService {
       }
     }
 
-    // 1. Mark all route stops as DEPARTED
+    // Chuyến Giao hàng chặng cuối (DELIVERY): bắt buộc xử lý hết các điểm dừng và mang các kiện DELIVERY_FAILED về bưu cục để kho quét nhận lại
+    const hasLastMileDeliveryStops = route.stops.some(isLastMileDeliveryStop);
+    if (hasLastMileDeliveryStops) {
+      const { unfinishedOrderCodes, missingReturnOrderCodes } = evaluateDeliveryReturnHandover(route.stops);
+      if (unfinishedOrderCodes.length > 0) {
+        throw new BadRequestException(
+          `Chưa thể hoàn thành chuyến [${route.routeCode}] do còn ${unfinishedOrderCodes.length} điểm giao hàng chưa hoàn tất: ${unfinishedOrderCodes.join(', ')}`
+        );
+      }
+      if (missingReturnOrderCodes.length > 0) {
+        throw new BadRequestException(
+          `Chưa thể hoàn thành chuyến [${route.routeCode}] do còn ${missingReturnOrderCodes.length} kiện giao thất bại chưa được mang về bưu cục để nhân viên kho quét nhận lại: ${missingReturnOrderCodes.join(', ')}`
+        );
+      }
+    }
+
+    // 1. Mark non-FAILED route stops as DEPARTED (giữ nguyên trạng thái FAILED cho các điểm dừng lấy hàng thất bại)
     await prisma.routeStop.updateMany({
-      where: { routeId: route.id },
+      where: {
+        routeId: route.id,
+        status: { not: RouteStopStatus.FAILED },
+      },
       data: { status: RouteStopStatus.DEPARTED },
     });
 

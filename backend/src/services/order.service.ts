@@ -8,7 +8,10 @@ import { resolveAddressDetails } from '../utils/address-resolver';
 import { getTrackingGateway } from '../gateways/tracking.gateway';
 import { buildOrderRouteChecklist } from './routing/order_route_checklist.service';
 import {
+  evaluateDeliveryReturnHandover,
   evaluatePickupRouteHandover,
+  isLastMileDeliveryStop,
+  isLastMilePickupStop,
   PICKUP_WAITING_INITIAL_STATUSES,
   UNPICKED_BLOCKED_STATUSES,
 } from '../utils/pickup-handover.util';
@@ -1528,8 +1531,23 @@ export class OrderService {
 
       // If order is completed/picked up/delivered, update linked RouteStops and check if Route is completed
       if (['PICKED_UP', 'DELIVERED', 'COMPLETED', 'ARRIVED_ORIGIN_FACILITY'].includes(dto.status)) {
+        const expectedSuccessStopType =
+          dto.status === 'PICKED_UP' || dto.status === 'ARRIVED_ORIGIN_FACILITY'
+            ? RouteStopType.PICKUP
+            : dto.status === 'DELIVERED'
+              ? RouteStopType.DELIVERY
+              : undefined;
+
         const linkedStops = await tx.routeStop.findMany({
           where: {
+            ...(expectedSuccessStopType ? { stopType: expectedSuccessStopType } : {}),
+            status: { not: RouteStopStatus.FAILED },
+            route: {
+              status: { notIn: [RouteStatus.COMPLETED, RouteStatus.CANCELLED] },
+              ...(callerDriverStaffId
+                ? { driverVehicleAssignment: { driverId: callerDriverStaffId } }
+                : {}),
+            },
             OR: [
               { orderId: order.id },
               {
@@ -1635,8 +1653,18 @@ export class OrderService {
           // Route status will be explicitly set to COMPLETED when the driver taps 'CHỐT HOÀN THÀNH CHUYẾN ĐI' via routing.service confirmRouteComplete
         }
       } else if (['PICK_FAILED', 'DELIVERY_FAILED'].includes(dto.status)) {
+        const targetFailedStopType =
+          dto.status === 'PICK_FAILED' ? RouteStopType.PICKUP : RouteStopType.DELIVERY;
         const linkedStops = await tx.routeStop.findMany({
           where: {
+            stopType: targetFailedStopType,
+            facilityId: null,
+            route: {
+              status: { in: [RouteStatus.IN_PROGRESS, RouteStatus.ASSIGNED, RouteStatus.PLANNED] },
+              ...(callerDriverStaffId
+                ? { driverVehicleAssignment: { driverId: callerDriverStaffId } }
+                : {}),
+            },
             OR: [
               { orderId: order.id },
               {
@@ -1684,6 +1712,11 @@ export class OrderService {
       if (syncResult.shouldBroadcast) {
         getTrackingGateway()?.broadcastRoutesUpdated();
       }
+    } else if (
+      txResult.didTransition &&
+      (dto.status === OrderStatus.PICK_FAILED || dto.status === OrderStatus.DELIVERY_FAILED)
+    ) {
+      getTrackingGateway()?.broadcastRoutesUpdated();
     }
 
     return txResult.order;
@@ -1882,12 +1915,15 @@ export class OrderService {
   }
 
   /**
-   * Kiểm tra an toàn trước khi cho phép quét nhập kho & phân loại bưu kiện:
-   * - Chặn đơn shipper chưa lấy thành công (PICKUP_ASSIGNED, PICKING, PICK_FAILED, CANCELLED, hoặc PICKUP đang CREATED/READY_FOR_PICKUP)
-   * - Chặn đơn thuộc chuyến PICKUP chưa bắt đầu chạy
-   * - Chặn quét nhầm ở bưu cục khác với startFacilityId của chuyến hoặc originFacilityId ban đầu
-   * - Nếu đang khóa đối soát theo chuyến (expectedRouteRef), chặn quét nhầm hàng của shipper khác hoặc ngoài chuyến
-   * - Bắt buộc quét QR chuyến trên app của tài xế khi đơn đang ở trạng thái PICKED_UP thuộc chuyến PICKUP đang chạy
+   * Kiểm tra an toàn trước khi cho phép quét nhập kho & phân loại bưu kiện (hỗ trợ cả 2 đầu):
+   * 1) Bàn giao chuyến LẤY HÀNG (`PICKUP`):
+   *    - Chặn đơn shipper chưa lấy thành công (`PICKUP_ASSIGNED`, `PICKING`, `PICK_FAILED`, `CANCELLED`, `CREATED`, `READY_FOR_PICKUP`)
+   *    - Bỏ qua stop đã `FAILED` trên chuyến cũ để không kẹt đơn đã gán lại sang chuyến mới
+   *    - Chặn sai bưu cục hoặc nhầm tài xế, bắt buộc quét QR chuyến trên app tài xế
+   * 2) Hoàn kho kiện GIAO THẤT BẠI (`DELIVERY_FAILED`):
+   *    - Bắt buộc đúng bưu cục xuất giao (`route.startFacilityId`)
+   *    - Bắt buộc quét QR chuyến `DELIVERY` (`expectedRouteRef`) trước khi quét kiện `DELIVERY_FAILED`
+   *    - Chặn quét nhầm đơn đã `DELIVERED` trong phiên đối soát hoàn kho chuyến `DELIVERY`
    */
   private async validatePickupHandoverForZoneScan(
     order: {
@@ -1899,12 +1935,214 @@ export class OrderService {
     },
     expectedRouteRef?: string,
     targetZoneFacilityId?: string | null
-  ): Promise<void> {
+  ): Promise<{ isDeliveryReturn: boolean; targetRouteId?: string }> {
+    const trimmedRouteRef = expectedRouteRef?.trim();
+
+    // A. Kiểm tra các điểm giao thất bại (DELIVERY + FAILED) chưa hoàn kho trên chuyến đang chạy
+    const activeFailedDeliveryStops = await prisma.routeStop.findMany({
+      where: {
+        stopType: 'DELIVERY',
+        facilityId: null,
+        status: RouteStopStatus.FAILED,
+        route: { status: RouteStatus.IN_PROGRESS },
+        OR: [
+          { orderId: order.id },
+          {
+            shipment: {
+              shipmentPackages: {
+                some: { package: { orderId: order.id } },
+              },
+            },
+          },
+        ],
+      },
+      include: {
+        route: {
+          include: {
+            startFacility: {
+              select: { id: true, facilityName: true, facilityCode: true },
+            },
+            driverVehicleAssignment: {
+              include: {
+                driver: {
+                  select: { fullName: true, employeeCode: true },
+                },
+              },
+            },
+          },
+        },
+      },
+    });
+
+    const primaryFailedDeliveryStop = activeFailedDeliveryStops[0];
+    const deliveryDriver = primaryFailedDeliveryStop?.route?.driverVehicleAssignment?.driver;
+    const deliveryDriverLabel = deliveryDriver
+      ? `${deliveryDriver.fullName} (${deliveryDriver.employeeCode})`
+      : 'Shipper giao hàng';
+
+    // Nếu người dùng truyền expectedRouteRef: kiểm tra trước xem đây là phiên đối soát chuyến PICKUP hay chuyến DELIVERY hoàn kho
+    if (trimmedRouteRef) {
+      const isRefUuid =
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(trimmedRouteRef);
+      const targetRoute = await prisma.route.findFirst({
+        where: isRefUuid
+          ? { OR: [{ id: trimmedRouteRef }, { routeCode: trimmedRouteRef }] }
+          : { routeCode: trimmedRouteRef },
+        include: {
+          startFacility: {
+            select: { id: true, facilityName: true },
+          },
+          stops: {
+            select: {
+              id: true,
+              orderId: true,
+              stopType: true,
+              status: true,
+              facilityId: true,
+              shipment: {
+                select: {
+                  shipmentPackages: {
+                    select: {
+                      package: { select: { orderId: true } },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      });
+
+      if (!targetRoute) {
+        throw new NotFoundException(`Không tìm thấy chuyến [${trimmedRouteRef}] để đối soát.`);
+      }
+      if (
+        targetZoneFacilityId &&
+        targetRoute.startFacilityId &&
+        targetRoute.startFacilityId !== targetZoneFacilityId
+      ) {
+        throw new BadRequestException(
+          `Cảnh báo sai bưu cục! Chuyến đối soát [${targetRoute.routeCode}] thuộc về [${targetRoute.startFacility?.facilityName || 'bưu cục khác'}], KHÔNG khớp với phân khu kho vừa chọn!`
+        );
+      }
+      if (targetRoute.status !== RouteStatus.IN_PROGRESS) {
+        throw new BadRequestException(
+          `Chuyến [${targetRoute.routeCode}] không còn ở trạng thái đang bàn giao (${targetRoute.status}).`
+        );
+      }
+
+      const isDeliveryRouteSession =
+        targetRoute.stops.some((s) => isLastMileDeliveryStop(s as any)) &&
+        !targetRoute.stops.some((s) => isLastMilePickupStop(s));
+
+      if (isDeliveryRouteSession) {
+        const matchingDeliveryStop = targetRoute.stops.find((s) => {
+          if (s.stopType !== 'DELIVERY' || s.facilityId) return false;
+          if (s.orderId === order.id) return true;
+          return Boolean(
+            s.shipment?.shipmentPackages?.some((sp) => sp.package?.orderId === order.id)
+          );
+        });
+
+        if (!matchingDeliveryStop) {
+          if (primaryFailedDeliveryStop && primaryFailedDeliveryStop.route.id !== targetRoute.id) {
+            throw new BadRequestException(
+              `Cảnh báo nhầm shipper! Bưu kiện hoàn [${order.orderCode}] đang thuộc chuyến của ${deliveryDriverLabel}, KHÔNG thuộc chuyến đang đối soát [${targetRoute.routeCode}].`
+            );
+          }
+          throw new BadRequestException(
+            `Bưu kiện [${order.orderCode}] không nằm trong danh sách đơn của chuyến giao hàng [${targetRoute.routeCode}] đang đối soát.`
+          );
+        }
+
+        if (
+          order.status === OrderStatus.DELIVERED ||
+          order.status === OrderStatus.COMPLETED
+        ) {
+          throw new BadRequestException(
+            `Đơn [${order.orderCode}] đã giao thành công cho khách, KHÔNG thuộc danh sách kiện giao thất bại cần hoàn kho của chuyến [${targetRoute.routeCode}]!`
+          );
+        }
+
+        if (
+          matchingDeliveryStop.status === RouteStopStatus.DEPARTED &&
+          order.status === OrderStatus.DELIVERY_FAILED
+        ) {
+          throw new BadRequestException(
+            `Bưu kiện giao thất bại [${order.orderCode}] đã được quét nhận lại vào kho trước đó!`
+          );
+        }
+
+        if (
+          order.status !== OrderStatus.DELIVERY_FAILED &&
+          matchingDeliveryStop.status !== RouteStopStatus.FAILED
+        ) {
+          throw new BadRequestException(
+            `Đơn [${order.orderCode}] chưa được tài xế xác nhận giao thất bại (trạng thái hiện tại: ${order.status}), không thể quét hoàn kho!`
+          );
+        }
+
+        return { isDeliveryReturn: true, targetRouteId: targetRoute.id };
+      }
+
+      // Phiên đối soát chuyến PICKUP
+      const matchingPickupStop = targetRoute.stops.find(
+        (s) => s.stopType === 'PICKUP' && s.orderId === order.id && !s.facilityId
+      );
+
+      if (!matchingPickupStop) {
+        throw new BadRequestException(
+          `Bưu kiện [${order.orderCode}] không nằm trong danh sách đơn của chuyến lấy hàng [${targetRoute.routeCode}] đang đối soát. Hãy đóng phiên đối soát nếu muốn phân loại đơn khác.`
+        );
+      }
+
+      if (matchingPickupStop.status === RouteStopStatus.FAILED) {
+        throw new BadRequestException(
+          `Đơn [${order.orderCode}] đã báo lấy hàng thất bại trên chuyến [${targetRoute.routeCode}] (không có hàng trên xe), không thể quét nhập kho cho chuyến này!`
+        );
+      }
+
+      const isUnpickedInPickupSession =
+        (UNPICKED_BLOCKED_STATUSES as readonly string[]).includes(order.status) ||
+        (order.pickupType === 'PICKUP' &&
+          (PICKUP_WAITING_INITIAL_STATUSES as readonly string[]).includes(order.status));
+
+      if (isUnpickedInPickupSession) {
+        throw new BadRequestException(
+          `Không thể nhập kho đơn [${order.orderCode}] thuộc chuyến [${targetRoute.routeCode}] vì trạng thái hiện tại là [${order.status}] — chưa được shipper xác nhận đã lấy hàng!`
+        );
+      }
+
+      return { isDeliveryReturn: false, targetRouteId: targetRoute.id };
+    }
+
+    // Khi CHƯA khóa phiên đối soát QR chuyến (expectedRouteRef trống):
+    // 1. Nếu đơn đang là kiện giao thất bại trên chuyến DELIVERY đang chạy -> bắt buộc mở phiên đối soát QR chuyến
+    if (primaryFailedDeliveryStop && order.status === OrderStatus.DELIVERY_FAILED) {
+      if (
+        targetZoneFacilityId &&
+        primaryFailedDeliveryStop.route.startFacilityId &&
+        primaryFailedDeliveryStop.route.startFacilityId !== targetZoneFacilityId
+      ) {
+        const facName =
+          primaryFailedDeliveryStop.route.startFacility?.facilityName ||
+          primaryFailedDeliveryStop.route.startFacilityId;
+        throw new BadRequestException(
+          `Cảnh báo sai bưu cục! Kiện hoàn [${order.orderCode}] thuộc chuyến giao hàng của [${facName}], KHÔNG thể quét nhận lại tại bưu cục hiện tại!`
+        );
+      }
+      throw new BadRequestException(
+        `Kiện giao thất bại [${order.orderCode}] đang thuộc quyền quản lý của ${deliveryDriverLabel} (chuyến ${primaryFailedDeliveryStop.route.routeCode}). Vui lòng quét mã QR chuyến trên app tài xế khi về bưu cục để mở phiên nhận hàng hoàn trước khi quét kiện!`
+      );
+    }
+
+    // 2. Kiểm tra chuyến PICKUP đang hoạt động (bỏ qua các stop đã FAILED của chuyến cũ)
     const activePickupStops = await prisma.routeStop.findMany({
       where: {
         orderId: order.id,
         stopType: 'PICKUP',
         facilityId: null,
+        status: { not: RouteStopStatus.FAILED },
         route: {
           status: { in: [RouteStatus.PLANNED, RouteStatus.ASSIGNED, RouteStatus.IN_PROGRESS] },
         },
@@ -1985,68 +2223,18 @@ export class OrderService {
       );
     }
 
-    const trimmedRouteRef = expectedRouteRef?.trim();
-    if (trimmedRouteRef) {
-      const isRefUuid =
-        /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(trimmedRouteRef);
-      const targetRoute = await prisma.route.findFirst({
-        where: isRefUuid
-          ? { OR: [{ id: trimmedRouteRef }, { routeCode: trimmedRouteRef }] }
-          : { routeCode: trimmedRouteRef },
-        include: {
-          startFacility: {
-            select: { id: true, facilityName: true },
-          },
-          stops: {
-            select: { orderId: true, stopType: true, facilityId: true },
-          },
-        },
-      });
-
-      if (!targetRoute) {
-        throw new NotFoundException(`Không tìm thấy chuyến lấy hàng [${trimmedRouteRef}] để đối soát.`);
-      }
-      if (
-        targetZoneFacilityId &&
-        targetRoute.startFacilityId &&
-        targetRoute.startFacilityId !== targetZoneFacilityId
-      ) {
-        throw new BadRequestException(
-          `Cảnh báo sai bưu cục! Chuyến đối soát [${targetRoute.routeCode}] thuộc về [${targetRoute.startFacility?.facilityName || 'bưu cục khác'}], KHÔNG khớp với phân khu kho vừa chọn!`
-        );
-      }
-      if (targetRoute.status !== RouteStatus.IN_PROGRESS) {
-        throw new BadRequestException(
-          `Chuyến [${targetRoute.routeCode}] không còn ở trạng thái đang bàn giao (${targetRoute.status}).`
-        );
-      }
-
-      const belongsToTargetRoute = targetRoute.stops.some(
-        (s) => s.stopType === 'PICKUP' && s.orderId === order.id && !s.facilityId
-      );
-      if (!belongsToTargetRoute) {
-        if (primaryPickupStop && primaryPickupStop.route.id !== targetRoute.id) {
-          throw new BadRequestException(
-            `Cảnh báo nhầm shipper! Bưu kiện [${order.orderCode}] đang thuộc quyền quản lý của ${pickupDriverLabel}, KHÔNG thuộc chuyến đang đối soát [${targetRoute.routeCode}].`
-          );
-        }
-        throw new BadRequestException(
-          `Bưu kiện [${order.orderCode}] không nằm trong danh sách đơn của chuyến [${targetRoute.routeCode}] đang đối soát. Hãy đóng phiên đối soát nếu muốn phân loại đơn khác.`
-        );
-      }
-      return;
-    }
-
     if (primaryPickupStop && order.status === OrderStatus.PICKED_UP) {
       throw new BadRequestException(
         `Bưu kiện [${order.orderCode}] đang thuộc quyền quản lý của ${pickupDriverLabel}. Vui lòng quét mã QR chuyến trên app của tài xế khi về bưu cục để mở phiên bàn giao trước khi kiểm kiện!`
       );
     }
+
+    return { isDeliveryReturn: false };
   }
 
   /**
    * Đồng bộ tiến độ bàn giao cho chuyến Lấy hàng chặng cuối (PICKUP) và tự động chốt COMPLETED
-   * + giải phóng tài xế khi tất cả kiện hợp lệ của chuyến đã được kho quét nhập kho.
+   * + giải phóng tài xế khi tất cả kiện hợp lệ của chuyến đã được kho quét nhập kho (bỏ qua stop FAILED).
    */
   private async syncPickupRouteHandover(
     orderId: string,
@@ -2056,6 +2244,7 @@ export class OrderService {
     summary: {
       routeId: string;
       routeCode: string;
+      mode?: 'PICKUP' | 'DELIVERY_RETURN';
       handedOverCount: number;
       requiredCount: number;
       routeCompleted: boolean;
@@ -2071,6 +2260,7 @@ export class OrderService {
             orderId,
             stopType: 'PICKUP',
             facilityId: null,
+            status: { not: RouteStopStatus.FAILED },
           },
         },
       },
@@ -2097,6 +2287,7 @@ export class OrderService {
     let lastSyncedSummary: {
       routeId: string;
       routeCode: string;
+      mode?: 'PICKUP' | 'DELIVERY_RETURN';
       handedOverCount: number;
       requiredCount: number;
       routeCompleted: boolean;
@@ -2110,18 +2301,28 @@ export class OrderService {
           orderId,
           stopType: 'PICKUP',
           facilityId: null,
-          status: { not: RouteStopStatus.DEPARTED },
+          status: { notIn: [RouteStopStatus.DEPARTED, RouteStopStatus.FAILED] },
         },
         data: { status: RouteStopStatus.DEPARTED },
       });
       shouldBroadcast = true;
 
-      const { handedOverStops, requiredStops, allHandedOver } = evaluatePickupRouteHandover(route.stops);
+      // Cập nhật lại snapshot stops cục bộ sau khi đánh dấu DEPARTED
+      const updatedStops = route.stops.map((s) =>
+        s.orderId === orderId && s.stopType === 'PICKUP' && !s.facilityId && s.status !== RouteStopStatus.FAILED
+          ? { ...s, status: RouteStopStatus.DEPARTED }
+          : s
+      );
+
+      const { handedOverStops, requiredStops, allHandedOver } = evaluatePickupRouteHandover(updatedStops);
       let completedNow = false;
 
       if (allHandedOver) {
         await dbClient.routeStop.updateMany({
-          where: { routeId: route.id },
+          where: {
+            routeId: route.id,
+            status: { not: RouteStopStatus.FAILED },
+          },
           data: { status: RouteStopStatus.DEPARTED },
         });
 
@@ -2155,9 +2356,181 @@ export class OrderService {
       lastSyncedSummary = {
         routeId: route.id,
         routeCode: route.routeCode,
+        mode: 'PICKUP',
         handedOverCount: handedOverStops.length,
         requiredCount: requiredStops.length,
         routeCompleted: completedNow || allHandedOver,
+      };
+    }
+
+    return { summary: lastSyncedSummary, shouldBroadcast };
+  }
+
+  /**
+   * Đồng bộ tiến độ hoàn kho cho chuyến GIAO HÀNG chặng cuối (`DELIVERY`) khi nhân viên kho quét nhận lại
+   * kiện `DELIVERY_FAILED`: đánh dấu stop `FAILED -> DEPARTED`, và tự chốt `COMPLETED` + giải phóng tài xế
+   * khi toàn bộ các điểm giao hàng đã xong và 100% kiện giao thất bại đã trả về kho.
+   */
+  private async syncDeliveryReturnHandover(
+    orderId: string,
+    facilityId?: string,
+    targetRouteId?: string,
+    dbClient: Prisma.TransactionClient | typeof prisma = prisma
+  ): Promise<{
+    summary: {
+      routeId: string;
+      routeCode: string;
+      mode: 'DELIVERY_RETURN';
+      handedOverCount: number;
+      requiredCount: number;
+      routeCompleted: boolean;
+    } | null;
+    shouldBroadcast: boolean;
+  }> {
+    const activeDeliveryRoutes = await dbClient.route.findMany({
+      where: {
+        status: RouteStatus.IN_PROGRESS,
+        ...(targetRouteId ? { id: targetRouteId } : {}),
+        ...(facilityId ? { startFacilityId: facilityId } : {}),
+        stops: {
+          some: {
+            stopType: 'DELIVERY',
+            facilityId: null,
+            status: RouteStopStatus.FAILED,
+            OR: [
+              { orderId },
+              {
+                shipment: {
+                  shipmentPackages: {
+                    some: { package: { orderId } },
+                  },
+                },
+              },
+            ],
+          },
+        },
+      },
+      include: {
+        driverVehicleAssignment: true,
+        stops: {
+          include: {
+            order: {
+              select: {
+                id: true,
+                orderCode: true,
+                status: true,
+              },
+            },
+            shipment: {
+              include: {
+                shipmentPackages: {
+                  include: {
+                    package: {
+                      select: {
+                        order: {
+                          select: {
+                            id: true,
+                            orderCode: true,
+                            status: true,
+                          },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    });
+
+    if (activeDeliveryRoutes.length === 0) {
+      return { summary: null, shouldBroadcast: false };
+    }
+
+    let lastSyncedSummary: {
+      routeId: string;
+      routeCode: string;
+      mode: 'DELIVERY_RETURN';
+      handedOverCount: number;
+      requiredCount: number;
+      routeCompleted: boolean;
+    } | null = null;
+    let shouldBroadcast = false;
+
+    for (const route of activeDeliveryRoutes) {
+      const matchingStopIds = route.stops
+        .filter((s) => {
+          if (s.stopType !== 'DELIVERY' || s.facilityId || s.status !== RouteStopStatus.FAILED) {
+            return false;
+          }
+          if (s.orderId === orderId) return true;
+          return Boolean(
+            s.shipment?.shipmentPackages?.some((sp) => sp.package?.order?.id === orderId)
+          );
+        })
+        .map((s) => s.id);
+
+      if (matchingStopIds.length > 0) {
+        await dbClient.routeStop.updateMany({
+          where: { id: { in: matchingStopIds } },
+          data: { status: RouteStopStatus.DEPARTED },
+        });
+        shouldBroadcast = true;
+      }
+
+      const updatedStops = route.stops.map((s) =>
+        matchingStopIds.includes(s.id) ? { ...s, status: RouteStopStatus.DEPARTED } : s
+      );
+
+      const { returnedStops, requiredReturnStops, allReturned } =
+        evaluateDeliveryReturnHandover(updatedStops);
+      let completedNow = false;
+
+      if (allReturned) {
+        await dbClient.routeStop.updateMany({
+          where: {
+            routeId: route.id,
+            status: { not: RouteStopStatus.FAILED },
+          },
+          data: { status: RouteStopStatus.DEPARTED },
+        });
+
+        const updatedCount = await dbClient.route.updateMany({
+          where: { id: route.id, status: RouteStatus.IN_PROGRESS },
+          data: {
+            status: RouteStatus.COMPLETED,
+            completedAt: new Date(),
+          },
+        });
+        completedNow = updatedCount.count > 0;
+
+        if (completedNow) {
+          if (route.driverVehicleAssignmentId) {
+            await dbClient.driverVehicleAssignment.update({
+              where: { id: route.driverVehicleAssignmentId },
+              data: { isActive: true },
+            });
+          }
+
+          const driverStaffId = route.driverVehicleAssignment?.driverId;
+          if (driverStaffId) {
+            await dbClient.staff.update({
+              where: { id: driverStaffId },
+              data: { employmentStatus: DriverEmploymentStatus.ACTIVE },
+            });
+          }
+        }
+      }
+
+      lastSyncedSummary = {
+        routeId: route.id,
+        routeCode: route.routeCode,
+        mode: 'DELIVERY_RETURN',
+        handedOverCount: returnedStops.length,
+        requiredCount: requiredReturnStops.length,
+        routeCompleted: completedNow || allReturned,
       };
     }
 
@@ -2230,7 +2603,11 @@ export class OrderService {
       throw new NotFoundException('Không tìm thấy Phân Khu Kho phù hợp');
     }
 
-    await this.validatePickupHandoverForZoneScan(order, expectedRouteRef, zone.facilityId);
+    const validationRes = await this.validatePickupHandoverForZoneScan(
+      order,
+      expectedRouteRef,
+      zone.facilityId
+    );
 
     const activeToteCode = toteCode || `TOTE-${zone.zoneCode}-001`;
     const resolvedZone = zone;
@@ -2324,6 +2701,37 @@ export class OrderService {
             toteBagId: activeToteBagId,
           },
         });
+      }
+
+      if (validationRes.isDeliveryReturn) {
+        // Bàn giao hoàn kho kiện GIAO THẤT BẠI: giữ nguyên order.status = DELIVERY_FAILED
+        // để tránh tự lọt vào AI Gom Cụm đi giao lại ngoài ý muốn và không ảnh hưởng NEED_REFUND.
+        await tx.order.update({
+          where: { id: order.id },
+          data: {
+            updatedBy: userId || undefined,
+          },
+        });
+
+        await tx.orderStatusHistory.create({
+          data: {
+            orderId: order.id,
+            status: OrderStatus.DELIVERY_FAILED,
+            changedByUserId: userId,
+            reason: `Kho đã quét nhận lại bưu kiện giao thất bại vào ${resolvedZone.zoneName} (${resolvedZone.zoneCode}) tại ${resolvedZone.facility?.facilityName || 'Bưu cục'} — chờ điều phối viên xử lý.`,
+          },
+        });
+
+        const deliverySync = await this.syncDeliveryReturnHandover(
+          order.id,
+          resolvedZone.facilityId,
+          validationRes.targetRouteId,
+          tx
+        );
+        return {
+          pickupHandover: deliverySync.summary,
+          shouldBroadcast: deliverySync.shouldBroadcast,
+        };
       }
 
       const targetStatus = OrderStatus.AT_HUB;
