@@ -1034,6 +1034,7 @@ model Staff {
   shippingCollectedOrders OrderPayment[]       @relation("DriverShippingCollections")
   remittancesCreated      CodRemittance[]      @relation("ShipperRemittances")
   remittancesConfirmed    CodRemittance[]      @relation("StaffConfirmedRemittances")
+  violations              DriverViolation[]
 
   @@index([employmentStatus], name: "idx_staff_status")
   @@index([assignedFacilityId], name: "idx_staff_facility")
@@ -1149,6 +1150,7 @@ model Route {
   dispatchTasks              DispatchTask[]
   shipments                  Shipment[]
   adjustmentLogs             RouteAdjustmentLog[]
+  violations                 DriverViolation[]
 
   @@index([driverVehicleAssignmentId], name: "idx_routes_dva")
   @@index([status], name: "idx_routes_status")
@@ -1412,13 +1414,44 @@ model TrafficCamera {
   bearing         Float?   @db.DoublePrecision
   district        String?  @db.VarChar(100)
   city            String   @default("Hồ Chí Minh") @db.VarChar(100)
+  cameraType      String   @default("COMBINED") @map("camera_type") @db.VarChar(30)
+  speedLimitKmh   Int      @default(50) @map("speed_limit_kmh")
+  description     String?  @db.VarChar(500)
   isActive        Boolean  @default(true) @map("is_active")
   createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz
   updatedAt       DateTime @updatedAt @map("updated_at") @db.Timestamptz
 
+  violations      DriverViolation[]
+
   @@index([latitude, longitude], name: "idx_traffic_cameras_coords")
   @@index([isActive], name: "idx_traffic_cameras_active")
   @@map("traffic_cameras")
+}
+
+model DriverViolation {
+  id               String         @id @default(uuid()) @db.Uuid
+  routeId          String         @map("route_id") @db.Uuid
+  driverId         String?        @map("driver_id") @db.Uuid
+  cameraId         String?        @map("camera_id") @db.Uuid
+  violationType    String         @map("violation_type") @db.VarChar(40)
+  severity         String         @default("WARNING") @db.VarChar(20)
+  recordedSpeedKmh Float?         @map("recorded_speed_kmh") @db.DoublePrecision
+  speedLimitKmh    Int?           @map("speed_limit_kmh")
+  latitude         Float          @db.DoublePrecision
+  longitude        Float          @db.DoublePrecision
+  addressText      String?        @map("address_text") @db.VarChar(500)
+  description      String?        @db.VarChar(500)
+  isSimulated      Boolean        @default(false) @map("is_simulated")
+  occurredAt       DateTime       @default(now()) @map("occurred_at") @db.Timestamptz
+
+  route            Route          @relation(fields: [routeId], references: [id], onDelete: Cascade)
+  driver           Staff?         @relation(fields: [driverId], references: [id], onDelete: SetNull)
+  camera           TrafficCamera? @relation(fields: [cameraId], references: [id], onDelete: SetNull)
+
+  @@index([routeId, occurredAt(sort: Desc)], name: "idx_driver_violations_route")
+  @@index([driverId, occurredAt(sort: Desc)], name: "idx_driver_violations_driver")
+  @@index([cameraId, occurredAt(sort: Desc)], name: "idx_driver_violations_camera")
+  @@map("driver_violations")
 }
 
 // ==========================================

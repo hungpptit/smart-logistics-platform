@@ -17,6 +17,7 @@ class SocketService {
   final List<VoidCallback> _routesUpdatedListeners = [];
   final List<void Function(int)> _chatUnreadListeners = [];
   final List<void Function(Map<String, dynamic>)> _chatNewMessageListeners = [];
+  final List<VoidCallback> _camerasUpdatedListeners = [];
 
   bool get isConnected => _isConnected;
   bool get isChatScreenActive => _isChatScreenActive;
@@ -54,6 +55,12 @@ class SocketService {
     }
   }
 
+  void _dispatchCamerasUpdated() {
+    for (final cb in List<VoidCallback>.from(_camerasUpdatedListeners)) {
+      cb();
+    }
+  }
+
   void _bindSocketListeners(io.Socket socket) {
     socket.onConnect((_) {
       _isConnected = true;
@@ -83,6 +90,7 @@ class SocketService {
     socket.on('routes_updated', (_) => _dispatchRoutesUpdated());
     socket.on('route:assigned', (_) => _dispatchRoutesUpdated());
     socket.on('route:reset', (_) => _dispatchRoutesUpdated());
+    socket.on('cameras:updated', (_) => _dispatchCamerasUpdated());
 
     socket.on('chat:unread_updated', (data) {
       int unread = 0;
@@ -196,6 +204,16 @@ class SocketService {
     _chatNewMessageListeners.remove(callback);
   }
 
+  void onCamerasUpdated(VoidCallback callback) {
+    if (!_camerasUpdatedListeners.contains(callback)) {
+      _camerasUpdatedListeners.add(callback);
+    }
+  }
+
+  void removeCamerasUpdatedListener(VoidCallback callback) {
+    _camerasUpdatedListeners.remove(callback);
+  }
+
   /// Phát tín hiệu tọa độ GPS từ thiết bị di động lên máy chủ
   void emitLocation({
     required String routeId,
@@ -204,6 +222,7 @@ class SocketService {
     double? speedMps,
     double? headingDegrees,
     double? accuracyMeters,
+    bool isSimulated = false,
   }) {
     if (_socket != null && _socket!.connected) {
       final payload = {
@@ -213,6 +232,7 @@ class SocketService {
         'speedMps': speedMps ?? 0.0,
         'headingDegrees': headingDegrees ?? 0.0,
         'accuracyMeters': accuracyMeters ?? 5.0,
+        'isSimulated': isSimulated,
       };
       _socket!.emit('driver:update_location', payload);
       debugPrint('🛰️ [SocketService] Đã phát GPS [route: $routeId]: lat=$latitude, lng=$longitude');

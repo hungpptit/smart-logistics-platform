@@ -811,4 +811,54 @@ class DriverService {
     }
     return null;
   }
+
+  /// Gửi báo cáo sự kiện vi phạm giao thông (thật hoặc mô phỏng) lên Backend & Web Monitoring
+  static Future<bool> reportTrafficViolation({
+    required String routeId,
+    required String violationType,
+    String severity = 'WARNING',
+    double? recordedSpeedKmh,
+    int? speedLimitKmh,
+    required double latitude,
+    required double longitude,
+    String? cameraCode,
+    String? addressText,
+    String? description,
+    bool isSimulated = false,
+    DateTime? occurredAt,
+  }) async {
+    try {
+      final token = await AuthService.getToken();
+      if (token == null || token.isEmpty) return false;
+
+      final response = await http
+          .post(
+            Uri.parse(ApiConstants.trafficViolations),
+            headers: {
+              'Content-Type': 'application/json',
+              'Authorization': 'Bearer $token',
+            },
+            body: jsonEncode({
+              'routeId': routeId,
+              'violationType': violationType,
+              'severity': severity,
+              'recordedSpeedKmh': recordedSpeedKmh,
+              'speedLimitKmh': speedLimitKmh,
+              'latitude': latitude,
+              'longitude': longitude,
+              'cameraCode': cameraCode,
+              'addressText': addressText,
+              'description': description,
+              'isSimulated': isSimulated,
+              'occurredAt': (occurredAt ?? DateTime.now()).toIso8601String(),
+            }),
+          )
+          .timeout(const Duration(seconds: 5));
+
+      return response.statusCode == 200 || response.statusCode == 201;
+    } catch (e) {
+      debugPrint('⚠️ [DriverService] reportTrafficViolation error: $e');
+      return false;
+    }
+  }
 }

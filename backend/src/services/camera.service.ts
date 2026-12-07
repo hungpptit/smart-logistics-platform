@@ -3,6 +3,7 @@ import { prisma } from '../config/prisma';
 export interface CameraFilterOptions {
   city?: string;
   district?: string;
+  cameraType?: string;
   isActive?: boolean;
 }
 
@@ -11,9 +12,12 @@ export class CameraService {
    * Lấy danh sách camera giao thông đang hoạt động
    */
   async getActiveCameras(options?: CameraFilterOptions) {
-    const where: any = {
-      isActive: options?.isActive !== undefined ? options.isActive : true,
-    };
+    const where: any = {};
+    if (options?.isActive !== undefined) {
+      where.isActive = options.isActive;
+    } else {
+      where.isActive = true;
+    }
 
     if (options?.city) {
       where.city = { contains: options.city, mode: 'insensitive' };
@@ -21,6 +25,10 @@ export class CameraService {
 
     if (options?.district) {
       where.district = { contains: options.district, mode: 'insensitive' };
+    }
+
+    if (options?.cameraType) {
+      where.cameraType = String(options.cameraType).trim().toUpperCase();
     }
 
     const cameras = await prisma.trafficCamera.findMany({
@@ -36,6 +44,9 @@ export class CameraService {
         bearing: true,
         district: true,
         city: true,
+        cameraType: true,
+        speedLimitKmh: true,
+        description: true,
         isActive: true,
       },
       orderBy: { name: 'asc' },

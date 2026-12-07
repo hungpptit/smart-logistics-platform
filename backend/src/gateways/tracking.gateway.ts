@@ -140,6 +140,19 @@ export class TrackingGateway {
     }
   }
 
+  public emitCamerasUpdated(payload?: { action: string; cameraCode?: string }): void {
+    if (this.io) {
+      this.io.emit('cameras:updated', payload || { action: 'UPDATED' });
+    }
+  }
+
+  public emitDriverViolation(routeId: string, violation: Record<string, any>): void {
+    if (this.io) {
+      this.io.to(`route:${routeId}`).emit('driver:violation_recorded', violation);
+      this.io.to('admin:monitoring').emit('driver:violation_recorded', violation);
+    }
+  }
+
   private setupListeners(): void {
     this.io.on('connection', (socket: Socket) => {
       console.log(`[Socket] Client connected: ${socket.id}`);
@@ -232,8 +245,19 @@ export class TrackingGateway {
         latitude: number;
         longitude: number;
         speedMps?: number;
+        headingDegrees?: number;
+        accuracyMeters?: number;
+        isSimulated?: boolean;
       }) => {
-        const { routeId, latitude, longitude, speedMps } = data;
+        const {
+          routeId,
+          latitude,
+          longitude,
+          speedMps,
+          headingDegrees,
+          accuracyMeters,
+          isSimulated,
+        } = data;
 
         if (!routeId || latitude === undefined || longitude === undefined) {
           console.warn('[Socket] Invalid location update received:', data);
@@ -245,6 +269,9 @@ export class TrackingGateway {
           latitude,
           longitude,
           speedMps: speedMps ?? null,
+          headingDegrees: headingDegrees ?? null,
+          accuracyMeters: accuracyMeters ?? null,
+          isSimulated: Boolean(isSimulated),
           recordedAt: new Date().toISOString()
         };
 

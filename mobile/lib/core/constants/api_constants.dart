@@ -79,8 +79,9 @@ class ApiConstants {
   static String get codRemittances => '${AppConfig.baseUrl}/cod/remittances';
   static String codRemittanceDetail(String id) => '${AppConfig.baseUrl}/cod/remittances/$id';
 
-  // Traffic Enforcement Camera Endpoints
+  // Traffic Enforcement Camera & Violation Endpoints
   static String get trafficCameras => '${AppConfig.baseUrl}/cameras';
+  static String get trafficViolations => '${AppConfig.baseUrl}/cameras/violations';
 
   // AI Driver Chat Endpoints
   static String get driverChat => '${AppConfig.baseUrl}/chat/driver';

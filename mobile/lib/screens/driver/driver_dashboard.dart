@@ -13,6 +13,7 @@ import '../../core/utils/delivery_location_guard.dart';
 import '../../core/constants/app_constants.dart';
 import '../../services/alert_sound_service.dart';
 import '../../services/auth_service.dart';
+import '../../services/camera_service.dart';
 import '../../services/driver_chat_service.dart';
 import '../../services/driver_service.dart';
 import '../../services/socket_service.dart';
@@ -110,6 +111,12 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
     if (mounted) _initSocketAndFetchRoutes();
   }
 
+  void _handleCamerasUpdatedSocket() {
+    if (mounted) {
+      CameraService().loadCameras(forceRefresh: true);
+    }
+  }
+
   void _handleChatUnreadSocket(int count) {
     if (!mounted) return;
     setState(() {
@@ -160,6 +167,7 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
     _refreshUnreadChatCount();
     _initLocationService();
     SocketService().onRoutesUpdated(_handleRoutesUpdatedSocket);
+    SocketService().onCamerasUpdated(_handleCamerasUpdatedSocket);
     SocketService().onChatUnreadUpdated(_handleChatUnreadSocket);
     SocketService().onChatNewMessage(_handleChatNewMessageSocket);
     _routeRefreshTimer = Timer.periodic(const Duration(seconds: 15), (_) {
@@ -185,6 +193,7 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
     _serviceStatusSubscription?.cancel();
     _navigationEngine?.dispose();
     SocketService().removeRoutesUpdatedListener(_handleRoutesUpdatedSocket);
+    SocketService().removeCamerasUpdatedListener(_handleCamerasUpdatedSocket);
     SocketService().removeChatUnreadUpdatedListener(_handleChatUnreadSocket);
     SocketService().removeChatNewMessageListener(_handleChatNewMessageSocket);
     SocketService().disconnect();
@@ -767,6 +776,44 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
         return await DriverService.fetchGoongRouteModel(origin: orig, destination: target);
       },
     );
+
+    _navigationEngine!.onSimulatedPositionEmit = (Position simPos) {
+      if (!mounted) return;
+      final simCoord = LatLng(simPos.latitude, simPos.longitude);
+      setState(() {
+        _currentLocation = simCoord;
+      });
+      if (_activeRouteId != null && _activeRouteId!.isNotEmpty) {
+        SocketService().emitLocation(
+          routeId: _activeRouteId!,
+          latitude: simPos.latitude,
+          longitude: simPos.longitude,
+          speedMps: simPos.speed,
+          headingDegrees: simPos.heading,
+          accuracyMeters: simPos.accuracy,
+          isSimulated: true,
+        );
+      }
+    };
+
+    _navigationEngine!.onViolationDetected = (DriverViolationEvent violation) {
+      final routeId = _activeRouteId;
+      if (routeId == null || routeId.isEmpty) return;
+      DriverService.reportTrafficViolation(
+        routeId: routeId,
+        violationType: violation.violationType,
+        severity: violation.severity,
+        recordedSpeedKmh: violation.recordedSpeedKmh,
+        speedLimitKmh: violation.speedLimitKmh,
+        latitude: violation.location.latitude,
+        longitude: violation.location.longitude,
+        cameraCode: violation.cameraCode,
+        addressText: violation.cameraName,
+        description: violation.description,
+        isSimulated: violation.isSimulated,
+        occurredAt: DateTime.now(),
+      );
+    };
 
     // Kích hoạt động cơ điều hướng, tải camera và phát âm thanh mở đầu
     _navigationEngine!.start();

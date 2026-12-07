@@ -13,6 +13,7 @@ import '../../../navigation/nav_config.dart';
 import '../../../navigation/navigation_engine.dart';
 import '../../../navigation/route_model.dart';
 import '../../../../services/camera_service.dart';
+import '../../../../services/socket_service.dart';
 import '../mappers/driver_route_mapper.dart';
 import '../mappers/driver_stop_cluster_helper.dart';
 import 'map_stop_pin.dart';
@@ -74,12 +75,19 @@ class _NavigationScreenState extends State<NavigationScreen> {
     };
   }
 
+  void _handleCamerasUpdatedSocket() {
+    CameraService().loadCameras(forceRefresh: true).then((_) {
+      if (mounted) setState(() {});
+    });
+  }
+
   @override
   void initState() {
     super.initState();
     // Keep screen awake while driving
     WakelockPlus.enable();
     widget.engine.addListener(_onEngineUpdate);
+    SocketService().onCamerasUpdated(_handleCamerasUpdatedSocket);
     widget.engine.start(); // Khởi tạo động cơ giọng nói và nạp camera
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _recenter();
@@ -90,6 +98,7 @@ class _NavigationScreenState extends State<NavigationScreen> {
   void dispose() {
     WakelockPlus.disable();
     _previewTimer?.cancel();
+    SocketService().removeCamerasUpdatedListener(_handleCamerasUpdatedSocket);
     widget.engine.removeListener(_onEngineUpdate);
     super.dispose();
   }
@@ -237,16 +246,36 @@ class _NavigationScreenState extends State<NavigationScreen> {
                   ],
                 ),
 
+                // Warning Radius CircleLayer cho Camera đang cảnh báo gần
+                if (navState.nearbyAlertCamera != null)
+                  CircleLayer(
+                    circles: [
+                      CircleMarker(
+                        point: LatLng(
+                          navState.nearbyAlertCamera!.latitude,
+                          navState.nearbyAlertCamera!.longitude,
+                        ),
+                        radius: navState.nearbyAlertCamera!.warningDistance,
+                        useRadiusInMeter: true,
+                        color: const Color(0xFFD32F2F).withValues(alpha: 0.12),
+                        borderColor: const Color(0xFFD32F2F).withValues(alpha: 0.55),
+                        borderStrokeWidth: 1.8,
+                      ),
+                    ],
+                  ),
+
                 // Marker Layer
                 MarkerLayer(
                   markers: [
-                    // 📷 Camera Phạt Nguội Markers
+                    // 📷 Camera Phạt Nguội Markers (tách icon theo loại: Tốc độ / Đèn đỏ / Kết hợp)
                     ...CameraService().cameras.where((c) => c.isActive).map((cam) {
                       final bool isNear = navState.nearbyAlertCamera?.code == cam.code;
+                      final bool isRedLight = cam.cameraType == 'RED_LIGHT';
+                      final bool isSpeedOnly = cam.cameraType == 'SPEED';
                       return Marker(
                         point: LatLng(cam.latitude, cam.longitude),
-                        width: isNear ? 46.0 : 36.0,
-                        height: isNear ? 46.0 : 36.0,
+                        width: isNear ? 52.0 : 40.0,
+                        height: isNear ? 52.0 : 40.0,
                         child: GestureDetector(
                           onTap: () {
                             final double d = Geolocator.distanceBetween(
@@ -259,18 +288,20 @@ class _NavigationScreenState extends State<NavigationScreen> {
                             ScaffoldMessenger.of(context).hideCurrentSnackBar();
                             ScaffoldMessenger.of(context).showSnackBar(
                               SnackBar(
-                                content: Text('📷 ${cam.name} (cách $dStr)'),
+                                content: Text('📷 ${cam.name} • ${cam.speedLimitKmh} km/h (cách $dStr)'),
                                 duration: const Duration(seconds: 2),
                                 backgroundColor: const Color(0xFFD32F2F),
                               ),
                             );
-                            // Chạm vào chỉ để xem thông tin khoảng cách, âm thanh sẽ tự động phát khi xe tới gần
                           },
-                          child: AnimatedContainer(
-                            duration: const Duration(milliseconds: 300),
+                          child: Container(
                             decoration: BoxDecoration(
                               shape: BoxShape.circle,
-                              color: isNear ? const Color(0xFFD32F2F) : const Color(0xFFE65100),
+                              color: isNear
+                                  ? const Color(0xFFD32F2F)
+                                  : (isRedLight
+                                      ? const Color(0xFFB91C1C)
+                                      : (isSpeedOnly ? const Color(0xFF1D4ED8) : const Color(0xFFE65100))),
                               border: Border.all(color: Colors.white, width: isNear ? 2.5 : 1.5),
                               boxShadow: [
                                 BoxShadow(
@@ -280,10 +311,36 @@ class _NavigationScreenState extends State<NavigationScreen> {
                                 ),
                               ],
                             ),
-                            child: Icon(
-                              Icons.videocam_rounded,
-                              color: Colors.white,
-                              size: isNear ? 24.0 : 18.0,
+                            child: Stack(
+                              alignment: Alignment.center,
+                              children: [
+                                Icon(
+                                  isRedLight
+                                      ? Icons.traffic_rounded
+                                      : (isSpeedOnly ? Icons.speed_rounded : Icons.videocam_rounded),
+                                  color: Colors.white,
+                                  size: isNear ? 22.0 : 17.0,
+                                ),
+                                Positioned(
+                                  bottom: 1,
+                                  right: 1,
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 3, vertical: 0.5),
+                                    decoration: BoxDecoration(
+                                      color: Colors.white,
+                                      borderRadius: BorderRadius.circular(6),
+                                    ),
+                                    child: Text(
+                                      '${cam.speedLimitKmh}',
+                                      style: const TextStyle(
+                                        fontSize: 7.5,
+                                        fontWeight: FontWeight.w900,
+                                        color: Color(0xFF0F172A),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ],
                             ),
                           ),
                         ),
@@ -765,37 +822,252 @@ class _NavigationScreenState extends State<NavigationScreen> {
               ),
             ),
 
-          // Subtle active simulation badge (only visible when opt-in simulation is active)
-          if (widget.engine.isSimulationActive)
+          // 🚨 Flash + Banner Ghi Nhận Vi Phạm Phạt Nguội / Giao Thông (4s)
+          if (navState.activeViolation != null)
             Positioned(
-              bottom: 215.0,
+              top: MediaQuery.of(context).padding.top + 92.0,
+              left: 16.0,
               right: 16.0,
               child: Material(
-                color: Colors.green.shade800,
-                borderRadius: BorderRadius.circular(20.0),
-                elevation: 4,
+                elevation: 10,
+                borderRadius: BorderRadius.circular(14),
+                color: const Color(0xFF7F1D1D),
                 child: InkWell(
-                  borderRadius: BorderRadius.circular(20.0),
-                  onTap: () => widget.engine.stopSimulation(),
-                  child: const Padding(
-                    padding: EdgeInsets.symmetric(horizontal: 10.0, vertical: 6.0),
+                  borderRadius: BorderRadius.circular(14),
+                  onTap: () => widget.engine.clearActiveViolationBanner(),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 14.0, vertical: 10.0),
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(color: Colors.yellowAccent, width: 1.8),
+                    ),
                     child: Row(
-                      mainAxisSize: MainAxisSize.min,
                       children: [
-                        Icon(Icons.science_outlined, size: 14.0, color: Colors.white),
-                        SizedBox(width: 4.0),
-                        Text(
-                          'Mô phỏng • Tắt',
-                          style: TextStyle(
-                            color: Colors.white,
-                            fontSize: 11.0,
-                            fontWeight: FontWeight.w700,
+                        const Icon(Icons.flash_on_rounded, color: Colors.yellowAccent, size: 26),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Text(
+                                '📸 ĐÃ GHI NHẬN VI PHẠM',
+                                style: TextStyle(
+                                  color: Colors.yellowAccent,
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w900,
+                                  letterSpacing: 0.4,
+                                ),
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                navState.activeViolation!.description,
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ],
                           ),
                         ),
+                        const Icon(Icons.close, color: Colors.white70, size: 18),
                       ],
                     ),
                   ),
                 ),
+              ),
+            ),
+
+          // 🚦 Thanh Đèn Đỏ Phía Trước (khi bật kịch bản Vượt đèn đỏ) + nút Phanh 0 km/h
+          if (navState.isSimulatedRedLightActive && navState.activeViolation == null)
+            Positioned(
+              top: MediaQuery.of(context).padding.top +
+                  (navState.nearbyAlertCamera != null ? 165.0 : 92.0),
+              left: 16.0,
+              right: 16.0,
+              child: Material(
+                elevation: 6,
+                borderRadius: BorderRadius.circular(14),
+                color: const Color(0xFF991B1B),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 12.0, vertical: 8.0),
+                  child: Row(
+                    children: [
+                      const Icon(Icons.traffic_rounded, color: Colors.redAccent, size: 24),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Text(
+                          'ĐÈN ĐỎ PHÍA TRƯỚC (${navState.pendingRedLightCamera?.name ?? "Ngã tư"}): giảm về 0 km/h để tránh phạt nguội!',
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      ElevatedButton(
+                        onPressed: () => widget.engine.startSpeedSimulation(0.0),
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: Colors.white,
+                          foregroundColor: const Color(0xFF991B1B),
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                          minimumSize: Size.zero,
+                        ),
+                        child: const Text('Phanh 0', style: TextStyle(fontSize: 11, fontWeight: FontWeight.w900)),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+
+          // Subtle active simulation badge + Violation counter + Arrived check-in shortcut
+          if (widget.engine.isSimulationActive || navState.isArrived || navState.sessionViolations.isNotEmpty)
+            Positioned(
+              bottom: 215.0,
+              right: 16.0,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (navState.isArrived)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 6.0),
+                      child: Material(
+                        color: const Color(0xFF15803D),
+                        borderRadius: BorderRadius.circular(20.0),
+                        elevation: 5,
+                        child: InkWell(
+                          borderRadius: BorderRadius.circular(20.0),
+                          onTap: widget.onStopNavigation,
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 12.0, vertical: 7.0),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                const Icon(Icons.check_circle_rounded, size: 15.0, color: Colors.white),
+                                const SizedBox(width: 5.0),
+                                Text(
+                                  'Tới Điểm #$targetIndex • Check-in',
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  if (navState.sessionViolations.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 6.0),
+                      child: Material(
+                        color: const Color(0xFFB91C1C),
+                        borderRadius: BorderRadius.circular(20.0),
+                        elevation: 4,
+                        child: InkWell(
+                          borderRadius: BorderRadius.circular(20.0),
+                          onTap: () => NavSimulationSheet.show(
+                            context,
+                            engine: widget.engine,
+                            onSimulatedStepMoved: () {
+                              if (mounted) {
+                                setState(() => _previewStepIndex = null);
+                                _recenter();
+                              }
+                            },
+                          ),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 10.0, vertical: 5.0),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                const Icon(Icons.warning_rounded, size: 14.0, color: Colors.yellowAccent),
+                                const SizedBox(width: 4.0),
+                                Text(
+                                  'Vi phạm: ${navState.sessionViolations.length}',
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 11.0,
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  if (widget.engine.isSimulationActive)
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (widget.engine.isAutoDriving)
+                          Padding(
+                            padding: const EdgeInsets.only(right: 6.0),
+                            child: Material(
+                              color: const Color(0xFF0F172A),
+                              borderRadius: BorderRadius.circular(20.0),
+                              elevation: 4,
+                              child: InkWell(
+                                borderRadius: BorderRadius.circular(20.0),
+                                onTap: () {
+                                  if (widget.engine.isSimPaused) {
+                                    widget.engine.resumeAutoDrive();
+                                  } else {
+                                    widget.engine.pauseAutoDrive();
+                                  }
+                                },
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(horizontal: 10.0, vertical: 6.0),
+                                  child: Icon(
+                                    widget.engine.isSimPaused ? Icons.play_arrow_rounded : Icons.pause_rounded,
+                                    size: 16.0,
+                                    color: Colors.white,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        Material(
+                          color: Colors.green.shade800,
+                          borderRadius: BorderRadius.circular(20.0),
+                          elevation: 4,
+                          child: InkWell(
+                            borderRadius: BorderRadius.circular(20.0),
+                            onTap: () => widget.engine.stopSimulation(),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(horizontal: 10.0, vertical: 6.0),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  const Icon(Icons.science_outlined, size: 14.0, color: Colors.white),
+                                  const SizedBox(width: 4.0),
+                                  Text(
+                                    widget.engine.isAutoDriving
+                                        ? 'Auto ${widget.engine.simulationTimeScale.round()}x • Tắt'
+                                        : 'Mô phỏng • Tắt',
+                                    style: const TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 11.0,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                ],
               ),
             ),
 
