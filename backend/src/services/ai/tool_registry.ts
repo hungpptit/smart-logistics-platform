@@ -301,6 +301,18 @@ export const CUSTOMER_TOOLS: ChatTool[] = [
             description:
               'Địa chỉ lấy hàng (truyền vào nếu khách muốn đổi điểm lấy khác địa chỉ mặc định, hoặc khi tool yêu cầu bổ sung do tài khoản chưa có địa chỉ)',
           },
+          pickupDateOption: {
+            type: 'string',
+            enum: ['TODAY', 'TOMORROW'],
+            description:
+              'Ngày hẹn shipper đến lấy hàng (chỉ dùng khi pickupType là PICKUP): "TODAY" (Hôm nay) hoặc "TOMORROW" (Ngày mai). Mặc định chọn ngày phù hợp tiếp theo nếu khách không nói rõ.',
+          },
+          pickupShiftOption: {
+            type: 'string',
+            enum: ['MORNING', 'AFTERNOON'],
+            description:
+              'Ca hẹn shipper đến lấy hàng (chỉ dùng khi pickupType là PICKUP): "MORNING" (Ca Sáng 10:30 - 12:00) hoặc "AFTERNOON" (Ca Chiều 16:00 - 18:00).',
+          },
         },
         required: ['receiverName', 'receiverPhone', 'deliveryAddress'],
       },

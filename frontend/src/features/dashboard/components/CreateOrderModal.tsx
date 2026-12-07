@@ -349,8 +349,14 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
   const isMorningShiftAvailable = (pickupDateOption === 'TOMORROW') || (currentHour < 10.5);
   const isAfternoonShiftAvailable = (pickupDateOption === 'TOMORROW') || (currentHour < 17);
 
-  // Reset coordinates and states on modal open/close
+  // Reset coordinates and states ONLY when modal opens/closes (never on minute tick)
   useEffect(() => {
+    const freshNow = new Date();
+    const freshHour = freshNow.getHours() + freshNow.getMinutes() / 60;
+    const canUseToday = freshHour < 17;
+    const initDate = canUseToday ? 'TODAY' : 'TOMORROW';
+    const initShift = (initDate === 'TODAY' && freshHour >= 10.5) ? 'AFTERNOON' : 'MORNING';
+
     if (isOpen) {
       setActiveStep(1);
       setShowErrors(false);
@@ -364,6 +370,8 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
       setReceiverLongitude(0);
       setSenderMapCenter([105.8542, 21.0285]);
       setReceiverMapCenter([105.8542, 21.0285]);
+      setPickupDateOption(initDate);
+      setPickupShiftOption(initShift);
 
       if (senderMapRef.current) {
         setTimeout(() => senderMapRef.current.resize(), 300);
@@ -394,12 +402,21 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
       setReceiverWardCode('');
       setDescription('');
       setDeclaredValue('');
-      const initDate = isTodayShiftAvailable ? 'TODAY' : 'TOMORROW';
-      const initShift = (initDate === 'TODAY' && currentHour >= 10.5) ? 'AFTERNOON' : 'MORNING';
       setPickupDateOption(initDate);
       setPickupShiftOption(initShift);
     }
-  }, [isOpen, isTodayShiftAvailable, currentHour]);
+  }, [isOpen]);
+
+  // Keep pickup date/shift valid if user fills form past 10:30 or 17:00 without touching activeStep or map coords
+  useEffect(() => {
+    if (!isOpen) return;
+    if (!isTodayShiftAvailable && pickupDateOption === 'TODAY') {
+      setPickupDateOption('TOMORROW');
+      setPickupShiftOption('MORNING');
+    } else if (isTodayShiftAvailable && pickupDateOption === 'TODAY' && currentHour >= 10.5 && pickupShiftOption === 'MORNING') {
+      setPickupShiftOption('AFTERNOON');
+    }
+  }, [isOpen, isTodayShiftAvailable, currentHour, pickupDateOption, pickupShiftOption]);
 
   const senderMapCallbackRef = useCallback((mapInstance: any) => {
     senderMapRef.current = mapInstance;

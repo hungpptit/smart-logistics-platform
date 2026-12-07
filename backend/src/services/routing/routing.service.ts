@@ -4,7 +4,10 @@ import { KMeansService } from './kmeans.service';
 import { AssignmentService } from './assignment.service';
 import {
   DISTANCE_RULE_VERSION,
+  isPickupOrderStatus,
+  PickupShiftCode,
   resolveClusterRouteFlags,
+  resolvePickupShiftInfo,
   STOP_SERVICE_MINUTES,
   URBAN_AVG_SPEED_KMH,
   URBAN_ROAD_TORTUOSITY_FACTOR,
@@ -20,6 +23,109 @@ import {
   isLastMileDeliveryStop,
   isLastMilePickupStop,
 } from '../../utils/pickup-handover.util';
+
+const VN_OFFSET_MS = 7 * 60 * 60 * 1000;
+
+export interface FilteredShiftOrdersResult<T = any> {
+  shift: PickupShiftCode;
+  shiftLabel: string;
+  todayKey: string;
+  startTime: Date;
+  matchedOrders: T[];
+  deferredCount: number;
+  missedMorningCount: number;
+}
+
+/**
+ * Lọc đơn lấy hàng (PICKUP) theo quy tắc ca lấy hàng (UTC+7):
+ * - READY_FOR_PICKUP (pickupType=PICKUP): khách đã báo sẵn sàng -> luôn gom ngay vào ca đang chạy (kể cả hẹn ca sau/ngày mai).
+ * - CREATED (pickupType=PICKUP): chỉ gom khi đã tới/quá ca hẹn hôm nay (hoặc miss ca sáng sau 12:00 VN); đơn hẹn ca sau/ngày mai giữ ngoài kho.
+ * - Loại trừ hoàn toàn đơn DROP_OFF (khách tự mang ra kho).
+ * - Các đơn giao hàng (AT_HUB / OUT_FOR_DELIVERY / DELIVERED) không bị ảnh hưởng.
+ */
+export function filterPickupOrdersForShift<
+  T extends { status?: string | null; pickupType?: string | null; scheduledPickupAt?: string | Date | null },
+>(orders: T[], targetShift?: PickupShiftCode, now: Date = new Date()): FilteredShiftOrdersResult<T> {
+  const vnNow = new Date(now.getTime() + VN_OFFSET_MS);
+  const year = vnNow.getUTCFullYear();
+  const month = vnNow.getUTCMonth();
+  const day = vnNow.getUTCDate();
+  const vnHour = vnNow.getUTCHours();
+
+  const mm = String(month + 1).padStart(2, '0');
+  const dd = String(day).padStart(2, '0');
+  const todayKey = `${year}-${mm}-${dd}`;
+  const dateLabel = `${dd}/${mm}`;
+
+  const isMorningExpired = vnHour >= 12;
+  const shift: PickupShiftCode = isMorningExpired ? 'AFTERNOON' : (targetShift ?? 'MORNING');
+  const openAt = new Date(
+    Date.UTC(year, month, day, shift === 'MORNING' ? 10 : 16, shift === 'MORNING' ? 30 : 0, 0, 0) - VN_OFFSET_MS
+  );
+  const startTime = new Date(Math.max(now.getTime(), openAt.getTime()));
+  const shortLabel = shift === 'MORNING' ? 'Ca Sáng (10:30 - 12:00)' : 'Ca Chiều (16:00 - 18:00)';
+
+  const matchedOrders: T[] = [];
+  let deferredCount = 0;
+  let missedMorningCount = 0;
+
+  for (const order of orders) {
+    if (!isPickupOrderStatus(order.status)) {
+      matchedOrders.push(order);
+      continue;
+    }
+
+    if (order.pickupType === 'DROP_OFF') {
+      deferredCount++;
+      continue;
+    }
+
+    if (order.status === OrderStatus.READY_FOR_PICKUP) {
+      matchedOrders.push(order);
+      continue;
+    }
+
+    if (!order.scheduledPickupAt) {
+      matchedOrders.push(order);
+      continue;
+    }
+
+    const info = resolvePickupShiftInfo(order.scheduledPickupAt);
+    if (!info) {
+      matchedOrders.push(order);
+      continue;
+    }
+
+    const isOverdueFromPastDays = info.dateKey < todayKey;
+    const isTodayMatchingShift = info.dateKey === todayKey && info.shift === shift;
+    const isTodayMissedMorning =
+      isMorningExpired && shift === 'AFTERNOON' && info.dateKey === todayKey && info.shift === 'MORNING';
+
+    if (isOverdueFromPastDays || isTodayMatchingShift || isTodayMissedMorning) {
+      matchedOrders.push(order);
+      if (isTodayMissedMorning) {
+        missedMorningCount++;
+      }
+    } else {
+      deferredCount++;
+    }
+  }
+
+  const shiftLabel =
+    missedMorningCount > 0
+      ? `${shortLabel} · ${dateLabel} (+${missedMorningCount} đơn miss sáng)`
+      : `${shortLabel} · ${dateLabel}`;
+
+  return {
+    shift,
+    shiftLabel,
+    todayKey,
+    startTime,
+    matchedOrders,
+    deferredCount,
+    missedMorningCount,
+  };
+}
 
 export class RoutingService {
   private kmeansService = new KMeansService();
@@ -130,10 +236,104 @@ export class RoutingService {
     };
   }
 
+  private async computeClustersForBucket(
+    bucketOrders: any[],
+    facilityLocation: { lat: number; lng: number },
+    driverLimit: number,
+    routeType: string,
+    startTime: Date
+  ): Promise<any[]> {
+    const K = Math.min(driverLimit, bucketOrders.length);
+    if (K <= 0) return [];
+
+    let clusters: any[] = [];
+    const batchFlags = resolveClusterRouteFlags(bucketOrders, routeType);
+    const aiServiceUrl = env.aiServiceUrl;
+
+    try {
+      const aiResponse = await fetch(`${aiServiceUrl}/api/v1/ai/optimize`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          orders: bucketOrders,
+          facilityLocation,
+          k: K,
+          routeType,
+          returnToHub: batchFlags.returnToHub,
+          includeStartFromHub: batchFlags.includeStartFromHub,
+          startTime: startTime.toISOString(),
+        }),
+        signal: AbortSignal.timeout(30000),
+      });
+
+      if (aiResponse.ok) {
+        const aiData = (await aiResponse.json()) as any;
+        const returnedClusters = aiData?.data?.clusters;
+        const versionOk = aiData?.data?.distanceRuleVersion === DISTANCE_RULE_VERSION;
+        const flagsMatch =
+          Array.isArray(returnedClusters) &&
+          returnedClusters.every((c: any) => {
+            const expected = resolveClusterRouteFlags(c?.orders || [], routeType);
+            return (
+              c?.appliedIncludeStartFromHub === expected.includeStartFromHub &&
+              c?.appliedReturnToHub === expected.returnToHub
+            );
+          });
+
+        if (aiData?.success && Array.isArray(returnedClusters) && versionOk && flagsMatch) {
+          clusters = returnedClusters;
+          console.log(
+            `🤖 [Main Backend] Successfully delegated AI optimization to Standalone AI Microservice (${aiServiceUrl}, rule=${DISTANCE_RULE_VERSION})`
+          );
+        } else if (aiData?.success && Array.isArray(returnedClusters)) {
+          console.warn(
+            `⚠️ [Main Backend] AI Microservice lệch distanceRuleVersion/flags (${aiData?.data?.distanceRuleVersion || 'legacy'}). Tự động fallback sang VRPService nội bộ để bảo đảm quy tắc Cách 1!`
+          );
+        }
+      }
+    } catch (err) {
+      console.warn(`⚠️ [Main Backend] Standalone AI Microservice unreachable, using local fallback:`, (err as Error).message);
+    }
+
+    if (clusters.length === 0) {
+      const rawClusters = this.kmeansService.clusterOrders(bucketOrders, K);
+      clusters = [];
+      for (const c of rawClusters) {
+        const clusterFlags = resolveClusterRouteFlags(c.orders, routeType);
+        const res = await this.vrpService.optimizeRouteWithMetrics(
+          c.orders,
+          facilityLocation,
+          startTime,
+          clusterFlags.returnToHub,
+          undefined,
+          clusterFlags.includeStartFromHub
+        );
+        clusters.push({
+          ...c,
+          orders: res.orders,
+          plannedDistanceKm: res.metrics.plannedDistanceKm,
+          plannedDurationMin: res.metrics.plannedDurationMin,
+          matrixSource: res.metrics.matrixSource,
+          appliedIncludeStartFromHub: clusterFlags.includeStartFromHub,
+          appliedReturnToHub: clusterFlags.returnToHub,
+          distanceRule: clusterFlags.distanceRule,
+        });
+      }
+    }
+
+    return clusters;
+  }
+
   /**
    * Triggers the AI routing optimization pipeline for a facility.
    */
-  public async optimizeRoutesForFacility(facilityId: string, creatorId: string, routeType: string = 'ALL', preview: boolean = false) {
+  public async optimizeRoutesForFacility(
+    facilityId: string,
+    creatorId: string,
+    routeType: string = 'ALL',
+    preview: boolean = false,
+    pickupShift?: PickupShiftCode
+  ) {
     // 0. Automatically reset previous PLANNED routes for this facility if not in preview mode
     if (!preview) {
       await this.resetPlannedRoutesForFacility(facilityId, routeType);
@@ -157,11 +357,13 @@ export class RoutingService {
     };
 
     // 2. Fetch all orders ready for AI routing at this facility based on routeType (PICKUP, DELIVERY, or ALL)
+    // Với PICKUP: lấy READY_FOR_PICKUP (pickupType=PICKUP) và CREATED (pickupType=PICKUP); loại trừ DROP_OFF.
     let orderConditions: any[] = [];
     if (routeType === 'PICKUP') {
       orderConditions.push({
         originFacilityId: facilityId,
-        status: OrderStatus.READY_FOR_PICKUP,
+        pickupType: 'PICKUP',
+        status: { in: [OrderStatus.READY_FOR_PICKUP, OrderStatus.CREATED] },
       });
     } else if (routeType === 'DELIVERY') {
       orderConditions.push({
@@ -172,7 +374,8 @@ export class RoutingService {
       // ALL / Dual-flag (Cờ Kép)
       orderConditions.push({
         originFacilityId: facilityId,
-        status: OrderStatus.READY_FOR_PICKUP,
+        pickupType: 'PICKUP',
+        status: { in: [OrderStatus.READY_FOR_PICKUP, OrderStatus.CREATED] },
       });
       orderConditions.push({
         destinationFacilityId: facilityId,
@@ -190,11 +393,36 @@ export class RoutingService {
     });
 
     if (orders.length === 0) {
-      const typeLabel = routeType === 'PICKUP' ? 'LẤY HÀNG (READY_FOR_PICKUP)' : routeType === 'DELIVERY' ? 'GIAO HÀNG (AT_HUB)' : 'Lấy hàng / Giao hàng';
+      const typeLabel = routeType === 'PICKUP' ? 'LẤY HÀNG (Sẵn sàng lấy / Đã tạo chờ lấy)' : routeType === 'DELIVERY' ? 'GIAO HÀNG (AT_HUB)' : 'Lấy hàng / Giao hàng';
       throw new BadRequestException(`Không có đơn hàng nào ở trạng thái "${typeLabel}" tại bưu cục này`);
     }
 
-    console.log(`🔍 [AI DEBUG] 1. Total Orders fetched for facility ${facilityId} (routeType: ${routeType}): ${orders.length}`);
+    // 2b. Nếu chạy lấy hàng (PICKUP / ALL), chỉ lọc đơn thuộc Ngày hôm nay + Ca đang chọn; đơn ca sau / ngày mai để yên ngoài kho
+    let targetOrders = orders;
+    let activePickupShift: PickupShiftCode | null = null;
+    let activePickupShiftLabel: string | null = null;
+    let effectiveStartTime = new Date();
+
+    if (routeType !== 'DELIVERY') {
+      const shiftResult = filterPickupOrdersForShift(orders, pickupShift, new Date());
+      if (shiftResult.matchedOrders.length === 0) {
+        const deferredHint =
+          shiftResult.deferredCount > 0
+            ? ` (hiện có ${shiftResult.deferredCount} đơn đang hẹn ở ca khác hoặc ngày mai chưa tới lượt gom)`
+            : '';
+        throw new BadRequestException(
+          `Không có đơn lấy hàng nào cho ${shiftResult.shiftLabel} hôm nay${deferredHint}.`
+        );
+      }
+      targetOrders = shiftResult.matchedOrders;
+      activePickupShift = shiftResult.shift;
+      activePickupShiftLabel = shiftResult.shiftLabel;
+      effectiveStartTime = shiftResult.startTime;
+    }
+
+    console.log(
+      `🔍 [AI DEBUG] 1. Orders fetched=${orders.length}, targetOrders=${targetOrders.length} (routeType=${routeType}, shift=${activePickupShiftLabel || 'N/A'})`
+    );
 
     // 3. Fetch all active drivers assigned to this facility
     const drivers = await prisma.staff.findMany({
@@ -237,7 +465,7 @@ export class RoutingService {
     // Van an toàn (Safety Valve): Tính số lượng tài xế cần thiết cho đợt giao sọt bưu cục (tối đa 25 đơn/tài xế)
     const TARGET_RESERVE_K = 1;
     const MAX_ORDERS_PER_BATCH_DRIVER = 25;
-    const neededBatchDrivers = Math.ceil(orders.length / MAX_ORDERS_PER_BATCH_DRIVER);
+    const neededBatchDrivers = Math.ceil(targetOrders.length / MAX_ORDERS_PER_BATCH_DRIVER);
 
     // Nếu đơn quá tải khiến số tài xế còn lại không đủ, tự động giảm reserveK (thậm chí về 0) để cứu tải cho bưu cục
     const maxPossibleReserve = Math.max(0, capableDrivers.length - neededBatchDrivers);
@@ -259,138 +487,90 @@ export class RoutingService {
     const availableDrivers = batch;
     console.log(`🔍 [AI DEBUG] 2. Available Drivers for Batch: ${availableDrivers.length} (${availableDrivers.map((d) => d.fullName).join(', ')})`);
 
-    // 4. Delegate AI K-Means & VRP Genetic Algorithm to Standalone AI Microservice (Port 5001)
-    const K = Math.min(availableDrivers.length, orders.length);
-    let clusters: any[] = [];
+    // 4. Chạy AI gom cụm + VRP cho đúng tập đơn của ca đã lọc (hoặc toàn bộ đơn DELIVERY)
+    const activeBucket = {
+      key: activePickupShift || 'DELIVERY',
+      pickupShift: activePickupShift,
+      pickupShiftLabel: activePickupShiftLabel,
+      startTime: effectiveStartTime,
+      orders: targetOrders,
+    };
 
-    // Nhận diện nghiệp vụ theo từng cụm (PICKUP: #1->...->Kho; DELIVERY: Kho->#1->...->#N; ALL trộn: Kho->...->Kho)
-    const batchFlags = resolveClusterRouteFlags(orders, routeType);
+    const clusters = await this.computeClustersForBucket(
+      activeBucket.orders,
+      facilityLocation,
+      availableDrivers.length,
+      routeType,
+      activeBucket.startTime
+    );
 
-    const aiServiceUrl = env.aiServiceUrl;
-    try {
-      const aiResponse = await fetch(`${aiServiceUrl}/api/v1/ai/optimize`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          orders,
-          facilityLocation,
-          k: K,
-          routeType,
-          returnToHub: batchFlags.returnToHub,
-          includeStartFromHub: batchFlags.includeStartFromHub,
-        }),
-        signal: AbortSignal.timeout(30000),
-      });
+    console.log(
+      `🔍 [AI DEBUG] 3. Bucket=${activeBucket.key} (${activeBucket.orders.length} orders) -> Clusters produced: ${clusters.length} (Counts: ${clusters.map((c: any) => c.orders.length).join(', ')})`
+    );
 
-      if (aiResponse.ok) {
-        const aiData = (await aiResponse.json()) as any;
-        const returnedClusters = aiData?.data?.clusters;
-        const versionOk = aiData?.data?.distanceRuleVersion === DISTANCE_RULE_VERSION;
-        const flagsMatch =
-          Array.isArray(returnedClusters) &&
-          returnedClusters.every((c: any) => {
-            const expected = resolveClusterRouteFlags(c?.orders || [], routeType);
-            return (
-              c?.appliedIncludeStartFromHub === expected.includeStartFromHub &&
-              c?.appliedReturnToHub === expected.returnToHub
-            );
-          });
-
-        if (aiData?.success && Array.isArray(returnedClusters) && versionOk && flagsMatch) {
-          clusters = returnedClusters;
-          console.log(
-            `🤖 [Main Backend] Successfully delegated AI optimization to Standalone AI Microservice (${aiServiceUrl}, rule=${DISTANCE_RULE_VERSION})`
-          );
-        } else if (aiData?.success && Array.isArray(returnedClusters)) {
-          console.warn(
-            `⚠️ [Main Backend] AI Microservice lệch distanceRuleVersion/flags (${aiData?.data?.distanceRuleVersion || 'legacy'}). Tự động fallback sang VRPService nội bộ để bảo đảm quy tắc Cách 1!`
-          );
-        }
-      }
-    } catch (err) {
-      console.warn(`⚠️ [Main Backend] Standalone AI Microservice unreachable, using local fallback:`, (err as Error).message);
-    }
-
-    // Fallback if AI Microservice is not running or mismatched version
-    if (clusters.length === 0) {
-      const rawClusters = this.kmeansService.clusterOrders(orders, K);
-      clusters = [];
-      for (const c of rawClusters) {
-        const clusterFlags = resolveClusterRouteFlags(c.orders, routeType);
-        const res = await this.vrpService.optimizeRouteWithMetrics(
-          c.orders,
-          facilityLocation,
-          new Date(),
-          clusterFlags.returnToHub,
-          undefined,
-          clusterFlags.includeStartFromHub
-        );
-        clusters.push({
-          ...c,
-          orders: res.orders,
-          plannedDistanceKm: res.metrics.plannedDistanceKm,
-          plannedDurationMin: res.metrics.plannedDurationMin,
-          matrixSource: res.metrics.matrixSource,
-          appliedIncludeStartFromHub: clusterFlags.includeStartFromHub,
-          appliedReturnToHub: clusterFlags.returnToHub,
-          distanceRule: clusterFlags.distanceRule,
-        });
-      }
-    }
-
-    console.log(`🔍 [AI DEBUG] 3. Clusters produced: ${clusters.length} (Counts: ${clusters.map((c: any) => c.orders.length).join(', ')})`);
-
-    // 5. Assign drivers to clusters using Hungarian Algorithm
+    // 5. Assign drivers to clusters
     const assignments = await this.assignmentService.assignDriversToClusters(
       availableDrivers,
       clusters,
       facilityLocation
     );
 
-    console.log(`🔍 [AI DEBUG] 4. Assignments produced: ${assignments.length}`, assignments);
+    console.log(`🔍 [AI DEBUG] 4. Bucket=${activeBucket.key} -> Assignments produced: ${assignments.length}`, assignments);
 
-    if (assignments.length === 0) {
+    const bucketPlans = [{ bucket: activeBucket, clusters, assignments }];
+
+    const totalAssignments = bucketPlans.reduce((sum, bp) => sum + bp.assignments.length, 0);
+    if (totalAssignments === 0) {
       throw new BadRequestException('Không thể phân bổ tài xế cho các cụm đơn hàng');
     }
 
     // If preview mode is requested, return the calculated routes and assignments WITHOUT saving anything to DB
     if (preview) {
-      const previewRoutes = assignments.map((assignment, index) => {
-        const driver = availableDrivers.find((d) => d.id === assignment.driverId);
-        const cluster = clusters[assignment.clusterId] || clusters.find((c: any) => c.id === assignment.clusterId);
-        if (!driver || !cluster || !cluster.orders || cluster.orders.length === 0) return null;
+      const previewRoutes: any[] = [];
+      let routeIndex = 1;
 
-        const sortedOrders = cluster.orders;
-        const matrixSource = cluster.matrixSource || 'haversine';
-        const { plannedDistanceKm, plannedDurationMin, distanceRule } =
-          this.resolveClusterDistanceAndDuration(cluster, sortedOrders, facilityLocation, routeType);
+      for (const { bucket, clusters, assignments } of bucketPlans) {
+        for (const assignment of assignments) {
+          const driver = availableDrivers.find((d) => d.id === assignment.driverId);
+          const cluster = clusters[assignment.clusterId] || clusters.find((c: any) => c.id === assignment.clusterId);
+          if (!driver || !cluster || !cluster.orders || cluster.orders.length === 0) continue;
 
-        return {
-          id: `preview-${index + 1}`,
-          routeCode: `AI-GỢI Ý TUYẾN ${index + 1}`,
-          driver: {
-            id: driver.id,
-            fullName: driver.fullName,
-            phoneNumber: driver.phone,
-            position: driver.position,
-          },
-          plannedDistanceKm,
-          plannedDurationMin,
-          matrixSource,
-          distanceRule,
-          totalStops: sortedOrders.length,
-          orders: sortedOrders.map((o: any, sIdx: number) => ({
-            id: o.id,
-            trackingNumber: o.trackingNumber,
-            recipientName: o.recipientName,
-            senderName: o.senderName,
-            address: (o.status === OrderStatus.READY_FOR_PICKUP ? o.pickupAddressText : o.deliveryAddressText) || 'Địa chỉ',
-            type: o.status === OrderStatus.READY_FOR_PICKUP ? 'PICKUP' : 'DELIVERY',
-            status: o.status,
-            sequence: sIdx + 1,
-          })),
-        };
-      }).filter(Boolean);
+          const sortedOrders = cluster.orders;
+          const matrixSource = cluster.matrixSource || 'haversine';
+          const { plannedDistanceKm, plannedDurationMin, distanceRule } =
+            this.resolveClusterDistanceAndDuration(cluster, sortedOrders, facilityLocation, routeType);
+
+          previewRoutes.push({
+            id: `preview-${routeIndex}`,
+            routeCode: `AI-GỢI Ý TUYẾN ${routeIndex}`,
+            pickupShift: bucket.pickupShift,
+            pickupShiftLabel: bucket.pickupShiftLabel,
+            driver: {
+              id: driver.id,
+              fullName: driver.fullName,
+              phoneNumber: driver.phone,
+              position: driver.position,
+            },
+            plannedDistanceKm,
+            plannedDurationMin,
+            matrixSource,
+            distanceRule,
+            totalStops: sortedOrders.length,
+            orders: sortedOrders.map((o: any, sIdx: number) => ({
+              id: o.id,
+              trackingNumber: o.trackingNumber,
+              recipientName: o.recipientName,
+              senderName: o.senderName,
+              address: (isPickupOrderStatus(o.status) ? o.pickupAddressText : o.deliveryAddressText) || 'Địa chỉ',
+              type: isPickupOrderStatus(o.status) ? 'PICKUP' : 'DELIVERY',
+              status: o.status,
+              scheduledPickupAt: o.scheduledPickupAt ?? null,
+              sequence: sIdx + 1,
+            })),
+          });
+          routeIndex++;
+        }
+      }
 
       const totalDistanceKm = Number(
         previewRoutes
@@ -405,7 +585,7 @@ export class RoutingService {
       return {
         isPreview: true,
         routes: previewRoutes,
-        totalOrders: orders.length,
+        totalOrders: targetOrders.length,
         totalRoutes: previewRoutes.length,
         totalDistanceKm,
         totalDurationMin,
@@ -420,14 +600,15 @@ export class RoutingService {
     const optimization = await prisma.routeOptimization.create({
       data: {
         algorithmName: 'KMeans + Hungarian + GeneticAlgorithm',
-        inputShipmentCount: orders.length,
+        inputShipmentCount: targetOrders.length,
         outputRouteCount: 0,
         optimizationStatus: 'SUCCESS',
       },
     });
 
-    // 6. Run the routing logic for each assigned driver and cluster
-    for (const assignment of assignments) {
+    // 6. Run the routing logic for each bucket, assigned driver and cluster
+    for (const { bucket, clusters, assignments } of bucketPlans) {
+      for (const assignment of assignments) {
       const driver = availableDrivers.find((d) => d.id === assignment.driverId);
       const cluster = clusters[assignment.clusterId] || clusters.find((c: any) => c.id === assignment.clusterId);
 
@@ -461,6 +642,9 @@ export class RoutingService {
               vehicle: true,
             },
           })) as any;
+          if (activeAssignment) {
+            driver.assignments = [...(driver.assignments || []), activeAssignment as any];
+          }
         }
       }
 
@@ -617,7 +801,7 @@ export class RoutingService {
           status: nextStatus,
           changedByUserId: creatorId || null,
           reason: isPickup
-            ? `Đơn hàng đã được bưu cục tiếp nhận và phân công tài xế đến lấy hàng (Chuyến ${routeCode})`
+            ? `Đơn hàng đã được bưu cục tiếp nhận và phân công tài xế đến lấy hàng (Chuyến ${routeCode}${bucket.pickupShiftLabel ? ` · ${bucket.pickupShiftLabel}` : ''})`
             : `Đơn hàng đã được bưu cục phân loại vào khu vực giao hàng, sẵn sàng xuất kho đi giao (Chuyến ${routeCode})`,
         });
       }
@@ -650,6 +834,7 @@ export class RoutingService {
       }
 
       createdRoutes.push(route);
+      }
     }
 
     // 7. Update the RouteOptimization log with final output route count

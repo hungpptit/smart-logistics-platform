@@ -74,6 +74,8 @@ export interface ActionData {
     serviceName?: string;
     pickupType?: string;
     pickupTypeText?: string;
+    scheduledPickupAt?: string | null;
+    scheduledPickupLabel?: string | null;
     feePayer?: string;
     feePayerText?: string;
     isFragile?: boolean;
@@ -424,6 +426,14 @@ export const ActionConfirmationCard: React.FC<ActionConfirmationCardProps> = ({
                 </span>
               </div>
             </div>
+            {actionData.details.scheduledPickupLabel && (
+              <div className="flex items-center gap-1.5 pt-0.5">
+                <span className="text-gray-500 font-medium shrink-0">Lịch hẹn lấy hàng:</span>
+                <span className="font-bold text-amber-800 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded text-[11px]">
+                  {actionData.details.scheduledPickupLabel}
+                </span>
+              </div>
+            )}
 
             {/* Kiện hàng & Người trả cước */}
             <div className="flex flex-wrap items-center justify-between gap-2 text-gray-700">

@@ -7,6 +7,7 @@ import { OrderStatus, PaymentStatus, CustomerAddressType, RouteStopStatus, Route
 import { resolveAddressDetails } from '../utils/address-resolver';
 import { getTrackingGateway } from '../gateways/tracking.gateway';
 import { buildOrderRouteChecklist } from './routing/order_route_checklist.service';
+import { resolveNearestPickupSlot, resolvePickupShiftInfo } from './routing/vrp.service';
 import {
   evaluateDeliveryReturnHandover,
   evaluatePickupRouteHandover,
@@ -1086,8 +1087,19 @@ export class OrderService {
       if (order.customerId !== customerId) {
         throw new ForbiddenException('Bạn không có quyền cập nhật đơn hàng này');
       }
-      if (dto.status !== OrderStatus.READY_FOR_PICKUP && dto.status !== OrderStatus.CANCELLED) {
-        throw new ForbiddenException('Khách hàng chỉ có quyền cập nhật trạng thái Sẵn sàng lấy hàng hoặc Hủy đơn');
+      const isCustomerRescheduleFromPickFailed =
+        order.status === OrderStatus.PICK_FAILED &&
+        dto.status === OrderStatus.CREATED &&
+        Boolean(dto.scheduledPickupAt);
+
+      if (
+        dto.status !== OrderStatus.READY_FOR_PICKUP &&
+        dto.status !== OrderStatus.CANCELLED &&
+        !isCustomerRescheduleFromPickFailed
+      ) {
+        throw new ForbiddenException(
+          'Khách hàng chỉ có quyền cập nhật Sẵn sàng lấy hàng, Hẹn lại lịch lấy hoặc Hủy đơn'
+        );
       }
     }
 
@@ -1152,11 +1164,14 @@ export class OrderService {
             'ORDER_PHYSICAL_FACILITY_FORBIDDEN'
           );
         }
-      } else if (order.status === OrderStatus.PICK_FAILED && dto.status === OrderStatus.READY_FOR_PICKUP) {
+      } else if (
+        order.status === OrderStatus.PICK_FAILED &&
+        (dto.status === OrderStatus.READY_FOR_PICKUP || dto.status === OrderStatus.CREATED)
+      ) {
         if (order.originFacilityId) {
           if (!staffScope.allowedFacilityIds.includes(order.originFacilityId)) {
             throw new ForbiddenException(
-              'Chỉ nhân viên tại bưu cục lấy hàng gốc mới có quyền chuyển đơn lấy thất bại về Sẵn sàng lấy hàng',
+              'Chỉ nhân viên tại bưu cục lấy hàng gốc mới có quyền xử lý hẹn lấy lại cho đơn lấy thất bại',
               'ORDER_ORIGIN_FACILITY_FORBIDDEN'
             );
           }
@@ -1356,7 +1371,9 @@ export class OrderService {
         (freshOrder.status === OrderStatus.DELIVERY_FAILED ||
           freshOrder.status === OrderStatus.PICK_FAILED ||
           freshOrder.status === OrderStatus.RETURNING) &&
-        (dto.status === OrderStatus.AT_HUB || dto.status === OrderStatus.READY_FOR_PICKUP) &&
+        (dto.status === OrderStatus.AT_HUB ||
+          dto.status === OrderStatus.READY_FOR_PICKUP ||
+          (freshOrder.status === OrderStatus.PICK_FAILED && dto.status === OrderStatus.CREATED)) &&
         freshOrder.payment
       ) {
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${freshOrder.payment.id}))`;
@@ -1438,6 +1455,42 @@ export class OrderService {
       }
 
       const updateData: any = { status: dto.status, updatedBy: userId };
+      let autoScheduleReason: string | null = null;
+
+      if (freshOrder.pickupType === 'PICKUP' && dto.status === OrderStatus.READY_FOR_PICKUP) {
+        const parsedDtoPickup = dto.scheduledPickupAt ? new Date(dto.scheduledPickupAt) : null;
+        if (parsedDtoPickup && !Number.isNaN(parsedDtoPickup.getTime())) {
+          updateData.scheduledPickupAt = parsedDtoPickup;
+          const info = resolvePickupShiftInfo(parsedDtoPickup);
+          if (freshOrder.status === OrderStatus.PICK_FAILED) {
+            autoScheduleReason = `Người gửi hẹn lấy lại ngay vào ${info?.label || 'lịch hẹn mới'} (sau lần lấy hàng trước chưa thành công)`;
+          }
+        } else {
+          const nearest = resolveNearestPickupSlot(new Date());
+          const currentPickupMs = freshOrder.scheduledPickupAt ? freshOrder.scheduledPickupAt.getTime() : null;
+          if (
+            freshOrder.status === OrderStatus.PICK_FAILED ||
+            currentPickupMs === null ||
+            currentPickupMs > nearest.scheduledPickupAt.getTime()
+          ) {
+            updateData.scheduledPickupAt = nearest.scheduledPickupAt;
+            autoScheduleReason =
+              freshOrder.status === OrderStatus.PICK_FAILED
+                ? `Người gửi hẹn lấy lại ngay vào ca gần nhất: ${nearest.label} (sau lần lấy hàng trước chưa thành công)`
+                : `Người gửi báo sẵn sàng lấy hàng — cập nhật lịch lấy vào ca gần nhất: ${nearest.label}`;
+          }
+        }
+      } else if (freshOrder.status === OrderStatus.PICK_FAILED && dto.status === OrderStatus.CREATED) {
+        const parsedDtoPickup = dto.scheduledPickupAt ? new Date(dto.scheduledPickupAt) : null;
+        if (parsedDtoPickup && !Number.isNaN(parsedDtoPickup.getTime())) {
+          updateData.scheduledPickupAt = parsedDtoPickup;
+          const info = resolvePickupShiftInfo(parsedDtoPickup);
+          autoScheduleReason = `Người gửi hẹn lấy lại vào ${info?.label || 'lịch hẹn mới'} (sau lần lấy hàng trước chưa thành công)`;
+        } else {
+          autoScheduleReason = 'Người gửi hẹn lấy lại (sau lần lấy hàng trước chưa thành công)';
+        }
+      }
+
       if (dto.status === OrderStatus.DELIVERY_FAILED) {
         updateData.deliveryFailedCount = { increment: 1 };
       }
@@ -1455,7 +1508,8 @@ export class OrderService {
         data: updateData,
       });
 
-      const baseHistoryReason = dto.reason?.trim() || `Cập nhật trạng thái đơn hàng sang ${dto.status}`;
+      const baseHistoryReason =
+        dto.reason?.trim() || autoScheduleReason || `Cập nhật trạng thái đơn hàng sang ${dto.status}`;
       const historyReason = cleanRequestId ? `${baseHistoryReason} [req:${cleanRequestId}]` : baseHistoryReason;
 
       // Write status history

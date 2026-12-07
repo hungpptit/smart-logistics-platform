@@ -7,8 +7,10 @@ export class RoutingController {
 
   public optimize = async (req: Request, res: Response, next: NextFunction) => {
     try {
-      const { facilityId, routeType = 'ALL', preview = false } = req.body;
+      const { facilityId, routeType = 'ALL', preview = false, pickupShift } = req.body;
       const creatorId = (req as any).user?.id;
+      const normalizedPickupShift =
+        pickupShift === 'MORNING' || pickupShift === 'AFTERNOON' ? pickupShift : undefined;
 
       if (!facilityId) {
         return res.status(400).json({
@@ -32,7 +34,13 @@ export class RoutingController {
       }
 
       const isPreview = Boolean(preview);
-      const routes = await this.routingService.optimizeRoutesForFacility(facilityId, creatorId, routeType, isPreview);
+      const routes = await this.routingService.optimizeRoutesForFacility(
+        facilityId,
+        creatorId,
+        routeType,
+        isPreview,
+        normalizedPickupShift
+      );
 
       const typeDesc = routeType === 'PICKUP' ? 'Lấy Hàng' : routeType === 'DELIVERY' ? 'Giao Hàng' : 'Cờ Kép Lấy & Giao';
       return res.status(200).json({

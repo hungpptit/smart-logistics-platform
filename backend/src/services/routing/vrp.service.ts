@@ -6,6 +6,134 @@ export const STOP_SERVICE_MINUTES = 5; // Thời gian dừng phục vụ mỗi �
 export const DISTANCE_RULE_VERSION = 'v2-way1';
 
 export type DistanceRuleType = 'DELIVERY' | 'PICKUP' | 'ROUND_TRIP';
+export type PickupShiftCode = 'MORNING' | 'AFTERNOON';
+
+export interface PickupShiftInfo {
+  shift: PickupShiftCode;
+  dateKey: string;
+  shiftKey: string;
+  dateLabel: string;
+  shortLabel: string;
+  label: string;
+  openAt: Date;
+  deadlineAt: Date;
+}
+
+const VN_OFFSET_MS = 7 * 60 * 60 * 1000;
+
+export function isPickupOrderStatus(status?: string | null): boolean {
+  return status !== 'AT_HUB' && status !== 'OUT_FOR_DELIVERY' && status !== 'DELIVERED';
+}
+
+/**
+ * Chuẩn hóa mốc lịch hẹn lấy hàng theo giờ Việt Nam (UTC+7):
+ * - Trước 12:00 VN -> Ca Sáng (10:30 - 12:00), hạn chót 12:00 cùng ngày
+ * - Từ 12:00 VN trở đi -> Ca Chiều (16:00 - 18:00), hạn chót 18:00 cùng ngày
+ */
+export function resolvePickupShiftInfo(scheduledPickupAt?: string | Date | null): PickupShiftInfo | null {
+  if (!scheduledPickupAt) return null;
+  const rawDate = scheduledPickupAt instanceof Date ? scheduledPickupAt : new Date(scheduledPickupAt);
+  if (Number.isNaN(rawDate.getTime())) return null;
+
+  const vnTime = new Date(rawDate.getTime() + VN_OFFSET_MS);
+  const year = vnTime.getUTCFullYear();
+  const month = vnTime.getUTCMonth();
+  const day = vnTime.getUTCDate();
+  const vnHour = vnTime.getUTCHours();
+
+  const shift: PickupShiftCode = vnHour < 12 ? 'MORNING' : 'AFTERNOON';
+  const yyyy = String(year);
+  const mm = String(month + 1).padStart(2, '0');
+  const dd = String(day).padStart(2, '0');
+  const dateLabel = `${dd}/${mm}`;
+  const dateKey = `${yyyy}-${mm}-${dd}`;
+  const shiftKey = `${dateKey}_${shift}`;
+
+  const openAt = new Date(
+    Date.UTC(year, month, day, shift === 'MORNING' ? 10 : 16, shift === 'MORNING' ? 30 : 0, 0, 0) - VN_OFFSET_MS
+  );
+  const deadlineAt = new Date(
+    Date.UTC(year, month, day, shift === 'MORNING' ? 12 : 18, 0, 0, 0) - VN_OFFSET_MS
+  );
+  const shortLabel = shift === 'MORNING' ? 'Ca Sáng (10:30 - 12:00)' : 'Ca Chiều (16:00 - 18:00)';
+
+  return {
+    shift,
+    dateKey,
+    shiftKey,
+    dateLabel,
+    shortLabel,
+    label: `${shortLabel} · ${dateLabel}`,
+    openAt,
+    deadlineAt,
+  };
+}
+
+/**
+ * Xác định ca lấy hàng gần nhất khả dụng theo múi giờ Việt Nam (UTC+7):
+ * - Trước 12:00 VN -> Ca Sáng hôm nay (11:00 VN, khung 10:30 - 12:00)
+ * - 12:00 - 17:59 VN -> Ca Chiều hôm nay (17:00 VN, khung 16:00 - 18:00)
+ * - Từ 18:00 VN trở đi -> Ca Sáng ngày mai (11:00 VN ngày mai)
+ */
+export function resolveNearestPickupSlot(now: Date = new Date()): {
+  scheduledPickupAt: Date;
+  shift: PickupShiftCode;
+  label: string;
+} {
+  const vnNow = new Date(now.getTime() + VN_OFFSET_MS);
+  const vnHour = vnNow.getUTCHours();
+
+  let dayOffset = 0;
+  let shift: PickupShiftCode = 'MORNING';
+
+  if (vnHour < 12) {
+    shift = 'MORNING';
+  } else if (vnHour < 18) {
+    shift = 'AFTERNOON';
+  } else {
+    dayOffset = 1;
+    shift = 'MORNING';
+  }
+
+  const scheduledPickupAt = new Date(
+    Date.UTC(
+      vnNow.getUTCFullYear(),
+      vnNow.getUTCMonth(),
+      vnNow.getUTCDate() + dayOffset,
+      shift === 'MORNING' ? 11 : 17,
+      0,
+      0,
+      0
+    ) - VN_OFFSET_MS
+  );
+  const info = resolvePickupShiftInfo(scheduledPickupAt)!;
+  return {
+    scheduledPickupAt,
+    shift,
+    label: info.label,
+  };
+}
+
+/**
+ * Xác định mốc deadline đưa vào hàm mục tiêu VRP:
+ * - Đơn PICKUP có scheduledPickupAt -> dùng giờ kết thúc ca lấy hàng (12:00 hoặc 18:00 UTC+7)
+ * - Đơn DELIVERY hoặc không có scheduledPickupAt -> giữ nguyên estimatedDeliveryDate
+ */
+export function resolveOrderDeadline(order: {
+  status?: string | null;
+  estimatedDeliveryDate?: string | Date | null;
+  scheduledPickupAt?: string | Date | null;
+}): Date | null {
+  if (isPickupOrderStatus(order.status) && order.scheduledPickupAt) {
+    const shiftInfo = resolvePickupShiftInfo(order.scheduledPickupAt);
+    if (shiftInfo) return shiftInfo.deadlineAt;
+  }
+  if (!order.estimatedDeliveryDate) return null;
+  const est = order.estimatedDeliveryDate instanceof Date
+    ? order.estimatedDeliveryDate
+    : new Date(order.estimatedDeliveryDate);
+  return Number.isNaN(est.getTime()) ? null : est;
+}
 
 export function resolveClusterRouteFlags(
   orders: Array<{ status?: string | null }>,
@@ -283,7 +411,7 @@ export class VRPService {
     }
 
     const orderIndices = orders.map((_, idx) => idx + 1);
-    const estimatedDeliveryDates = orders.map((o) => o.estimatedDeliveryDate);
+    const orderDeadlines = orders.map((o) => resolveOrderDeadline(o as any));
 
     // GA luôn tối ưu thứ tự xuất phát từ Bưu cục (prevNode = 0) để giữ chuẩn deadline & benchmark
     const optimalPermutation =
@@ -293,7 +421,7 @@ export class VRPService {
             orderIndices,
             distanceMatrix,
             durationMatrix,
-            estimatedDeliveryDates,
+            orderDeadlines,
             startTime,
             returnToHub
           );

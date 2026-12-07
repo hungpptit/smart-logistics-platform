@@ -5,6 +5,7 @@ import { GeocodingService } from '../../geocoding.service';
 import { actionTokenService, ActionType } from '../action_token.service';
 import { ToolContext } from './customer_read.tools';
 import { BadRequestException } from '../../../middlewares/error.middleware';
+import { resolvePickupShiftInfo } from '../../routing/vrp.service';
 
 const pricingService = new PricingService();
 const orderService = new OrderService();
@@ -328,6 +329,71 @@ export async function requestRescheduleDelivery(
   }
 }
 
+const VN_OFFSET_MS = 7 * 60 * 60 * 1000;
+
+/**
+ * Chuẩn hóa ngày và ca hẹn shipper lấy hàng theo múi giờ Việt Nam (UTC+7)
+ * để đồng bộ với Form Web/Mobile và thuật toán tách ca của AI Routing.
+ */
+export function resolveChatbotScheduledPickup(
+  pickupDateOption?: string | null,
+  pickupShiftOption?: string | null,
+  pickupType: 'PICKUP' | 'DROP_OFF' = 'PICKUP',
+  now: Date = new Date()
+): {
+  scheduledPickupAt: string | null;
+  scheduledPickupLabel: string | null;
+  pickupDateOption: 'TODAY' | 'TOMORROW' | null;
+  pickupShiftOption: 'MORNING' | 'AFTERNOON' | null;
+} {
+  if (pickupType === 'DROP_OFF') {
+    return {
+      scheduledPickupAt: null,
+      scheduledPickupLabel: null,
+      pickupDateOption: null,
+      pickupShiftOption: null,
+    };
+  }
+
+  const vnNow = new Date(now.getTime() + VN_OFFSET_MS);
+  const vnHourDec = vnNow.getUTCHours() + vnNow.getUTCMinutes() / 60;
+  const rawDate = (pickupDateOption || '').trim().toUpperCase();
+  const rawShift = (pickupShiftOption || '').trim().toUpperCase();
+
+  let dayOffset = rawDate === 'TOMORROW' ? 1 : rawDate === 'TODAY' ? 0 : vnHourDec >= 17 ? 1 : 0;
+  if (dayOffset === 0 && vnHourDec >= 17) {
+    dayOffset = 1;
+  }
+
+  let shift: 'MORNING' | 'AFTERNOON';
+  if (rawShift === 'MORNING' || rawShift === 'AFTERNOON') {
+    shift = dayOffset === 0 && rawShift === 'MORNING' && vnHourDec >= 12 ? 'AFTERNOON' : rawShift;
+  } else {
+    shift = dayOffset === 0 && vnHourDec >= 10.5 ? 'AFTERNOON' : 'MORNING';
+  }
+
+  const scheduledDate = new Date(
+    Date.UTC(
+      vnNow.getUTCFullYear(),
+      vnNow.getUTCMonth(),
+      vnNow.getUTCDate() + dayOffset,
+      shift === 'MORNING' ? 11 : 17,
+      0,
+      0,
+      0
+    ) - VN_OFFSET_MS
+  );
+  const shiftInfo = resolvePickupShiftInfo(scheduledDate);
+  const dateTag = dayOffset === 0 ? 'Hôm nay' : 'Ngày mai';
+
+  return {
+    scheduledPickupAt: scheduledDate.toISOString(),
+    scheduledPickupLabel: shiftInfo ? `${dateTag} · ${shiftInfo.label}` : null,
+    pickupDateOption: dayOffset === 0 ? 'TODAY' : 'TOMORROW',
+    pickupShiftOption: shift,
+  };
+}
+
 /**
  * 4. Action Tool: create_draft_order
  * Thu thập thông tin giao nhận để tạo đơn hàng nháp và tạo yêu cầu xác nhận 2 bước để đặt đơn
@@ -347,6 +413,8 @@ export async function createDraftOrder(
     pickupAddressText?: string;
     senderName?: string;
     senderPhone?: string;
+    pickupDateOption?: 'TODAY' | 'TOMORROW';
+    pickupShiftOption?: 'MORNING' | 'AFTERNOON';
   },
   ctx: ToolContext
 ): Promise<Record<string, any>> {
@@ -380,6 +448,11 @@ export async function createDraftOrder(
     const rawPickup = (args?.pickupType || '').toUpperCase();
     const pickupType: 'PICKUP' | 'DROP_OFF' = rawPickup === 'DROP_OFF' ? 'DROP_OFF' : 'PICKUP';
     const pickupTypeText = pickupType === 'DROP_OFF' ? 'Gửi tại bưu cục' : 'Lấy tận nơi';
+    const pickupSchedule = resolveChatbotScheduledPickup(
+      args?.pickupDateOption,
+      args?.pickupShiftOption,
+      pickupType
+    );
 
     const codAmount = Number(args?.codAmount) || 0;
     const description = args?.description?.trim() || 'Hàng hóa thông thường';
@@ -504,6 +577,10 @@ export async function createDraftOrder(
         serviceName,
         pickupType,
         pickupTypeText,
+        scheduledPickupAt: pickupSchedule.scheduledPickupAt,
+        scheduledPickupLabel: pickupSchedule.scheduledPickupLabel,
+        pickupDateOption: pickupSchedule.pickupDateOption,
+        pickupShiftOption: pickupSchedule.pickupShiftOption,
         codAmount,
         feePayer,
         feePayerText,
@@ -522,6 +599,9 @@ export async function createDraftOrder(
     });
 
     const codText = codAmount > 0 ? `\n- Tiền thu hộ COD: **${codAmount.toLocaleString('vi-VN')} ₫**` : '';
+    const pickupScheduleText = pickupSchedule.scheduledPickupLabel
+      ? `\n- Lịch hẹn lấy hàng: **${pickupSchedule.scheduledPickupLabel}**`
+      : '';
     const feeText = `\n- Cước phí vận chuyển dự kiến: **${totalShippingFee.toLocaleString('vi-VN')} ₫** (${priceResult.formattedDeliveryEta})`;
     const totalText = codAmount > 0
       ? `\n- **Tổng số tiền thu khi giao hàng (Tổng chi phí đơn)**: **${totalOrderAmount.toLocaleString('vi-VN')} ₫** (gồm tiền COD và cước vận chuyển)`
@@ -546,6 +626,10 @@ export async function createDraftOrder(
         serviceName,
         pickupType,
         pickupTypeText,
+        scheduledPickupAt: pickupSchedule.scheduledPickupAt,
+        scheduledPickupLabel: pickupSchedule.scheduledPickupLabel,
+        pickupDateOption: pickupSchedule.pickupDateOption,
+        pickupShiftOption: pickupSchedule.pickupShiftOption,
         codAmount,
         feePayer,
         feePayerText,
@@ -571,6 +655,10 @@ export async function createDraftOrder(
         serviceName,
         pickupType,
         pickupTypeText,
+        scheduledPickupAt: pickupSchedule.scheduledPickupAt,
+        scheduledPickupLabel: pickupSchedule.scheduledPickupLabel,
+        pickupDateOption: pickupSchedule.pickupDateOption,
+        pickupShiftOption: pickupSchedule.pickupShiftOption,
         codAmount,
         feePayer,
         feePayerText,
@@ -587,7 +675,7 @@ export async function createDraftOrder(
         estimatedTotalFee: totalShippingFee,
         formattedEta: priceResult.formattedDeliveryEta,
       },
-      message: `Em đã tạo đơn hàng nháp và chuẩn bị thẻ xác nhận đặt đơn với thông tin sau:\n- Người gửi: **${senderName}** (${senderPhone})\n- Điểm lấy hàng: **${pickupAddressText}**\n- Hình thức gửi: **${pickupTypeText}**\n- Người nhận: **${receiverName}** (${receiverPhone})\n- Địa chỉ giao: **${deliveryAddress}**\n- Kiện hàng: **${description}** (${weightKg} kg, ${isFragile ? 'Dễ vỡ' : 'Tiêu chuẩn'})\n- Gói dịch vụ: **${serviceName}** (${feePayerText})${codText}${feeText}${totalText}\n\nQuý khách vui lòng kiểm tra lại thông tin và bấm nút **[Xác nhận đặt đơn hàng]** bên dưới trong vòng 5 phút để hệ thống tạo đơn ngay nhé!`,
+      message: `Em đã tạo đơn hàng nháp và chuẩn bị thẻ xác nhận đặt đơn với thông tin sau:\n- Người gửi: **${senderName}** (${senderPhone})\n- Điểm lấy hàng: **${pickupAddressText}**\n- Hình thức gửi: **${pickupTypeText}**${pickupScheduleText}\n- Người nhận: **${receiverName}** (${receiverPhone})\n- Địa chỉ giao: **${deliveryAddress}**\n- Kiện hàng: **${description}** (${weightKg} kg, ${isFragile ? 'Dễ vỡ' : 'Tiêu chuẩn'})\n- Gói dịch vụ: **${serviceName}** (${feePayerText})${codText}${feeText}${totalText}\n\nQuý khách vui lòng kiểm tra lại thông tin và bấm nút **[Xác nhận đặt đơn hàng]** bên dưới trong vòng 5 phút để hệ thống tạo đơn ngay nhé!`,
     };
   } catch (error: any) {
     console.error('[Tool: create_draft_order] Lỗi:', error);
@@ -774,6 +862,7 @@ export async function executeConfirmedAction(
         paymentMethod: details.codAmount > 0 ? 'COD' : 'CASH',
         codAmount: Number(details.codAmount) || 0,
         pickupType: details.pickupType || 'PICKUP',
+        scheduledPickupAt: details.scheduledPickupAt || undefined,
         senderContact: {
           fullName: details.senderName || 'Người gửi',
           phone: (details.senderPhone || '0900000000').replace(/[\s\.\-\(\)]/g, ''),

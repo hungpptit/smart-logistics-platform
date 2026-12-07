@@ -26,7 +26,8 @@ import {
   AlertCircle,
   CreditCard,
   RotateCcw,
-  Banknote
+  Banknote,
+  Clock
 } from 'lucide-react';
 
 interface PackageItem {
@@ -75,6 +76,7 @@ interface Order {
   orderCode: string;
   status: string;
   pickupType: 'PICKUP' | 'DROP_OFF';
+  scheduledPickupAt?: string | null;
   originFacilityId?: string | null;
   destinationFacilityId?: string | null;
   senderName?: string;
@@ -211,6 +213,23 @@ export const OrderTab: React.FC = () => {
     refundChannel: 'CASH',
     amount: '',
     referenceCode: '',
+    reason: '',
+  });
+
+  // Reschedule Pickup Modal State (Hẹn lấy lại cho đơn PICK_FAILED)
+  const [reschedulePickupModal, setReschedulePickupModal] = useState<{
+    isOpen: boolean;
+    order: Order | null;
+    mode: 'NEAREST' | 'CUSTOM';
+    dateOption: 'TODAY' | 'TOMORROW';
+    shiftOption: 'MORNING' | 'AFTERNOON';
+    reason: string;
+  }>({
+    isOpen: false,
+    order: null,
+    mode: 'CUSTOM',
+    dateOption: 'TOMORROW',
+    shiftOption: 'MORNING',
     reason: '',
   });
 
@@ -755,6 +774,89 @@ export const OrderTab: React.FC = () => {
     }
   };
 
+  const openReschedulePickupModal = (order: Order, defaultMode: 'NEAREST' | 'CUSTOM' = 'CUSTOM') => {
+    const vnNow = new Date(Date.now() + 7 * 60 * 60 * 1000);
+    const vnHourDec = vnNow.getUTCHours() + vnNow.getUTCMinutes() / 60;
+    const defaultDate: 'TODAY' | 'TOMORROW' = vnHourDec >= 17 ? 'TOMORROW' : 'TODAY';
+    const defaultShift: 'MORNING' | 'AFTERNOON' =
+      defaultDate === 'TODAY' && vnHourDec >= 10.5 ? 'AFTERNOON' : 'MORNING';
+
+    setReschedulePickupModal({
+      isOpen: true,
+      order,
+      mode: defaultMode,
+      dateOption: defaultDate,
+      shiftOption: defaultShift,
+      reason: 'Người gửi hẹn lấy lại sau lần lấy trước chưa thành công',
+    });
+  };
+
+  const handleReschedulePickupSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!token || !reschedulePickupModal.order) return;
+
+    const targetOrder = reschedulePickupModal.order;
+    const trimmedReason = reschedulePickupModal.reason.trim();
+    if (!trimmedReason) {
+      showAlert('THIẾU LÝ DO', 'Vui lòng nhập ghi chú/lý do hẹn lấy lại để khách hàng và điều phối viên nắm rõ.', 'error');
+      return;
+    }
+
+    const vnNow = new Date(Date.now() + 7 * 60 * 60 * 1000);
+    const dayOffset = reschedulePickupModal.dateOption === 'TOMORROW' ? 1 : 0;
+    const targetHour = reschedulePickupModal.shiftOption === 'MORNING' ? 11 : 17;
+    const customScheduledIso = new Date(
+      Date.UTC(vnNow.getUTCFullYear(), vnNow.getUTCMonth(), vnNow.getUTCDate() + dayOffset, targetHour, 0, 0, 0) -
+        7 * 60 * 60 * 1000
+    ).toISOString();
+
+    const payload =
+      reschedulePickupModal.mode === 'NEAREST'
+        ? {
+            status: 'READY_FOR_PICKUP',
+            reason: trimmedReason,
+          }
+        : {
+            status: 'CREATED',
+            scheduledPickupAt: customScheduledIso,
+            reason: `${trimmedReason} (${reschedulePickupModal.shiftOption === 'MORNING' ? 'Ca Sáng 10:30-12:00' : 'Ca Chiều 16:00-18:00'} ${reschedulePickupModal.dateOption === 'TOMORROW' ? 'Ngày mai' : 'Hôm nay'})`,
+          };
+
+    setActionLoading(true);
+    try {
+      const response = await fetch(`${CONFIG.API_BASE_URL}/orders/${targetOrder.id}/status`, {
+        method: 'PUT',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(payload),
+      });
+      const data = await response.json();
+      if (response.ok && data.success) {
+        setReschedulePickupModal((prev) => ({ ...prev, isOpen: false, order: null }));
+        showAlert(
+          'ĐÃ CẬP NHẬT LỊCH LẤY LẠI',
+          reschedulePickupModal.mode === 'NEAREST'
+            ? `Đơn ${targetOrder.orderCode} đã chuyển sang Sẵn sàng lấy lại ở ca gần nhất.`
+            : `Đơn ${targetOrder.orderCode} đã được hẹn lấy lại theo lịch mới.`,
+          'success'
+        );
+        if (selectedOrder?.id === targetOrder.id) {
+          fetchOrderDetail(targetOrder.id);
+        }
+        fetchOrders(currentPage);
+      } else {
+        showAlert('LỖI CẬP NHẬT', data.message || 'Không thể cập nhật lịch hẹn lấy lại.', 'error');
+      }
+    } catch (err) {
+      console.error(err);
+      showAlert('LỖI KẾT NỐI', 'Lỗi kết nối máy chủ khi hẹn lấy lại.', 'error');
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
   const formatPrice = (value: any) => {
     return formatVND(value);
   };
@@ -784,6 +886,19 @@ export const OrderTab: React.FC = () => {
       hour: '2-digit',
       minute: '2-digit'
     });
+  };
+
+  const formatScheduledPickupLabel = (scheduledPickupAt?: string | null) => {
+    if (!scheduledPickupAt) return 'Chưa hẹn ca cụ thể';
+    const raw = new Date(scheduledPickupAt);
+    if (Number.isNaN(raw.getTime())) return 'Chưa hẹn ca cụ thể';
+
+    const vnTime = new Date(raw.getTime() + 7 * 60 * 60 * 1000);
+    const dd = String(vnTime.getUTCDate()).padStart(2, '0');
+    const mm = String(vnTime.getUTCMonth() + 1).padStart(2, '0');
+    const yyyy = vnTime.getUTCFullYear();
+    const shiftText = vnTime.getUTCHours() < 12 ? 'Ca Sáng (10:30 - 12:00)' : 'Ca Chiều (16:00 - 18:00)';
+    return `${shiftText} · ${dd}/${mm}/${yyyy}`;
   };
   const getGroupedOrders = () => {
     if (facilityFilter) {
@@ -1389,6 +1504,72 @@ export const OrderTab: React.FC = () => {
                   </div>
                 </div>
 
+                {/* Pickup Schedule / Actual Pickup Time */}
+                {(selectedOrder.pickupType === 'PICKUP' || selectedOrder.scheduledPickupAt) && (() => {
+                  const histories = selectedOrder.statusHistory || [];
+                  const pickedUpEvent = histories.find((h) => h.status === 'PICKED_UP');
+                  const hasPickFailedHistory = histories.some((h) => h.status === 'PICK_FAILED');
+                  const isRescheduledAfterFail = !pickedUpEvent && hasPickFailedHistory;
+                  const latestRescheduleEvent = isRescheduledAfterFail
+                    ? [...histories].reverse().find(
+                        (h) =>
+                          (h.status === 'CREATED' || h.status === 'READY_FOR_PICKUP') &&
+                          Boolean(h.reason?.trim())
+                      )
+                    : undefined;
+
+                  return (
+                    <div
+                      className={`rounded-lg px-3.5 py-2.5 border flex flex-col gap-1.5 ${
+                        isRescheduledAfterFail
+                          ? 'bg-orange-50/90 border-orange-300'
+                          : 'bg-amber-50/70 border-amber-200/80'
+                      }`}
+                    >
+                      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <Clock
+                            size={14}
+                            className={`shrink-0 ${isRescheduledAfterFail ? 'text-orange-600' : 'text-amber-600'}`}
+                          />
+                          <div>
+                            <span
+                              className={`text-[10px] font-bold uppercase tracking-wider block ${
+                                isRescheduledAfterFail ? 'text-orange-800' : 'text-amber-800/80'
+                              }`}
+                            >
+                              {isRescheduledAfterFail
+                                ? 'Lịch hẹn lấy lại (Do người gửi hẹn lại)'
+                                : selectedOrder.status === 'READY_FOR_PICKUP' && !pickedUpEvent
+                                  ? 'Thời điểm lấy hàng dự kiến (Ca gần nhất)'
+                                  : 'Thời điểm lấy hàng dự kiến'}
+                            </span>
+                            <span className="font-bold text-[#161D25] text-xs">
+                              {formatScheduledPickupLabel(selectedOrder.scheduledPickupAt)}
+                            </span>
+                          </div>
+                        </div>
+                        {pickedUpEvent && (
+                          <div className="sm:text-right border-t sm:border-t-0 pt-1.5 sm:pt-0 border-amber-200/70">
+                            <span className="text-[10px] text-emerald-700 font-bold uppercase tracking-wider block">
+                              Đã lấy thực tế
+                            </span>
+                            <span className="font-semibold text-emerald-800 text-xs">
+                              {formatDate(pickedUpEvent.createdAt)}
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                      {isRescheduledAfterFail && (
+                        <p className="text-[11px] text-orange-800/90 leading-snug pl-5">
+                          {latestRescheduleEvent?.reason ||
+                            'Lịch lấy đã được điều chỉnh theo yêu cầu hẹn lấy lại sau lần lấy trước chưa thành công.'}
+                        </p>
+                      )}
+                    </div>
+                  );
+                })()}
+
                 {/* Path details */}
                 <div className="flex flex-col gap-4">
                   <div className="flex gap-3 items-start">
@@ -1527,18 +1708,49 @@ export const OrderTab: React.FC = () => {
                 </div>
               )}
 
+              {isCustomer && selectedOrder.status === 'PICK_FAILED' && !selectedOrder.hasSuccessfulRefund && (
+                <div className="p-4 border-t border-orange-200 bg-orange-50/70 flex flex-wrap gap-2 shrink-0">
+                  <button
+                    onClick={() => openReschedulePickupModal(selectedOrder, 'NEAREST')}
+                    disabled={actionLoading}
+                    className="flex-1 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs py-2.5 px-4 rounded-lg flex items-center justify-center gap-2 shadow-sm transition-all cursor-pointer uppercase tracking-wider disabled:opacity-50"
+                  >
+                    <CheckCircle size={16} />
+                    <span>Lấy lại ngay (Ca gần nhất)</span>
+                  </button>
+                  <button
+                    onClick={() => openReschedulePickupModal(selectedOrder, 'CUSTOM')}
+                    disabled={actionLoading}
+                    className="bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs py-2.5 px-4 rounded-lg flex items-center justify-center gap-2 shadow-sm transition-all cursor-pointer uppercase tracking-wider disabled:opacity-50"
+                  >
+                    <Clock size={16} />
+                    <span>Hẹn ngày / ca lấy lại</span>
+                  </button>
+                </div>
+              )}
+
               {/* Dispatcher Manual Recovery Action for PICK_FAILED (Origin Facility Only) */}
               {isAdminOrStaff && selectedOrder.status === 'PICK_FAILED' && (
                 <div className="p-4 border-t border-amber-200 bg-amber-50/70 flex flex-wrap gap-2 shrink-0">
                   {canOperateOriginFacility(selectedOrder.originFacilityId) && !selectedOrder.hasSuccessfulRefund && (
-                    <button
-                      onClick={() => handleReadyForPickup(selectedOrder.id, true)}
-                      disabled={actionLoading}
-                      className="flex-1 bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs py-2.5 px-4 rounded-lg flex items-center justify-center gap-2 shadow-sm transition-all cursor-pointer uppercase tracking-wider disabled:opacity-50"
-                    >
-                      <CheckCircle size={16} />
-                      <span>Chuyển về Sẵn sàng lấy hàng</span>
-                    </button>
+                    <>
+                      <button
+                        onClick={() => handleReadyForPickup(selectedOrder.id, true)}
+                        disabled={actionLoading}
+                        className="flex-1 bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs py-2.5 px-4 rounded-lg flex items-center justify-center gap-2 shadow-sm transition-all cursor-pointer uppercase tracking-wider disabled:opacity-50"
+                      >
+                        <CheckCircle size={16} />
+                        <span>Lấy lại ngay (Ca gần nhất)</span>
+                      </button>
+                      <button
+                        onClick={() => openReschedulePickupModal(selectedOrder, 'CUSTOM')}
+                        disabled={actionLoading}
+                        className="bg-orange-600 hover:bg-orange-700 text-white font-bold text-xs py-2.5 px-4 rounded-lg flex items-center justify-center gap-2 shadow-sm transition-all cursor-pointer uppercase tracking-wider disabled:opacity-50"
+                      >
+                        <Clock size={16} />
+                        <span>Hẹn lại ngày / ca</span>
+                      </button>
+                    </>
                   )}
                   {isManualRefundEligibleOrder(selectedOrder) && canOperateRefundFacility(selectedOrder) && (
                     <button
@@ -1911,6 +2123,146 @@ export const OrderTab: React.FC = () => {
           onRetryPayment={() => handleOpenZaloPay(payingOrder)}
         />
       )}
+
+      {/* Reschedule Pickup Modal (Hẹn lấy lại cho đơn PICK_FAILED) */}
+      {reschedulePickupModal.isOpen && reschedulePickupModal.order && (() => {
+        const vnNow = new Date(Date.now() + 7 * 60 * 60 * 1000);
+        const vnHourDec = vnNow.getUTCHours() + vnNow.getUTCMinutes() / 60;
+        const canPickToday = vnHourDec < 17;
+        const canPickMorning = reschedulePickupModal.dateOption === 'TOMORROW' || vnHourDec < 10.5;
+        return (
+          <div
+            onClick={() => setReschedulePickupModal((prev) => ({ ...prev, isOpen: false, order: null }))}
+            className="fixed inset-0 bg-black/60 z-[70] flex items-center justify-center p-4"
+          >
+            <form
+              onSubmit={handleReschedulePickupSubmit}
+              onClick={(e) => e.stopPropagation()}
+              className="bg-white rounded-2xl shadow-2xl max-w-md w-full p-6 border border-slate-200 space-y-4"
+            >
+              <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+                <div className="flex items-center gap-2">
+                  <div className="p-2 rounded-lg bg-orange-100 text-orange-700">
+                    <Clock size={18} />
+                  </div>
+                  <div>
+                    <h3 className="text-sm font-extrabold text-slate-800 uppercase">
+                      Hẹn lịch lấy hàng lại
+                    </h3>
+                    <p className="text-[11px] font-mono text-slate-500">
+                      Đơn {reschedulePickupModal.order.orderCode}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setReschedulePickupModal((prev) => ({ ...prev, isOpen: false, order: null }))}
+                  className="text-xs font-bold text-slate-400 hover:text-slate-700 cursor-pointer"
+                >
+                  Đóng
+                </button>
+              </div>
+
+              <div className="space-y-3 text-xs">
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setReschedulePickupModal((prev) => ({ ...prev, mode: 'NEAREST' }))}
+                    className={`p-2.5 rounded-lg border text-left transition-all cursor-pointer ${
+                      reschedulePickupModal.mode === 'NEAREST'
+                        ? 'border-emerald-600 bg-emerald-50 text-emerald-950 font-bold'
+                        : 'border-slate-200 bg-white text-slate-700'
+                    }`}
+                  >
+                    <span className="block">Lấy lại ngay</span>
+                    <span className="text-[10px] font-normal text-slate-500">Gom vào ca gần nhất</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setReschedulePickupModal((prev) => ({ ...prev, mode: 'CUSTOM' }))}
+                    className={`p-2.5 rounded-lg border text-left transition-all cursor-pointer ${
+                      reschedulePickupModal.mode === 'CUSTOM'
+                        ? 'border-orange-600 bg-orange-50 text-orange-950 font-bold'
+                        : 'border-slate-200 bg-white text-slate-700'
+                    }`}
+                  >
+                    <span className="block">Hẹn ngày / ca khác</span>
+                    <span className="text-[10px] font-normal text-slate-500">Tới ca hẹn mới gom</span>
+                  </button>
+                </div>
+
+                {reschedulePickupModal.mode === 'CUSTOM' && (
+                  <div className="grid grid-cols-2 gap-2 bg-orange-50/70 border border-orange-200 rounded-lg p-3">
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1 text-[11px]">Ngày lấy lại</label>
+                      <select
+                        value={reschedulePickupModal.dateOption}
+                        onChange={(e) => {
+                          const nextDate = e.target.value as 'TODAY' | 'TOMORROW';
+                          setReschedulePickupModal((prev) => ({
+                            ...prev,
+                            dateOption: nextDate,
+                            shiftOption: nextDate === 'TODAY' && vnHourDec >= 10.5 ? 'AFTERNOON' : prev.shiftOption,
+                          }));
+                        }}
+                        className="w-full border border-orange-300 rounded-lg px-2.5 py-2 bg-white font-semibold"
+                      >
+                        {canPickToday && <option value="TODAY">Hôm nay</option>}
+                        <option value="TOMORROW">Ngày mai</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1 text-[11px]">Ca lấy lại</label>
+                      <select
+                        value={reschedulePickupModal.shiftOption}
+                        onChange={(e) =>
+                          setReschedulePickupModal((prev) => ({
+                            ...prev,
+                            shiftOption: e.target.value as 'MORNING' | 'AFTERNOON',
+                          }))
+                        }
+                        className="w-full border border-orange-300 rounded-lg px-2.5 py-2 bg-white font-semibold"
+                      >
+                        {canPickMorning && <option value="MORNING">Ca Sáng (10:30 - 12:00)</option>}
+                        <option value="AFTERNOON">Ca Chiều (16:00 - 18:00)</option>
+                      </select>
+                    </div>
+                  </div>
+                )}
+
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Ghi chú hẹn lấy lại</label>
+                  <textarea
+                    rows={2}
+                    maxLength={300}
+                    required
+                    value={reschedulePickupModal.reason}
+                    onChange={(e) => setReschedulePickupModal((prev) => ({ ...prev, reason: e.target.value }))}
+                    className="w-full border border-slate-300 rounded-lg px-3 py-2"
+                  />
+                </div>
+              </div>
+
+              <div className="flex gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setReschedulePickupModal((prev) => ({ ...prev, isOpen: false, order: null }))}
+                  className="flex-1 px-4 py-2.5 rounded-xl border border-slate-300 text-slate-700 hover:bg-slate-100 text-xs font-bold cursor-pointer"
+                >
+                  Hủy bỏ
+                </button>
+                <button
+                  type="submit"
+                  disabled={actionLoading}
+                  className="flex-1 px-4 py-2.5 rounded-xl bg-orange-600 hover:bg-orange-700 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+                >
+                  {actionLoading ? 'Đang lưu...' : 'Xác nhận hẹn lấy lại'}
+                </button>
+              </div>
+            </form>
+          </div>
+        );
+      })()}
 
       {/* Manual Refund Modal (Staff hoàn tiền cước thủ công) */}
       {manualRefundModal.isOpen && manualRefundModal.order && (

@@ -12,6 +12,7 @@ export interface OrderItem {
   deliveryLatitude: number | null;
   deliveryLongitude: number | null;
   estimatedDeliveryDate?: string | Date | null;
+  scheduledPickupAt?: string | Date | null;
   packageWeightKg?: number;
   package?: {
     weight?: number | string;
