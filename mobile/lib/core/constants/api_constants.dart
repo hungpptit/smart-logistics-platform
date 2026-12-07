@@ -58,6 +58,8 @@ class ApiConstants {
   static String get orders => '${AppConfig.baseUrl}/orders';
   static String orderDetail(String id) => '${AppConfig.baseUrl}/orders/$id';
   static String orderByCode(String code) => '${AppConfig.baseUrl}/orders/by-code/$code';
+  static String publicTracking(String code) =>
+      '${AppConfig.baseUrl}/tracking/public/${Uri.encodeComponent(code)}';
   static String cancelOrder(String id) => '${AppConfig.baseUrl}/orders/$id/cancel';
   static String orderStatus(String idOrCode) => '${AppConfig.baseUrl}/orders/$idOrCode/status';
   static String orderProofPhoto(String idOrCode) => '${AppConfig.baseUrl}/orders/$idOrCode/proof-photo';

@@ -1,4 +1,5 @@
 import 'package:flutter/foundation.dart';
+import 'package:latlong2/latlong.dart';
 import '../../../core/config/feature_flags.dart';
 import '../../../core/constants/app_constants.dart';
 import '../utils/driver_payment_helper.dart';
@@ -163,12 +164,104 @@ DeliveryReturnProgress computeDeliveryReturnProgress(
   );
 }
 
+class DriverFacilityInfo {
+  final String? id;
+  final String code;
+  final String name;
+  final String address;
+  final LatLng? location;
+
+  const DriverFacilityInfo({
+    this.id,
+    required this.code,
+    required this.name,
+    required this.address,
+    this.location,
+  });
+
+  bool get hasValidLocation => location != null;
+}
+
+DriverFacilityInfo? _parseFacilityMap(dynamic raw) {
+  if (raw is! Map) return null;
+  final addrObj = raw['address'];
+  final double? lat =
+      double.tryParse((addrObj?['latitude'] ?? raw['latitude'])?.toString() ?? '');
+  final double? lng =
+      double.tryParse((addrObj?['longitude'] ?? raw['longitude'])?.toString() ?? '');
+  final bool validCoords =
+      lat != null && lng != null && lat.isFinite && lng.isFinite && lat != 0 && lng != 0;
+
+  final String name = raw['facilityName']?.toString().trim() ?? '';
+  final String code = raw['facilityCode']?.toString().trim() ?? '';
+  final String addrLine = addrObj?['addressLine1']?.toString().trim() ?? '';
+  if (name.isEmpty && code.isEmpty && !validCoords) return null;
+
+  return DriverFacilityInfo(
+    id: raw['id']?.toString(),
+    code: code.isNotEmpty ? code : 'KHO',
+    name: name.isNotEmpty ? name : 'Bưu cục quản lý',
+    address: addrLine,
+    location: validCoords ? LatLng(lat, lng) : null,
+  );
+}
+
+dynamic _extractStopOrderObj(Map stop) {
+  if (stop['order'] != null) return stop['order'];
+  final shipment = stop['shipment'];
+  if (shipment is Map) {
+    final pkgs = shipment['shipmentPackages'];
+    if (pkgs is List && pkgs.isNotEmpty && pkgs.first is Map) {
+      final pkg = pkgs.first['package'];
+      if (pkg is Map) return pkg['order'];
+    }
+  }
+  return null;
+}
+
+DriverFacilityInfo? resolveManagingFacilityForRoute({
+  required Map firstRoute,
+  required List stopsRaw,
+  required bool isPickupRoute,
+}) {
+  final List<DriverFacilityInfo> candidates = [];
+
+  void addCandidate(dynamic raw) {
+    final parsed = _parseFacilityMap(raw);
+    if (parsed != null) candidates.add(parsed);
+  }
+
+  if (isPickupRoute) {
+    for (final s in stopsRaw) {
+      if (s is! Map) continue;
+      final orderObj = _extractStopOrderObj(s);
+      addCandidate(orderObj?['originFacility']);
+    }
+    addCandidate(firstRoute['endFacility']);
+    addCandidate(firstRoute['startFacility']);
+  } else {
+    addCandidate(firstRoute['startFacility']);
+    for (final s in stopsRaw) {
+      if (s is! Map) continue;
+      final orderObj = _extractStopOrderObj(s);
+      addCandidate(orderObj?['destinationFacility']);
+    }
+    addCandidate(firstRoute['endFacility']);
+  }
+
+  for (final c in candidates) {
+    if (c.hasValidLocation) return c;
+  }
+  return candidates.isNotEmpty ? candidates.first : null;
+}
+
 class DriverRouteMapResult {
   final List<Map<String, dynamic>> mappedStops;
   final bool isLinehaul;
   final int loadedTotesCount;
   final List<String> loadedToteCodes;
   final int totalPkgCount;
+  final DriverFacilityInfo? managingFacility;
 
   const DriverRouteMapResult({
     required this.mappedStops,
@@ -176,6 +269,7 @@ class DriverRouteMapResult {
     required this.loadedTotesCount,
     required this.loadedToteCodes,
     required this.totalPkgCount,
+    this.managingFacility,
   });
 }
 
@@ -673,12 +767,21 @@ DriverRouteMapResult mapRouteToStops({
     }
   }
 
+  final bool isPickupRoute = mappedStops.isNotEmpty &&
+      mappedStops.every((s) => s['stopType'] == 'PICKUP' || s['isPickup'] == true);
+  final managingFacility = resolveManagingFacilityForRoute(
+    firstRoute: firstRoute,
+    stopsRaw: stopsRaw,
+    isPickupRoute: isPickupRoute && !isLinehaul,
+  );
+
   return DriverRouteMapResult(
     mappedStops: mappedStops,
     isLinehaul: isLinehaul,
     loadedTotesCount: loadedTotesCount,
     loadedToteCodes: loadedToteCodes,
     totalPkgCount: totalPkgCount,
+    managingFacility: managingFacility,
   );
 }
 

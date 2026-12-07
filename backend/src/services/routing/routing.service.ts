@@ -852,7 +852,79 @@ export class RoutingService {
   /**
    * Fetch all routes based on optional filters.
    */
+  private async readRouteLiveGps(routeId: string, routeStatus: RouteStatus | string) {
+    if (routeStatus !== RouteStatus.IN_PROGRESS && routeStatus !== RouteStatus.ASSIGNED) {
+      return null;
+    }
+    try {
+      const { redis } = await import('../../config/redis.js');
+      if (!redis.isOpen) return null;
+      const gpsDataStr = await redis.get(`driver:location:${routeId}`);
+      return gpsDataStr ? JSON.parse(gpsDataStr) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  private async clearRouteLiveGps(routeId: string): Promise<void> {
+    try {
+      const { redis } = await import('../../config/redis.js');
+      if (!redis.isOpen) return;
+      await Promise.all([
+        redis.del(`driver:location:${routeId}`),
+        redis.del(`driver:location_history:${routeId}`),
+        redis.sRem('active_routes_location_tracking', routeId),
+      ]);
+    } catch (err) {
+      console.warn('[RoutingService] Failed to clean Redis GPS for route:', routeId, err);
+    }
+  }
+
+  /**
+   * Populate real-time GPS coordinates only for active/assigned routes
+   */
   public async getAllRoutes(filters: { status?: any; facilityId?: string; driverId?: string }) {
+    const facilitySelect = {
+      id: true,
+      facilityCode: true,
+      facilityName: true,
+      address: {
+        select: {
+          addressLine1: true,
+          latitude: true,
+          longitude: true,
+        },
+      },
+    } as const;
+    const stopOrderSelect = {
+      id: true,
+      orderCode: true,
+      status: true,
+      receiverName: true,
+      receiverPhone: true,
+      estimatedCodAmount: true,
+      estimatedShippingFee: true,
+      estimatedInsuranceFee: true,
+      originFacility: { select: facilitySelect },
+      destinationFacility: { select: facilitySelect },
+      payment: {
+        select: {
+          feePayer: true,
+          shippingPaymentTiming: true,
+          paymentMethod: true,
+          paymentStatus: true,
+          shippingPaymentStatus: true,
+          codCollectionStatus: true,
+          shippingCollectionStatus: true,
+          finalShippingFee: true,
+          finalInsuranceFee: true,
+          finalCodAmount: true,
+          actualCodCollected: true,
+          actualShippingCollected: true,
+        },
+      },
+    } as const;
+
     const where: any = {};
     if (filters.status) {
       where.status = filters.status;
@@ -870,14 +942,8 @@ export class RoutingService {
     const routes = await prisma.route.findMany({
       where,
       include: {
-        startFacility: {
-          select: {
-            id: true,
-            facilityCode: true,
-            facilityName: true,
-            address: true,
-          },
-        },
+        startFacility: { select: facilitySelect },
+        endFacility: { select: facilitySelect },
         driverVehicleAssignment: {
           include: {
             driver: {
@@ -899,82 +965,15 @@ export class RoutingService {
         },
         stops: {
           include: {
-            facility: {
-              select: {
-                id: true,
-                facilityCode: true,
-                facilityName: true,
-                address: {
-                  select: {
-                    addressLine1: true,
-                    latitude: true,
-                    longitude: true,
-                  },
-                },
-              },
-            },
-            order: {
-              select: {
-                id: true,
-                orderCode: true,
-                status: true,
-                receiverName: true,
-                receiverPhone: true,
-                estimatedCodAmount: true,
-                estimatedShippingFee: true,
-                estimatedInsuranceFee: true,
-                payment: {
-                  select: {
-                    feePayer: true,
-                    shippingPaymentTiming: true,
-                    paymentMethod: true,
-                    paymentStatus: true,
-                    shippingPaymentStatus: true,
-                    codCollectionStatus: true,
-                    shippingCollectionStatus: true,
-                    finalShippingFee: true,
-                    finalInsuranceFee: true,
-                    finalCodAmount: true,
-                    actualCodCollected: true,
-                    actualShippingCollected: true,
-                  },
-                },
-              },
-            },
+            facility: { select: facilitySelect },
+            order: { select: stopOrderSelect },
             shipment: {
               include: {
                 shipmentPackages: {
                   include: {
                     package: {
                       include: {
-                        order: {
-                          select: {
-                            id: true,
-                            orderCode: true,
-                            status: true,
-                            receiverName: true,
-                            receiverPhone: true,
-                            estimatedCodAmount: true,
-                            estimatedShippingFee: true,
-                            estimatedInsuranceFee: true,
-                            payment: {
-                              select: {
-                                feePayer: true,
-                                shippingPaymentTiming: true,
-                                paymentMethod: true,
-                                paymentStatus: true,
-                                shippingPaymentStatus: true,
-                                codCollectionStatus: true,
-                                shippingCollectionStatus: true,
-                                finalShippingFee: true,
-                                finalInsuranceFee: true,
-                                finalCodAmount: true,
-                                actualCodCollected: true,
-                                actualShippingCollected: true,
-                              },
-                            },
-                          },
-                        },
+                        order: { select: stopOrderSelect },
                       },
                     },
                   },
@@ -1005,19 +1004,10 @@ export class RoutingService {
       },
     });
 
-    // Populate real-time GPS coordinates from Redis for each route
+    // Populate real-time GPS coordinates from Redis only for active/assigned routes
     return await Promise.all(
       routes.map(async (route) => {
-        let currentGpsLocation = null;
-        try {
-          const { redis } = await import('../../config/redis.js');
-          const gpsDataStr = await redis.get(`driver:location:${route.id}`);
-          if (gpsDataStr) {
-            currentGpsLocation = JSON.parse(gpsDataStr);
-          }
-        } catch (err) {
-          // Redis error silent fallback
-        }
+        const currentGpsLocation = await this.readRouteLiveGps(route.id, route.status);
         return {
           ...route,
           currentGpsLocation,
@@ -1030,25 +1020,54 @@ export class RoutingService {
    * Fetch a route by ID, including its stops, driver info, and current real-time location from Redis.
    */
   public async getRouteDetail(routeId: string) {
+    const facilitySelect = {
+      id: true,
+      facilityCode: true,
+      facilityName: true,
+      address: {
+        select: {
+          addressLine1: true,
+          latitude: true,
+          longitude: true,
+        },
+      },
+    } as const;
+    const stopOrderSelect = {
+      id: true,
+      orderCode: true,
+      status: true,
+      receiverName: true,
+      receiverPhone: true,
+      deliveryAddressText: true,
+      pickupAddressText: true,
+      estimatedCodAmount: true,
+      estimatedShippingFee: true,
+      estimatedInsuranceFee: true,
+      originFacility: { select: facilitySelect },
+      destinationFacility: { select: facilitySelect },
+      payment: {
+        select: {
+          feePayer: true,
+          shippingPaymentTiming: true,
+          paymentMethod: true,
+          paymentStatus: true,
+          shippingPaymentStatus: true,
+          codCollectionStatus: true,
+          shippingCollectionStatus: true,
+          finalShippingFee: true,
+          finalInsuranceFee: true,
+          finalCodAmount: true,
+          actualCodCollected: true,
+          actualShippingCollected: true,
+        },
+      },
+    } as const;
+
     const route = await prisma.route.findUnique({
       where: { id: routeId },
       include: {
-        startFacility: {
-          select: {
-            id: true,
-            facilityCode: true,
-            facilityName: true,
-            address: true,
-          },
-        },
-        endFacility: {
-          select: {
-            id: true,
-            facilityCode: true,
-            facilityName: true,
-            address: true,
-          },
-        },
+        startFacility: { select: facilitySelect },
+        endFacility: { select: facilitySelect },
         driverVehicleAssignment: {
           include: {
             driver: {
@@ -1070,86 +1089,15 @@ export class RoutingService {
         },
         stops: {
           include: {
-            facility: {
-              select: {
-                id: true,
-                facilityCode: true,
-                facilityName: true,
-                address: {
-                  select: {
-                    addressLine1: true,
-                    latitude: true,
-                    longitude: true,
-                  },
-                },
-              },
-            },
-            order: {
-              select: {
-                id: true,
-                orderCode: true,
-                status: true,
-                receiverName: true,
-                receiverPhone: true,
-                deliveryAddressText: true,
-                pickupAddressText: true,
-                estimatedCodAmount: true,
-                estimatedShippingFee: true,
-                estimatedInsuranceFee: true,
-                payment: {
-                  select: {
-                    feePayer: true,
-                    shippingPaymentTiming: true,
-                    paymentMethod: true,
-                    paymentStatus: true,
-                    shippingPaymentStatus: true,
-                    codCollectionStatus: true,
-                    shippingCollectionStatus: true,
-                    finalShippingFee: true,
-                    finalInsuranceFee: true,
-                    finalCodAmount: true,
-                    actualCodCollected: true,
-                    actualShippingCollected: true,
-                  },
-                },
-              },
-            },
+            facility: { select: facilitySelect },
+            order: { select: stopOrderSelect },
             shipment: {
               include: {
                 shipmentPackages: {
                   include: {
                     package: {
                       include: {
-                        order: {
-                          select: {
-                            id: true,
-                            orderCode: true,
-                            status: true,
-                            receiverName: true,
-                            receiverPhone: true,
-                            deliveryAddressText: true,
-                            pickupAddressText: true,
-                            estimatedCodAmount: true,
-                            estimatedShippingFee: true,
-                            estimatedInsuranceFee: true,
-                            payment: {
-                              select: {
-                                feePayer: true,
-                                shippingPaymentTiming: true,
-                                paymentMethod: true,
-                                paymentStatus: true,
-                                shippingPaymentStatus: true,
-                                codCollectionStatus: true,
-                                shippingCollectionStatus: true,
-                                finalShippingFee: true,
-                                finalInsuranceFee: true,
-                                finalCodAmount: true,
-                                actualCodCollected: true,
-                                actualShippingCollected: true,
-                              },
-                            },
-                          },
-                        },
+                        order: { select: stopOrderSelect },
                       },
                     },
                   },
@@ -1181,17 +1129,7 @@ export class RoutingService {
       throw new NotFoundException('Không tìm thấy thông tin lộ trình');
     }
 
-    // Query real-time GPS location from Redis
-    let currentGpsLocation = null;
-    try {
-      const { redis } = await import('../../config/redis.js');
-      const gpsDataStr = await redis.get(`driver:location:${routeId}`);
-      if (gpsDataStr) {
-        currentGpsLocation = JSON.parse(gpsDataStr);
-      }
-    } catch (err) {
-      console.error('[RoutingService] Error fetching driver location from Redis:', err);
-    }
+    const currentGpsLocation = await this.readRouteLiveGps(routeId, route.status);
 
     return {
       ...route,
@@ -1706,6 +1644,9 @@ export class RoutingService {
       },
     });
 
+    // 2b. Clear stale real-time GPS keys for this completed route (safe for other active routes)
+    await this.clearRouteLiveGps(route.id);
+
     // 3. Liberate Driver Vehicle Assignment (set isActive = true)
     if (route.driverVehicleAssignmentId) {
       await prisma.driverVehicleAssignment.update({
@@ -1860,6 +1801,7 @@ export class RoutingService {
     await prisma.routeStop.deleteMany({ where: { routeId: route.id } });
     await prisma.dispatchTask.deleteMany({ where: { routeId: route.id } });
     await prisma.route.delete({ where: { id: route.id } });
+    await this.clearRouteLiveGps(route.id);
 
     // 5. Broadcast real-time websocket update
     getTrackingGateway()?.broadcastRoutesUpdated();

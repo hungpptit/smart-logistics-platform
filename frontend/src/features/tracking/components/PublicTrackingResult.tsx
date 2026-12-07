@@ -202,11 +202,19 @@ export const PublicTrackingResult: React.FC<PublicTrackingResultProps> = ({
             </div>
             <div className="card-body map-body p-0">
               <MapcnMap
+                trackingCode={currentTracking.code}
+                pickupType={currentTracking.pickupType}
                 route={currentTracking.route}
                 currentPos={
                   liveDriverPos || [
-                    currentTracking.coordinates?.currentDriver?.lat || currentTracking.coordinates?.sender?.lat || 10.857,
-                    currentTracking.coordinates?.currentDriver?.lng || currentTracking.coordinates?.sender?.lng || 106.774,
+                    currentTracking.coordinates?.currentDriver?.lat ||
+                      currentTracking.coordinates?.sender?.lat ||
+                      currentTracking.coordinates?.currentFacility?.lat ||
+                      10.857,
+                    currentTracking.coordinates?.currentDriver?.lng ||
+                      currentTracking.coordinates?.sender?.lng ||
+                      currentTracking.coordinates?.currentFacility?.lng ||
+                      106.774,
                   ]
                 }
                 destination={
@@ -216,32 +224,36 @@ export const PublicTrackingResult: React.FC<PublicTrackingResultProps> = ({
                 }
                 senderAddress={currentTracking.senderAddress}
                 senderPos={
-                  currentTracking.coordinates?.sender
+                  currentTracking.coordinates?.sender?.lat != null &&
+                  currentTracking.coordinates?.sender?.lng != null
                     ? [
-                      currentTracking.coordinates.sender.lat,
-                      currentTracking.coordinates.sender.lng,
-                    ]
+                        currentTracking.coordinates.sender.lat,
+                        currentTracking.coordinates.sender.lng,
+                      ]
                     : undefined
                 }
                 receiverPos={
-                  currentTracking.coordinates?.receiver
+                  currentTracking.coordinates?.receiver?.lat != null &&
+                  currentTracking.coordinates?.receiver?.lng != null
                     ? [
-                      currentTracking.coordinates.receiver.lat,
-                      currentTracking.coordinates.receiver.lng,
-                    ]
+                        currentTracking.coordinates.receiver.lat,
+                        currentTracking.coordinates.receiver.lng,
+                      ]
                     : undefined
                 }
                 facilityPos={
-                  currentTracking.coordinates?.currentFacility
+                  currentTracking.coordinates?.currentFacility?.lat != null &&
+                  currentTracking.coordinates?.currentFacility?.lng != null
                     ? [
-                      currentTracking.coordinates.currentFacility.lat,
-                      currentTracking.coordinates.currentFacility.lng,
-                    ]
-                    : currentTracking.coordinates?.originFacility
-                      ? [
-                        currentTracking.coordinates.originFacility.lat,
-                        currentTracking.coordinates.originFacility.lng,
+                        currentTracking.coordinates.currentFacility.lat,
+                        currentTracking.coordinates.currentFacility.lng,
                       ]
+                    : currentTracking.coordinates?.originFacility?.lat != null &&
+                        currentTracking.coordinates?.originFacility?.lng != null
+                      ? [
+                          currentTracking.coordinates.originFacility.lat,
+                          currentTracking.coordinates.originFacility.lng,
+                        ]
                       : undefined
                 }
                 facilityName={
@@ -249,6 +261,40 @@ export const PublicTrackingResult: React.FC<PublicTrackingResultProps> = ({
                   currentTracking.originFacilityName ||
                   currentTracking.destinationFacilityName ||
                   'Bưu cục tiếp nhận'
+                }
+                originFacilityPos={
+                  currentTracking.coordinates?.originFacility?.lat != null &&
+                  currentTracking.coordinates?.originFacility?.lng != null
+                    ? [
+                        currentTracking.coordinates.originFacility.lat,
+                        currentTracking.coordinates.originFacility.lng,
+                      ]
+                    : undefined
+                }
+                originFacilityName={
+                  currentTracking.coordinates?.originFacility?.name ||
+                  currentTracking.originFacilityName
+                }
+                originFacilityAddress={
+                  currentTracking.coordinates?.originFacility?.address ||
+                  currentTracking.originFacilityAddress
+                }
+                destFacilityPos={
+                  currentTracking.coordinates?.destFacility?.lat != null &&
+                  currentTracking.coordinates?.destFacility?.lng != null
+                    ? [
+                        currentTracking.coordinates.destFacility.lat,
+                        currentTracking.coordinates.destFacility.lng,
+                      ]
+                    : undefined
+                }
+                destFacilityName={
+                  currentTracking.coordinates?.destFacility?.name ||
+                  currentTracking.destinationFacilityName
+                }
+                destFacilityAddress={
+                  currentTracking.coordinates?.destFacility?.address ||
+                  currentTracking.destinationFacilityAddress
                 }
                 shipperName={currentTracking.driverName}
                 vehiclePlate={currentTracking.vehiclePlate}

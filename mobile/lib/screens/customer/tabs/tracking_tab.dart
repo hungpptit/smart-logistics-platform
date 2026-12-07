@@ -1,6 +1,10 @@
+import 'dart:convert';
 import 'package:flutter/material.dart';
+import 'package:http/http.dart' as http;
 import '../../../core/config/app_config.dart';
+import '../../../core/constants/api_constants.dart';
 import 'package:flutter_map/flutter_map.dart';
+import 'package:geolocator/geolocator.dart';
 import 'package:latlong2/latlong.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_typography.dart';
@@ -22,9 +26,73 @@ class _TrackingTabState extends State<TrackingTab> {
 
   Map<String, dynamic>? _activeShipment;
   List<Map<String, dynamic>> _myRealOrders = [];
+  List<LatLng> _trackingRoadPoints = [];
+  final Map<String, List<LatLng>> _roadPolylineCache = {};
   bool _isLoading = false;
   bool _isSearching = false;
   String? _errorMessage;
+
+  LatLng? _parseLatLng(dynamic latRaw, dynamic lngRaw) {
+    final lat = double.tryParse(latRaw?.toString() ?? '');
+    final lng = double.tryParse(lngRaw?.toString() ?? '');
+    if (lat == null || lng == null || !lat.isFinite || !lng.isFinite || lat == 0 || lng == 0) {
+      return null;
+    }
+    return LatLng(lat, lng);
+  }
+
+  Future<void> _loadTrackingRoadPolyline(
+    String code,
+    List<LatLng> waypoints,
+  ) async {
+    if (waypoints.length < 2) {
+      if (mounted) setState(() => _trackingRoadPoints = []);
+      return;
+    }
+    final key = waypoints
+        .map((p) => '${p.latitude.toStringAsFixed(4)},${p.longitude.toStringAsFixed(4)}')
+        .join(';');
+    final cached = _roadPolylineCache[key];
+    if (cached != null) {
+      if (mounted && _selectedCode == code) {
+        setState(() => _trackingRoadPoints = cached);
+      }
+      return;
+    }
+
+    try {
+      final url = Uri.parse(ApiConstants.osrmRoutingUrl(
+        waypoints.map((p) => '${p.longitude},${p.latitude}').join(';'),
+      ));
+      final res = await http.get(url).timeout(const Duration(seconds: 2));
+      if (res.statusCode == 200) {
+        final data = jsonDecode(res.body);
+        if (data['code'] == 'Ok' &&
+            data['routes'] is List &&
+            (data['routes'] as List).isNotEmpty) {
+          final coords = data['routes'][0]?['geometry']?['coordinates'];
+          if (coords is List && coords.length >= 2) {
+            final pts = <LatLng>[
+              for (final c in coords)
+                if (c is List && c.length >= 2)
+                  LatLng((c[1] as num).toDouble(), (c[0] as num).toDouble()),
+            ];
+            if (pts.length >= 2) {
+              _roadPolylineCache[key] = pts;
+              if (mounted && _selectedCode == code) {
+                setState(() => _trackingRoadPoints = pts);
+              }
+              return;
+            }
+          }
+        }
+      }
+    } catch (_) {}
+
+    if (mounted && _selectedCode == code) {
+      setState(() => _trackingRoadPoints = waypoints);
+    }
+  }
 
   @override
   void initState() {
@@ -79,18 +147,39 @@ class _TrackingTabState extends State<TrackingTab> {
 
     final order = await OrderService.trackOrder(code);
     if (order != null) {
+      final mapped = _mapRealOrderToShipment(order);
       setState(() {
         _selectedCode = code;
-        _activeShipment = _mapRealOrderToShipment(order);
+        _activeShipment = mapped;
+        _trackingRoadPoints = const [];
         _isSearching = false;
       });
 
-      // Move map controller to order destination
-      final lat = double.tryParse(order['deliveryLatitude']?.toString() ?? '') ?? 10.7725;
-      final lng = double.tryParse(order['deliveryLongitude']?.toString() ?? '') ?? 106.6980;
+      final List<LatLng> mapPoints = List<LatLng>.from(mapped['allMapPoints'] as List);
+      final List<LatLng> phaseWaypoints = List<LatLng>.from(mapped['phaseWaypoints'] as List);
+      _loadTrackingRoadPolyline(code, phaseWaypoints);
+
       WidgetsBinding.instance.addPostFrameCallback((_) {
         try {
-          _mapController.move(LatLng(lat, lng), 12.0);
+          if (mapPoints.length >= 2) {
+            final lats = mapPoints.map((p) => p.latitude);
+            final lngs = mapPoints.map((p) => p.longitude);
+            final latSpan = lats.reduce((a, b) => a > b ? a : b) - lats.reduce((a, b) => a < b ? a : b);
+            final lngSpan = lngs.reduce((a, b) => a > b ? a : b) - lngs.reduce((a, b) => a < b ? a : b);
+            if (latSpan > 0.0002 || lngSpan > 0.0002) {
+              _mapController.fitCamera(
+                CameraFit.bounds(
+                  bounds: LatLngBounds.fromPoints(mapPoints),
+                  padding: const EdgeInsets.all(42.0),
+                ),
+              );
+              return;
+            }
+          }
+          final fallbackPt = mapPoints.isNotEmpty
+              ? mapPoints.first
+              : LatLng(mapped['latitude'] as double, mapped['longitude'] as double);
+          _mapController.move(fallbackPt, 14.0);
         } catch (e) {
           debugPrint('⚠️ [TrackingTab] Không thể di chuyển bản đồ: $e');
         }
@@ -162,6 +251,19 @@ class _TrackingTabState extends State<TrackingTab> {
           'icon': _getStatusIcon(hStatus),
         });
       }
+    } else if (o['publicTimeline'] is List && (o['publicTimeline'] as List).isNotEmpty) {
+      final pub = o['publicTimeline'] as List;
+      for (int i = pub.length - 1; i >= 0; i--) {
+        final t = pub[i];
+        timeline.add({
+          'title': t['title']?.toString() ?? _translateStatus(statusStr),
+          'time': t['timestamp']?.toString() ?? '',
+          'desc': t['subtitle']?.toString() ?? '',
+          'isDone': true,
+          'isActive': i == pub.length - 1,
+          'icon': _getStatusIcon(t['status']?.toString() ?? statusStr),
+        });
+      }
     } else {
       timeline.add({
         'title': _translateStatus(statusStr),
@@ -173,9 +275,131 @@ class _TrackingTabState extends State<TrackingTab> {
       });
     }
 
+    final coordsMap = o['coordinates'] is Map
+        ? Map<String, dynamic>.from(o['coordinates'])
+        : const <String, dynamic>{};
+    final LatLng? senderPoint =
+        _parseLatLng(o['pickupLatitude'], o['pickupLongitude']) ??
+            _parseLatLng(coordsMap['sender']?['lat'], coordsMap['sender']?['lng']);
+    final LatLng? receiverPoint =
+        _parseLatLng(o['deliveryLatitude'], o['deliveryLongitude']) ??
+            _parseLatLng(coordsMap['receiver']?['lat'], coordsMap['receiver']?['lng']);
+
+    final originFac = o['originFacility'] is Map ? o['originFacility'] as Map : null;
+    final destFac = o['destinationFacility'] is Map ? o['destinationFacility'] as Map : null;
+    final LatLng? originHubPoint = _parseLatLng(
+          originFac?['address']?['latitude'],
+          originFac?['address']?['longitude'],
+        ) ??
+        _parseLatLng(coordsMap['originFacility']?['lat'], coordsMap['originFacility']?['lng']);
+    final LatLng? destHubPoint = _parseLatLng(
+          destFac?['address']?['latitude'],
+          destFac?['address']?['longitude'],
+        ) ??
+        _parseLatLng(coordsMap['destFacility']?['lat'], coordsMap['destFacility']?['lng']);
+
+    final bool hasDistinctDestHub = originHubPoint != null &&
+        destHubPoint != null &&
+        Geolocator.distanceBetween(
+              originHubPoint.latitude,
+              originHubPoint.longitude,
+              destHubPoint.latitude,
+              destHubPoint.longitude,
+            ) >
+            25.0;
+
+    final String originHubName = originFac?['facilityName']?.toString() ??
+        coordsMap['originFacility']?['name']?.toString() ??
+        'Bưu cục gửi';
+    final String destHubName = destFac?['facilityName']?.toString() ??
+        coordsMap['destFacility']?['name']?.toString() ??
+        'Bưu cục phát';
+
+    final liveGpsMap = o['liveGps'] is Map ? o['liveGps'] as Map : null;
+    final LatLng? driverPoint = liveGpsMap != null
+        ? _parseLatLng(liveGpsMap['latitude'], liveGpsMap['longitude'])
+        : null;
+
+    final String upperStatus = statusStr.toString().toUpperCase();
+    final bool isPickupPhase = const {
+      'DRAFT',
+      'CREATED',
+      'PENDING',
+      'READY_FOR_PICKUP',
+      'PICKUP_ASSIGNED',
+      'PICKING',
+      'PICK_FAILED',
+    }.contains(upperStatus);
+    final bool isDeliveryPhase = const {
+      'ARRIVED_DEST_FACILITY',
+      'AT_DEST_HUB',
+      'OUT_FOR_DELIVERY',
+      'DELIVERED',
+      'DELIVERY_FAILED',
+      'RETURNING',
+      'RETURNED',
+      'COMPLETED',
+    }.contains(upperStatus);
+    final bool isDriverActive = const {
+      'PICKUP_ASSIGNED',
+      'PICKING',
+      'OUT_FOR_DELIVERY',
+    }.contains(upperStatus);
+
+    final List<LatLng> phaseWaypoints = [];
+    void pushWaypoint(LatLng? p) {
+      if (p == null) return;
+      if (phaseWaypoints.isEmpty ||
+          Geolocator.distanceBetween(
+                phaseWaypoints.last.latitude,
+                phaseWaypoints.last.longitude,
+                p.latitude,
+                p.longitude,
+              ) >
+              15.0) {
+        phaseWaypoints.add(p);
+      }
+    }
+
+    if (isPickupPhase) {
+      if (driverPoint != null && (upperStatus == 'PICKUP_ASSIGNED' || upperStatus == 'PICKING')) {
+        pushWaypoint(driverPoint);
+      }
+      pushWaypoint(senderPoint);
+      if (originHubPoint != null) {
+        pushWaypoint(originHubPoint);
+      }
+    } else if (!isDeliveryPhase) {
+      if (senderPoint != null) pushWaypoint(senderPoint);
+      if (originHubPoint != null) pushWaypoint(originHubPoint);
+      if (hasDistinctDestHub) pushWaypoint(destHubPoint);
+      if (receiverPoint != null) pushWaypoint(receiverPoint);
+    } else {
+      final LatLng? activeDeliveryHub = hasDistinctDestHub ? destHubPoint : originHubPoint;
+      if (activeDeliveryHub != null) pushWaypoint(activeDeliveryHub);
+      if (driverPoint != null && upperStatus == 'OUT_FOR_DELIVERY') {
+        pushWaypoint(driverPoint);
+      }
+      if (receiverPoint != null) pushWaypoint(receiverPoint);
+    }
+
+    final List<LatLng> allMapPoints = [
+      ?senderPoint,
+      ?originHubPoint,
+      if (hasDistinctDestHub) destHubPoint,
+      ?receiverPoint,
+      if (isDriverActive) ?driverPoint,
+    ];
+
+    final LatLng fallbackCenter = receiverPoint ??
+        originHubPoint ??
+        senderPoint ??
+        const LatLng(10.7725, 106.6980);
+
     return {
       'destination': destination,
       'status': status,
+      'statusRaw': upperStatus,
       'eta': eta,
       'weight': weight,
       'service': service,
@@ -184,8 +408,18 @@ class _TrackingTabState extends State<TrackingTab> {
       'timeline': timeline,
       'routeChecklist': o['routeChecklist'] is List ? List<dynamic>.from(o['routeChecklist']) : const [],
       'statusHistory': history,
-      'latitude': double.tryParse(o['deliveryLatitude']?.toString() ?? '') ?? 10.7725,
-      'longitude': double.tryParse(o['deliveryLongitude']?.toString() ?? '') ?? 106.6980,
+      'latitude': fallbackCenter.latitude,
+      'longitude': fallbackCenter.longitude,
+      'senderPoint': senderPoint,
+      'originHubPoint': originHubPoint,
+      'destHubPoint': hasDistinctDestHub ? destHubPoint : null,
+      'receiverPoint': receiverPoint,
+      'driverPoint': isDriverActive ? driverPoint : null,
+      'originHubName': originHubName,
+      'destHubName': destHubName,
+      'isPickupPhase': isPickupPhase,
+      'phaseWaypoints': phaseWaypoints,
+      'allMapPoints': allMapPoints,
     };
   }
 
@@ -516,66 +750,128 @@ class _TrackingTabState extends State<TrackingTab> {
                           ],
                         ),
                         const SizedBox(height: 20.0),
-                        // Embedded Map
+                        // Embedded Map with Sender, Managing Hub(s), Receiver, Driver & Road Route
                         Container(
-                          height: 180.0,
+                          height: 220.0,
                           width: double.infinity,
                           clipBehavior: Clip.antiAlias,
                           decoration: BoxDecoration(
                             borderRadius: BorderRadius.circular(16.0),
                             border: Border.all(color: AppColors.surfaceContainerHighest),
                           ),
-                          child: Stack(
+                          child: FlutterMap(
+                            mapController: _mapController,
+                            options: MapOptions(
+                              initialCenter: LatLng(
+                                _activeShipment!['latitude'] as double,
+                                _activeShipment!['longitude'] as double,
+                              ),
+                              initialZoom: 12.5,
+                            ),
                             children: [
-                              Positioned.fill(
-                                child: FlutterMap(
-                                  mapController: _mapController,
-                                  options: MapOptions(
-                                    initialCenter: LatLng(
-                                      _activeShipment!['latitude'] as double,
-                                      _activeShipment!['longitude'] as double,
-                                    ),
-                                    initialZoom: 12.0,
-                                  ),
-                                  children: [
-                                    TileLayer(
-                  urlTemplate: AppConfig.mapTileUrl,
-                  userAgentPackageName: 'com.velocity.slp.velocity_mobile',
-                  maxZoom: 20.0,
-                  maxNativeZoom: 18,
-                ),
-                                    MarkerLayer(
-                                      markers: [
-                                        Marker(
-                                          point: LatLng(
-                                            _activeShipment!['latitude'] as double,
-                                            _activeShipment!['longitude'] as double,
-                                          ),
-                                          width: 36.0,
-                                          height: 36.0,
-                                          child: Container(
-                                            decoration: BoxDecoration(
-                                              color: AppColors.logisticsRed,
-                                              shape: BoxShape.circle,
-                                              border: Border.all(color: AppColors.pureWhite, width: 2.0),
-                                              boxShadow: AppStyles.softShadow,
+                              TileLayer(
+                                urlTemplate: AppConfig.mapTileUrl,
+                                userAgentPackageName: 'com.velocity.slp.velocity_mobile',
+                                maxZoom: 20.0,
+                                maxNativeZoom: 18,
+                              ),
+                              if (_trackingRoadPoints.length >= 2 ||
+                                  (_activeShipment!['phaseWaypoints'] as List).length >= 2)
+                                PolylineLayer(
+                                  polylines: [
+                                    Polyline(
+                                      points: _trackingRoadPoints.length >= 2
+                                          ? _trackingRoadPoints
+                                          : List<LatLng>.from(
+                                              _activeShipment!['phaseWaypoints'] as List,
                                             ),
-                                            child: const Icon(
-                                              Icons.local_shipping,
-                                              color: AppColors.pureWhite,
-                                              size: 16.0,
-                                            ),
-                                          ),
-                                        ),
-                                      ],
+                                      strokeWidth: 4.0,
+                                      color: _activeShipment!['isPickupPhase'] == true
+                                          ? const Color(0xFF1D4ED8)
+                                          : const Color(0xFF059669),
                                     ),
                                   ],
                                 ),
-                              ),
-                              Positioned.fill(
-                                child: Container(
-                                  color: Colors.black.withValues(alpha: 0.05),
-                                ),
+                              MarkerLayer(
+                                markers: [
+                                  if (_activeShipment!['senderPoint'] is LatLng)
+                                    Marker(
+                                      point: _activeShipment!['senderPoint'] as LatLng,
+                                      width: 34.0,
+                                      height: 34.0,
+                                      child: Container(
+                                        decoration: BoxDecoration(
+                                          color: const Color(0xFFDC2626),
+                                          shape: BoxShape.circle,
+                                          border: Border.all(color: AppColors.pureWhite, width: 2.0),
+                                          boxShadow: AppStyles.softShadow,
+                                        ),
+                                        child: const Icon(Icons.store_rounded, color: AppColors.pureWhite, size: 17.0),
+                                      ),
+                                    ),
+                                  if (_activeShipment!['originHubPoint'] is LatLng)
+                                    Marker(
+                                      point: _activeShipment!['originHubPoint'] as LatLng,
+                                      width: 36.0,
+                                      height: 36.0,
+                                      child: Container(
+                                        decoration: BoxDecoration(
+                                          color: const Color(0xFF4338CA),
+                                          shape: BoxShape.circle,
+                                          border: Border.all(color: Colors.amber.shade300, width: 2.0),
+                                          boxShadow: AppStyles.softShadow,
+                                        ),
+                                        child: const Icon(Icons.warehouse_rounded, color: AppColors.pureWhite, size: 18.0),
+                                      ),
+                                    ),
+                                  if (_activeShipment!['destHubPoint'] is LatLng)
+                                    Marker(
+                                      point: _activeShipment!['destHubPoint'] as LatLng,
+                                      width: 36.0,
+                                      height: 36.0,
+                                      child: Container(
+                                        decoration: BoxDecoration(
+                                          color: const Color(0xFF0284C7),
+                                          shape: BoxShape.circle,
+                                          border: Border.all(color: AppColors.pureWhite, width: 2.0),
+                                          boxShadow: AppStyles.softShadow,
+                                        ),
+                                        child: const Icon(Icons.warehouse_rounded, color: AppColors.pureWhite, size: 17.0),
+                                      ),
+                                    ),
+                                  if (_activeShipment!['receiverPoint'] is LatLng)
+                                    Marker(
+                                      point: _activeShipment!['receiverPoint'] as LatLng,
+                                      width: 34.0,
+                                      height: 34.0,
+                                      child: Container(
+                                        decoration: BoxDecoration(
+                                          color: const Color(0xFF059669),
+                                          shape: BoxShape.circle,
+                                          border: Border.all(color: AppColors.pureWhite, width: 2.0),
+                                          boxShadow: AppStyles.softShadow,
+                                        ),
+                                        child: const Icon(Icons.person_pin_circle_rounded, color: AppColors.pureWhite, size: 18.0),
+                                      ),
+                                    ),
+                                  if (_activeShipment!['driverPoint'] is LatLng)
+                                    Marker(
+                                      point: _activeShipment!['driverPoint'] as LatLng,
+                                      width: 38.0,
+                                      height: 38.0,
+                                      child: Container(
+                                        decoration: BoxDecoration(
+                                          color: _activeShipment!['isPickupPhase'] == true
+                                              ? const Color(0xFF1D4ED8)
+                                              : AppColors.logisticsRed,
+                                          shape: BoxShape.circle,
+                                          border: Border.all(color: AppColors.pureWhite, width: 2.0),
+                                          boxShadow: AppStyles.softShadow,
+                                        ),
+                                        child: const Icon(Icons.two_wheeler_rounded, color: AppColors.pureWhite, size: 18.0),
+                                      ),
+                                    ),
+                                ],
                               ),
                             ],
                           ),

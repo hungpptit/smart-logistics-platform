@@ -22,6 +22,8 @@ const MotorbikeIcon = ({ className = "w-6 h-6 text-white" }: { className?: strin
 );
 
 interface MapcnMapProps {
+  trackingCode?: string;
+  pickupType?: string;
   route?: [number, number][]; // [lat, lng]
   currentPos: [number, number]; // Shipper GPS or Facility GPS [lat, lng]
   destination?: string;
@@ -30,14 +32,31 @@ interface MapcnMapProps {
   receiverPos?: [number, number]; // Receiver GPS [lat, lng]
   facilityPos?: [number, number]; // Facility GPS [lat, lng]
   facilityName?: string;
+  originFacilityPos?: [number, number];
+  originFacilityName?: string;
+  originFacilityAddress?: string;
+  destFacilityPos?: [number, number];
+  destFacilityName?: string;
+  destFacilityAddress?: string;
   shipperName?: string;
   vehiclePlate?: string;
   status?: string;
   statusLabel?: string;
-  isOutForDelivery?: boolean; // true if Shipper is delivering by motorbike
+  isOutForDelivery?: boolean; // true if Shipper is delivering/picking by motorbike
+}
+
+function toLngLat(pos?: [number, number]): [number, number] | null {
+  if (!pos || pos.length < 2) return null;
+  const lat = Number(pos[0]);
+  const lng = Number(pos[1]);
+  if (!Number.isFinite(lat) || !Number.isFinite(lng) || lat === 0 || lng === 0) {
+    return null;
+  }
+  return [lng, lat];
 }
 
 export const MapcnMap: React.FC<MapcnMapProps> = ({
+  trackingCode,
   route = [],
   currentPos,
   destination = 'Địa chỉ người nhận',
@@ -46,40 +65,60 @@ export const MapcnMap: React.FC<MapcnMapProps> = ({
   receiverPos,
   facilityPos,
   facilityName = 'Bưu cục tiếp nhận',
+  originFacilityPos,
+  originFacilityName,
+  originFacilityAddress,
+  destFacilityPos,
+  destFacilityName,
+  destFacilityAddress,
   shipperName = 'Shipper SLP',
   vehiclePlate = 'Xe máy chuyên dụng',
   status = 'CREATED',
   statusLabel = 'Đang xử lý',
-  isOutForDelivery = false,
 }) => {
   const mapRef = useRef<MapLibreGL.Map | null>(null);
+  const lastFitKeyRef = useRef<string>('');
 
-  const formattedCurrentPos: [number, number] = [currentPos[1], currentPos[0]];
-  const senderLat = senderPos?.[0];
-  const senderLng = senderPos?.[1];
-  const facilityLat = facilityPos?.[0];
-  const facilityLng = facilityPos?.[1];
-  const receiverLat = receiverPos?.[0];
-  const receiverLng = receiverPos?.[1];
-
+  const formattedCurrentPos: [number, number] = [Number(currentPos[1]), Number(currentPos[0])];
   const senderCoords = useMemo<[number, number] | null>(
-    () => (senderLat !== undefined && senderLng !== undefined ? [senderLng, senderLat] : null),
-    [senderLat, senderLng]
-  );
-  const facilityCoords = useMemo<[number, number] | null>(
-    () => (facilityLat !== undefined && facilityLng !== undefined ? [facilityLng, facilityLat] : null),
-    [facilityLat, facilityLng]
+    () => toLngLat(senderPos),
+    [senderPos?.[0], senderPos?.[1]]
   );
   const receiverCoords = useMemo<[number, number] | null>(
-    () => (receiverLat !== undefined && receiverLng !== undefined ? [receiverLng, receiverLat] : null),
-    [receiverLat, receiverLng]
+    () => toLngLat(receiverPos),
+    [receiverPos?.[0], receiverPos?.[1]]
+  );
+  const originHubCoords = useMemo<[number, number] | null>(
+    () => toLngLat(originFacilityPos) || toLngLat(facilityPos),
+    [originFacilityPos?.[0], originFacilityPos?.[1], facilityPos?.[0], facilityPos?.[1]]
+  );
+  const destHubCoords = useMemo<[number, number] | null>(
+    () => toLngLat(destFacilityPos),
+    [destFacilityPos?.[0], destFacilityPos?.[1]]
+  );
+  const hasDistinctDestHub = Boolean(
+    originHubCoords &&
+      destHubCoords &&
+      haversineMeters(originHubCoords[1], originHubCoords[0], destHubCoords[1], destHubCoords[0]) > 25
   );
 
   const isBeforePickup = status === 'CREATED' || status === 'READY_FOR_PICKUP' || status === 'PENDING' || status === 'DRAFT';
   const isPickingUp = status === 'PICKING' || status === 'PICKUP_ASSIGNED';
   const isActivelyMovingPickup = status === 'PICKING';
   const isActivelyMovingDelivery = status === 'OUT_FOR_DELIVERY';
+  const isDeliveryPhase = [
+    'ARRIVED_DEST_FACILITY',
+    'AT_DEST_HUB',
+    'OUT_FOR_DELIVERY',
+    'DELIVERED',
+    'DELIVERY_FAILED',
+    'RETURNING',
+    'RETURNED',
+    'COMPLETED',
+  ].includes(status);
   const isRoadRoutingActive = isActivelyMovingPickup || isActivelyMovingDelivery;
+
+  const activeHubCoords = isDeliveryPhase ? (destHubCoords || originHubCoords) : originHubCoords;
 
   // Điểm đích chặng tài xế đang chạy (PICKING -> Người gửi, OUT_FOR_DELIVERY -> Người nhận)
   const activeTargetCoords = useMemo<[number, number] | null>(() => {
@@ -151,17 +190,33 @@ export const MapcnMap: React.FC<MapcnMapProps> = ({
   }, [isRoadRoutingActive, activeTargetCoords, currentPos[0], currentPos[1], status]);
 
   // All active points for auto-fit bounds
-  const allPoints: [number, number][] = [];
-  if (isRoadRoutingActive && activeTargetCoords) {
-    allPoints.push(formattedCurrentPos, activeTargetCoords);
-  } else {
-    if (senderCoords) allPoints.push(senderCoords);
-    if (facilityCoords) allPoints.push(facilityCoords);
-    if (receiverCoords) allPoints.push(receiverCoords);
-    if (allPoints.length === 0) allPoints.push(formattedCurrentPos);
-  }
+  const allPoints = useMemo<[number, number][]>(() => {
+    const pts: [number, number][] = [];
+    if (isRoadRoutingActive && activeTargetCoords) {
+      pts.push(formattedCurrentPos, activeTargetCoords);
+      if (activeHubCoords) pts.push(activeHubCoords);
+    } else {
+      if (senderCoords) pts.push(senderCoords);
+      if (originHubCoords) pts.push(originHubCoords);
+      if (hasDistinctDestHub && destHubCoords) pts.push(destHubCoords);
+      if (receiverCoords) pts.push(receiverCoords);
+      if (pts.length === 0) pts.push(formattedCurrentPos);
+    }
+    return pts;
+  }, [
+    isRoadRoutingActive,
+    activeTargetCoords,
+    formattedCurrentPos[0],
+    formattedCurrentPos[1],
+    activeHubCoords,
+    senderCoords,
+    originHubCoords,
+    hasDistinctDestHub,
+    destHubCoords,
+    receiverCoords,
+  ]);
 
-  // Build route coordinates [lng, lat] connecting Sender -> Facility -> Receiver (or backend-supplied route)
+  // Build route coordinates [lng, lat] connecting Sender -> OriginHub -> (DestHub) -> Receiver (or backend-supplied route)
   const routeCoordinates = useMemo<[number, number][]>(() => {
     if (Array.isArray(route) && route.length >= 2) {
       return route
@@ -177,15 +232,37 @@ export const MapcnMap: React.FC<MapcnMapProps> = ({
       }
     };
     pushUnique(senderCoords);
-    pushUnique(facilityCoords);
+    pushUnique(originHubCoords);
+    if (hasDistinctDestHub) pushUnique(destHubCoords);
     pushUnique(receiverCoords);
     return pts;
-  }, [route, senderCoords, facilityCoords, receiverCoords]);
+  }, [route, senderCoords, originHubCoords, hasDistinctDestHub, destHubCoords, receiverCoords]);
 
-  // Auto-fit bounds whenever position updates
+  // Secondary context leg connecting active facility <-> active pickup/delivery leg
+  const secondaryHubLegCoords = useMemo<[number, number][]>(() => {
+    if (isActivelyMovingPickup && senderCoords && originHubCoords) {
+      return [senderCoords, originHubCoords];
+    }
+    if (isActivelyMovingDelivery && activeHubCoords) {
+      return [activeHubCoords, formattedCurrentPos];
+    }
+    return [];
+  }, [
+    isActivelyMovingPickup,
+    isActivelyMovingDelivery,
+    senderCoords,
+    originHubCoords,
+    activeHubCoords,
+    formattedCurrentPos[0],
+    formattedCurrentPos[1],
+  ]);
+
+  // Auto-fit bounds only when order / phase changes (never snap camera every GPS tick)
+  const fitKey = `${trackingCode || ''}:${status}:${senderCoords?.join(',') || ''}:${originHubCoords?.join(',') || ''}:${destHubCoords?.join(',') || ''}:${receiverCoords?.join(',') || ''}`;
   useEffect(() => {
     const map = mapRef.current;
-    if (!map || allPoints.length === 0) return;
+    if (!map || allPoints.length === 0 || lastFitKeyRef.current === fitKey) return;
+    lastFitKeyRef.current = fitKey;
 
     const lons = allPoints.map((c) => c[0]);
     const lats = allPoints.map((c) => c[1]);
@@ -195,42 +272,59 @@ export const MapcnMap: React.FC<MapcnMapProps> = ({
     const minLat = Math.min(...lats);
     const maxLat = Math.max(...lats);
 
+    if (minLon === maxLon && minLat === maxLat) {
+      map.flyTo({ center: [minLon, minLat], zoom: 14, duration: 700 });
+      return;
+    }
+
     map.fitBounds([minLon, minLat, maxLon, maxLat], {
-      padding: { top: 80, bottom: 80, left: 80, right: 80 },
-      duration: 1000,
+      padding: { top: 75, bottom: 95, left: 75, right: 75 },
+      duration: 900,
     });
-  }, [currentPos, receiverPos, senderPos, facilityPos]);
+  }, [fitKey, allPoints]);
 
   return (
     <div className="relative w-full h-full min-h-[470px] overflow-hidden rounded-xl border border-slate-200 shadow-sm bg-slate-50">
-      <Map
-        ref={mapRef}
-        center={isRoadRoutingActive ? formattedCurrentPos : (senderCoords || facilityCoords || formattedCurrentPos)}
-        zoom={14}
-        className="w-full h-full min-h-[470px]"
-      >
-        {/* Đường chim bay tổng quan (chỉ vẽ khi chưa vào chặng tài xế đang chạy thực tế) */}
-        {!isRoadRoutingActive && routeCoordinates.length >= 2 && (
-          <MapRoute
-            id="tracking-order-route"
-            coordinates={routeCoordinates}
-            color="#bc0100"
-            width={4}
-            opacity={0.85}
-            dashArray={[3, 2]}
-          />
-        )}
+        <Map
+          ref={mapRef}
+          center={isRoadRoutingActive ? formattedCurrentPos : (senderCoords || originHubCoords || formattedCurrentPos)}
+          zoom={14}
+          className="w-full h-full min-h-[470px]"
+        >
+          {/* Đường tổng quan theo các chặng (khi chưa vào chặng xe máy đang chạy) */}
+          {!isRoadRoutingActive && routeCoordinates.length >= 2 && (
+            <MapRoute
+              id="tracking-order-route"
+              coordinates={routeCoordinates}
+              color="#bc0100"
+              width={4}
+              opacity={0.85}
+              dashArray={[3, 2]}
+            />
+          )}
 
-        {/* Đường bám mặt đường phố OSRM khi tài xế đang chạy PICKING hoặc OUT_FOR_DELIVERY */}
-        {isRoadRoutingActive && roadRouteCoords.length >= 2 && (
-          <MapRoute
-            id="tracking-live-road-route"
-            coordinates={roadRouteCoords}
-            color={isActivelyMovingDelivery ? '#059669' : '#bc0100'}
-            width={5}
-            opacity={0.92}
-          />
-        )}
+          {/* Nhánh nối Bưu cục quản lý (Lấy: Điểm lấy -> Kho đích | Giao: Kho -> Shipper) */}
+          {isRoadRoutingActive && secondaryHubLegCoords.length >= 2 && (
+            <MapRoute
+              id="tracking-hub-connector"
+              coordinates={secondaryHubLegCoords}
+              color="#4f46e5"
+              width={3.5}
+              opacity={0.8}
+              dashArray={[3, 3]}
+            />
+          )}
+
+          {/* Đường bám mặt đường phố OSRM khi tài xế đang chạy PICKING hoặc OUT_FOR_DELIVERY */}
+          {isRoadRoutingActive && roadRouteCoords.length >= 2 && (
+            <MapRoute
+              id="tracking-live-road-route"
+              coordinates={roadRouteCoords}
+              color={isActivelyMovingDelivery ? '#059669' : '#1D4ED8'}
+              width={5}
+              opacity={0.92}
+            />
+          )}
         {/* 🏪 Sender Marker (Icon Cửa Hàng / Người gửi) */}
         {senderCoords && (
           <MapMarker longitude={senderCoords[0]} latitude={senderCoords[1]}>
@@ -278,48 +372,85 @@ export const MapcnMap: React.FC<MapcnMapProps> = ({
           </MapMarker>
         )}
 
-        {/* 🏢 Facility Marker (Bưu Cục - Nhấp nháy khi Đơn hàng đang nằm tại Bưu Cục) */}
-        {facilityCoords && (
-          <MapMarker longitude={facilityCoords[0]} latitude={facilityCoords[1]}>
+        {/* 🏢 Origin / Managing Facility Marker (Bưu Cục gửi / quản lý đơn) */}
+        {originHubCoords && (
+          <MapMarker longitude={originHubCoords[0]} latitude={originHubCoords[1]}>
             <MarkerContent>
               <div className="relative flex items-center justify-center cursor-pointer group">
-                <div className="flex h-12 w-12 items-center justify-center rounded-full border-2 border-white bg-indigo-600 shadow-2xl transition-all duration-300 group-hover:scale-125 z-30">
-                  <Building2 className="h-6 w-6 text-white" />
+                <div className="flex h-11 w-11 items-center justify-center rounded-full border-2 border-white bg-indigo-600 shadow-2xl transition-all duration-300 group-hover:scale-125 z-30">
+                  <Building2 className="h-5 w-5 text-white" />
                 </div>
-                {(!isOutForDelivery && !isPickingUp && !isBeforePickup && status !== 'DELIVERED') && (
+                {(!isActivelyMovingDelivery && !isPickingUp && !isBeforePickup && status !== 'DELIVERED' && !isDeliveryPhase) && (
                   <span className="absolute -inset-2 animate-ping rounded-full border-2 border-indigo-500/80 opacity-90 z-20"></span>
                 )}
               </div>
             </MarkerContent>
             <MarkerPopup closeButton={false}>
-              <div className="p-1.5 font-sans text-xs space-y-1">
+              <div className="p-1.5 font-sans text-xs space-y-1 max-w-[220px]">
                 <div className="flex items-center gap-1 text-indigo-700 font-extrabold text-xs">
                   <Building2 className="h-4 w-4 text-indigo-600" />
-                  <span>BƯU CỤC XỬ LÝ</span>
+                  <span>{hasDistinctDestHub ? 'BƯU CỤC GỬI (QUẢN LÝ ĐẦU LẤY)' : 'BƯU CỤC QUẢN LÝ ĐƠN HÀNG'}</span>
                 </div>
-                <p className="text-slate-800 font-bold">{facilityName}</p>
+                <p className="text-slate-800 font-bold">{originFacilityName || facilityName}</p>
+                {originFacilityAddress && (
+                  <p className="text-slate-600 text-[10px] leading-snug">📍 {originFacilityAddress}</p>
+                )}
                 <p className="text-slate-500 text-[10px]">Trạng thái: {statusLabel}</p>
               </div>
             </MarkerPopup>
           </MapMarker>
         )}
 
+        {/* 🏢 Destination Facility Marker (chỉ hiện thêm nếu Bưu cục phát khác Bưu cục gửi) */}
+        {hasDistinctDestHub && destHubCoords && (
+          <MapMarker longitude={destHubCoords[0]} latitude={destHubCoords[1]}>
+            <MarkerContent>
+              <div className="relative flex items-center justify-center cursor-pointer group">
+                <div className="flex h-11 w-11 items-center justify-center rounded-full border-2 border-white bg-sky-600 shadow-2xl transition-all duration-300 group-hover:scale-125 z-30">
+                  <Building2 className="h-5 w-5 text-white" />
+                </div>
+                {(status === 'ARRIVED_DEST_FACILITY' || status === 'AT_DEST_HUB') && (
+                  <span className="absolute -inset-2 animate-ping rounded-full border-2 border-sky-500/80 opacity-90 z-20"></span>
+                )}
+              </div>
+            </MarkerContent>
+            <MarkerPopup closeButton={false}>
+              <div className="p-1.5 font-sans text-xs space-y-1 max-w-[220px]">
+                <div className="flex items-center gap-1 text-sky-700 font-extrabold text-xs">
+                  <Building2 className="h-4 w-4 text-sky-600" />
+                  <span>BƯU CỤC PHÁT (KHO GIAO)</span>
+                </div>
+                <p className="text-slate-800 font-bold">{destFacilityName || 'Bưu cục phân phối'}</p>
+                {destFacilityAddress && (
+                  <p className="text-slate-600 text-[10px] leading-snug">📍 {destFacilityAddress}</p>
+                )}
+              </div>
+            </MarkerPopup>
+          </MapMarker>
+        )}
+
         {/* 🏍️ IF Out for Delivery or Pickup -> Render Live Shipper Motorbike Marker */}
-        {(isOutForDelivery || isPickingUp) && (
+        {(isActivelyMovingDelivery || isPickingUp) && (
           <MapMarker longitude={formattedCurrentPos[0]} latitude={formattedCurrentPos[1]}>
             <MarkerContent>
               <div className="relative flex items-center justify-center cursor-pointer group">
-                <div className="flex h-12 w-12 items-center justify-center rounded-full border-2 border-white bg-[#bc0100] shadow-2xl transition-all duration-300 group-hover:scale-125 z-30">
+                <div className={`flex h-12 w-12 items-center justify-center rounded-full border-2 border-white shadow-2xl transition-all duration-300 group-hover:scale-125 z-30 ${
+                  isActivelyMovingDelivery ? 'bg-emerald-600' : 'bg-[#1D4ED8]'
+                }`}>
                   <MotorbikeIcon className="h-7 w-7 text-white" />
                 </div>
-                <span className="absolute -inset-2 animate-ping rounded-full border-2 border-[#bc0100]/80 opacity-90 z-20"></span>
+                <span className={`absolute -inset-2 animate-ping rounded-full border-2 opacity-90 z-20 ${
+                  isActivelyMovingDelivery ? 'border-emerald-500/80' : 'border-blue-500/80'
+                }`}></span>
               </div>
             </MarkerContent>
             <MarkerPopup closeButton={false}>
               <div className="p-1.5 font-sans text-xs space-y-1">
-                <div className="flex items-center gap-1 text-[#bc0100] font-extrabold text-xs">
-                  <MotorbikeIcon className="h-4 w-4 text-[#bc0100]" />
-                  <span>SHIPPER XE MÁY ĐANG ĐẾN</span>
+                <div className={`flex items-center gap-1 font-extrabold text-xs ${
+                  isActivelyMovingDelivery ? 'text-emerald-700' : 'text-[#1D4ED8]'
+                }`}>
+                  <MotorbikeIcon className={`h-4 w-4 ${isActivelyMovingDelivery ? 'text-emerald-700' : 'text-[#1D4ED8]'}`} />
+                  <span>{isActivelyMovingDelivery ? 'SHIPPER ĐANG GIAO HÀNG' : 'SHIPPER ĐANG ĐẾN LẤY HÀNG'}</span>
                 </div>
                 <p className="text-slate-800 font-bold">{shipperName} ({vehiclePlate})</p>
                 <p className="text-slate-500 text-[10px]">Trạng thái: {statusLabel}</p>

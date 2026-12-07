@@ -12,6 +12,7 @@ import MapLibreGL from 'maplibre-gl';
 import { RouteOptimizationModal } from './RouteOptimizationModal';
 import {
   buildRoutePathPlan,
+  distanceMeters,
   groupRouteStopsByLocation,
 } from './routeMapUtils';
 
@@ -126,9 +127,48 @@ export const LiveTrackingTab: React.FC = () => {
   const [returnGeometry, setReturnGeometry] = useState<[number, number][]>([]);
   const [qrModalRoute, setQrModalRoute] = useState<RouteData | null>(null);
 
+  const [driverRouteAnchor, setDriverRouteAnchor] = useState<{
+    routeId: string;
+    coords: [number, number];
+  } | null>(null);
+  const lastFitRouteIdRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!selectedRouteId || !selectedRoute?.currentGpsLocation) {
+      if (driverRouteAnchor && driverRouteAnchor.routeId !== selectedRouteId) {
+        setDriverRouteAnchor(null);
+      }
+      return;
+    }
+    const gpsLat = Number(selectedRoute.currentGpsLocation.latitude);
+    const gpsLng = Number(selectedRoute.currentGpsLocation.longitude);
+    if (!Number.isFinite(gpsLat) || !Number.isFinite(gpsLng)) return;
+
+    setDriverRouteAnchor((prev) => {
+      if (
+        prev &&
+        prev.routeId === selectedRouteId &&
+        distanceMeters(prev.coords[1], prev.coords[0], gpsLat, gpsLng) < 150
+      ) {
+        return prev;
+      }
+      return { routeId: selectedRouteId, coords: [gpsLng, gpsLat] };
+    });
+  }, [
+    selectedRouteId,
+    selectedRoute?.currentGpsLocation?.latitude,
+    selectedRoute?.currentGpsLocation?.longitude,
+  ]);
+
   const groupedStops = useMemo(
-    () => groupRouteStopsByLocation(selectedRoute?.stops || []),
-    [selectedRoute?.stops]
+    () =>
+      groupRouteStopsByLocation(selectedRoute?.stops || [], {
+        highlightActive:
+          selectedRoute?.status === 'IN_PROGRESS' ||
+          selectedRoute?.status === 'ASSIGNED' ||
+          selectedRoute?.status === 'PLANNED',
+      }),
+    [selectedRoute?.stops, selectedRoute?.status]
   );
 
   const routePathPlan = useMemo(
@@ -136,18 +176,25 @@ export const LiveTrackingTab: React.FC = () => {
       selectedRouteId
         ? buildRoutePathPlan(
             {
+              status: selectedRoute?.status,
               startFacility: selectedRoute?.startFacility,
               endFacility: selectedRoute?.endFacility,
               stops: selectedRoute?.stops,
+              driverStartAnchorCoords:
+                driverRouteAnchor?.routeId === selectedRouteId
+                  ? driverRouteAnchor.coords
+                  : null,
             },
             groupedStops
           )
         : null,
     [
       selectedRouteId,
+      selectedRoute?.status,
       selectedRoute?.startFacility,
       selectedRoute?.endFacility,
       selectedRoute?.stops,
+      driverRouteAnchor,
       groupedStops,
     ]
   );
@@ -230,25 +277,50 @@ export const LiveTrackingTab: React.FC = () => {
         setRoutes(prevRoutes => {
           return fetchedRoutes.map(newRoute => {
             const existing = prevRoutes.find(r => r.id === newRoute.id);
+            const isTerminal = newRoute.status === 'COMPLETED' || newRoute.status === 'CANCELLED';
             return {
               ...newRoute,
-              currentGpsLocation: newRoute.currentGpsLocation || existing?.currentGpsLocation || null,
+              currentGpsLocation: isTerminal
+                ? null
+                : (newRoute.currentGpsLocation || existing?.currentGpsLocation || null),
             };
           });
         });
 
-        // Maintain the active route selection and prevent auto-resetting
+        // Keep selectedRoute synchronized if it transitioned to COMPLETED/CANCELLED or received fresh GPS
         const activeTargetId = selectedIdToKeep || selectedRouteIdRef.current;
+        if (activeTargetId) {
+          const freshMatch = fetchedRoutes.find((r) => r.id === activeTargetId);
+          if (freshMatch) {
+            const isFreshTerminal =
+              freshMatch.status === 'COMPLETED' || freshMatch.status === 'CANCELLED';
+            setSelectedRoute((prevSelected) => {
+              if (!prevSelected || prevSelected.id !== activeTargetId) return prevSelected;
+              return {
+                ...prevSelected,
+                status: freshMatch.status,
+                currentGpsLocation: isFreshTerminal
+                  ? null
+                  : (freshMatch.currentGpsLocation || prevSelected.currentGpsLocation || null),
+              };
+            });
+          }
+        }
+
+        // Maintain the active route selection and prefer active/assigned routes over completed ones
         if (fetchedRoutes.length > 0) {
           const activeStillExists = activeTargetId && fetchedRoutes.some((r: any) => r.id === activeTargetId);
           if (activeStillExists) {
-            // Keep current route selected! If state is not set yet, select it:
             if (!selectedRouteIdRef.current) {
               handleSelectRoute(activeTargetId);
             }
           } else {
-            // Only auto-select first route if no route has been selected yet
-            handleSelectRoute(fetchedRoutes[0].id);
+            const preferredInitial =
+              fetchedRoutes.find((r) => r.status === 'IN_PROGRESS') ||
+              fetchedRoutes.find((r) => r.status === 'ASSIGNED') ||
+              fetchedRoutes.find((r) => r.status === 'PLANNED') ||
+              fetchedRoutes[0];
+            handleSelectRoute(preferredInitial.id);
           }
         }
       } else {
@@ -319,10 +391,13 @@ export const LiveTrackingTab: React.FC = () => {
     }) => {
       console.log('[Socket] Live GPS update received:', data);
 
-      // 1. Update the coordinate in the general route list
+      // 1. Update the coordinate in the general route list (ignore late GPS packets for terminal routes)
       setRoutes(prevRoutes =>
         prevRoutes.map(route => {
           if (route.id === data.routeId) {
+            if (route.status === 'COMPLETED' || route.status === 'CANCELLED') {
+              return { ...route, currentGpsLocation: null };
+            }
             return {
               ...route,
               currentGpsLocation: {
@@ -339,9 +414,14 @@ export const LiveTrackingTab: React.FC = () => {
         })
       );
 
-      // 2. If it's the currently selected route, update its detail coordinates
+      // 2. If it's the currently selected active route, update its detail coordinates
       setSelectedRoute(prevSelected => {
-        if (prevSelected && prevSelected.id === data.routeId) {
+        if (
+          prevSelected &&
+          prevSelected.id === data.routeId &&
+          prevSelected.status !== 'COMPLETED' &&
+          prevSelected.status !== 'CANCELLED'
+        ) {
           return {
             ...prevSelected,
             currentGpsLocation: {
@@ -464,11 +544,15 @@ export const LiveTrackingTab: React.FC = () => {
       setReturnGeometry(returnCoords);
 
       const allBoundsCoords: [number, number][] = [
-        routePathPlan.depotCoords,
+        ...(routePathPlan.depotCoords ? [routePathPlan.depotCoords] : []),
+        ...(routePathPlan.endDepotCoords ? [routePathPlan.endDepotCoords] : []),
         ...outboundCoords,
         ...returnCoords,
       ];
-      fitCoords(allBoundsCoords);
+      if (lastFitRouteIdRef.current !== selectedRouteId) {
+        lastFitRouteIdRef.current = selectedRouteId;
+        fitCoords(allBoundsCoords);
+      }
     };
 
     loadRouteGeometry();
@@ -725,7 +809,8 @@ export const LiveTrackingTab: React.FC = () => {
           ) : (
             filteredRoutes.map((route) => {
               const isSelected = selectedRouteId === route.id;
-              const isOnline = !!route.currentGpsLocation;
+              const isTrackableRoute = route.status === 'IN_PROGRESS' || route.status === 'ASSIGNED';
+              const isOnline = isTrackableRoute && !!route.currentGpsLocation;
 
               return (
                 <div
@@ -778,8 +863,8 @@ export const LiveTrackingTab: React.FC = () => {
                   </div>
 
                   {Array.isArray(route.stops) && route.stops.length > 0 && route.stops.every((s) => s.stopType === 'PICKUP') && (
-                    <p className="mt-1.5 text-[9px] text-slate-400">
-                      Lấy hàng: tính từ điểm #1 → quay về Bưu cục (chưa gồm Kho → #1)
+                    <p className="mt-1.5 text-[9px] text-slate-500">
+                      Lấy hàng: Tài xế → điểm #1, #2... → Kho đích quản lý đơn
                     </p>
                   )}
 
@@ -806,22 +891,41 @@ export const LiveTrackingTab: React.FC = () => {
         {/* Map Container */}
         <div className="flex-1 relative">
           {(() => {
-            const depotAddress = (selectedRoute?.startFacility as any)?.address
-              || selectedRoute?.startFacility?.facilityAddresses?.find((fa) => fa.isPrimary)?.address
-              || selectedRoute?.startFacility?.facilityAddresses?.[0]?.address;
-            const depotLat = depotAddress?.latitude ?? 10.8495;
-            const depotLng = depotAddress?.longitude ?? 106.7625;
+            const firstStopCoord =
+              groupedStops.length > 0
+                ? ([groupedStops[0].longitude, groupedStops[0].latitude] as [number, number])
+                : null;
+            const centerCoords: [number, number] =
+              routePathPlan?.depotCoords ||
+              firstStopCoord ||
+              (selectedRoute?.currentGpsLocation
+                ? [
+                    Number(selectedRoute.currentGpsLocation.longitude),
+                    Number(selectedRoute.currentGpsLocation.latitude),
+                  ]
+                : [106.7625, 10.8495]);
+
+            const showDistinctEndDepot = Boolean(
+              routePathPlan?.endDepotCoords &&
+                (!routePathPlan.depotCoords ||
+                  distanceMeters(
+                    routePathPlan.depotCoords[1],
+                    routePathPlan.depotCoords[0],
+                    routePathPlan.endDepotCoords[1],
+                    routePathPlan.endDepotCoords[0]
+                  ) > 25)
+            );
 
             return (
               <Map
                 ref={(instance) => {
                   if (instance) mapRef.current = instance;
                 }}
-                center={[depotLng, depotLat]}
+                center={centerCoords}
                 zoom={12}
                 className="w-full h-full"
               >
-                {/* Draw Outbound Route Polyline (Kho -> Điểm 1 -> ...) */}
+                {/* Draw Outbound Route Polyline (Lấy: Tài xế -> #1 -> ... | Giao: Kho -> #1 -> ...) */}
                 {routeGeometry.length >= 2 && (
                   <MapRoute
                     id="outbound-route"
@@ -832,7 +936,7 @@ export const LiveTrackingTab: React.FC = () => {
                   />
                 )}
 
-                {/* Draw Return/Destination Leg (Chiều về Kho hoặc tới Kho đích) */}
+                {/* Draw Return/Destination Leg (Chiều về Kho đích hoặc Hoàn kho) */}
                 {returnGeometry.length >= 2 && (
                   <MapRoute
                     id="return-route"
@@ -844,72 +948,134 @@ export const LiveTrackingTab: React.FC = () => {
                   />
                 )}
 
-                {/* Depot Start Marker (Nổi bật Vị Trí Kho Rõ Ràng) */}
-                <MapMarker longitude={depotLng} latitude={depotLat}>
-                  <MarkerContent>
-                    <div className="relative group flex items-center justify-center cursor-pointer">
-                      <span className="animate-ping absolute inline-flex h-9 w-9 rounded-full bg-indigo-500 opacity-75"></span>
-                      <div className="relative flex items-center gap-1.5 bg-slate-900 text-amber-300 border-2 border-amber-400 px-2.5 py-1 rounded-full shadow-xl font-extrabold text-[10px] uppercase tracking-wider">
-                        <Building2 size={14} className="text-amber-400 animate-pulse shrink-0" />
-                        <span>🏠 KHO: {selectedRoute?.startFacility?.facilityCode || 'GỐC'}</span>
+                {/* Managing Facility Marker (Kho đích với tuyến Lấy hàng | Kho xuất phát với tuyến Giao hàng) */}
+                {routePathPlan?.depotCoords && (
+                  <MapMarker
+                    longitude={routePathPlan.depotCoords[0]}
+                    latitude={routePathPlan.depotCoords[1]}
+                  >
+                    <MarkerContent>
+                      <div className="relative group flex items-center justify-center cursor-pointer z-20">
+                        <span className="animate-ping absolute inline-flex h-9 w-9 rounded-full bg-indigo-500 opacity-60"></span>
+                        <div className="relative flex items-center gap-1.5 bg-indigo-950 text-amber-300 border-2 border-amber-400 px-2.5 py-1 rounded-full shadow-xl font-extrabold text-[10px] uppercase tracking-wider">
+                          <Building2 size={14} className="text-amber-400 shrink-0" />
+                          <span>
+                            {routePathPlan.isPurePickup ? 'KHO ĐÍCH: ' : 'KHO: '}
+                            {routePathPlan.depotCode || routePathPlan.depotName}
+                          </span>
+                        </div>
                       </div>
-                    </div>
-                  </MarkerContent>
-                  <MarkerPopup closeButton={false}>
-                    <div className="p-2 text-[11px] max-w-[220px]">
-                      <div className="font-extrabold text-indigo-700 flex items-center gap-1 mb-1">
-                        <Building2 size={14} />
-                        <span>{selectedRoute?.startFacility?.facilityName || 'Kho trung tâm chính'}</span>
+                    </MarkerContent>
+                    <MarkerPopup closeButton={false}>
+                      <div className="p-2 text-[11px] max-w-[230px]">
+                        <div className="font-extrabold text-indigo-700 flex items-center gap-1 mb-1">
+                          <Building2 size={14} />
+                          <span>{routePathPlan.depotName}</span>
+                        </div>
+                        <p className="text-[10px] font-bold text-slate-600">
+                          {routePathPlan.isPurePickup
+                            ? 'Bưu cục quản lý đơn hàng (Kho đích bàn giao)'
+                            : 'Bưu cục xuất phát giao hàng'}
+                        </p>
+                        {routePathPlan.depotCode && (
+                          <p className="text-slate-600 text-[10px] mt-0.5">
+                            Mã bưu cục: <span className="font-bold text-slate-800">{routePathPlan.depotCode}</span>
+                          </p>
+                        )}
+                        {routePathPlan.depotAddressLine && (
+                          <p className="text-slate-500 text-[9px] mt-1 italic border-t border-slate-100 pt-1">
+                            📍 {routePathPlan.depotAddressLine}
+                          </p>
+                        )}
                       </div>
-                      <p className="text-slate-600 text-[10px]">
-                        Mã bưu cục: <span className="font-bold text-slate-800">{selectedRoute?.startFacility?.facilityCode || 'N/A'}</span>
-                      </p>
-                      <p className="text-slate-500 text-[9px] mt-1 italic border-t border-slate-100 pt-1">
-                        📍 {depotAddress?.addressLine1 || '180 Đặng Văn Bi, Phường Bình Thọ, TP. Thủ Đức'}
-                      </p>
-                    </div>
-                  </MarkerPopup>
-                </MapMarker>
+                    </MarkerPopup>
+                  </MapMarker>
+                )}
 
-                {/* Grouped Route Stop Flags (Gom đơn trùng tọa độ để không bị số đè lên nhau) */}
+                {/* Distinct Destination Facility Marker (khi tuyến trung chuyển có Kho đích khác Kho xuất phát) */}
+                {showDistinctEndDepot && routePathPlan?.endDepotCoords && (
+                  <MapMarker
+                    longitude={routePathPlan.endDepotCoords[0]}
+                    latitude={routePathPlan.endDepotCoords[1]}
+                  >
+                    <MarkerContent>
+                      <div className="flex items-center gap-1 bg-sky-900 text-white border-2 border-white px-2.5 py-1 rounded-full shadow-xl font-extrabold text-[10px] uppercase tracking-wider cursor-pointer z-20">
+                        <Building2 size={13} className="text-sky-300 shrink-0" />
+                        <span>ĐÍCH: {routePathPlan.endDepotCode || routePathPlan.endDepotName}</span>
+                      </div>
+                    </MarkerContent>
+                    <MarkerPopup closeButton={false}>
+                      <div className="p-2 text-[11px] max-w-[220px]">
+                        <div className="font-extrabold text-sky-700 flex items-center gap-1 mb-1">
+                          <Building2 size={14} />
+                          <span>{routePathPlan.endDepotName}</span>
+                        </div>
+                        {routePathPlan.endDepotAddressLine && (
+                          <p className="text-slate-500 text-[9px] italic">
+                            📍 {routePathPlan.endDepotAddressLine}
+                          </p>
+                        )}
+                      </div>
+                    </MarkerPopup>
+                  </MapMarker>
+                )}
+
+                {/* Grouped Route Stop Flags (Xanh dương = đang thực hiện | Slate = tiếp theo | Vàng = dở | Xanh lá = xong) */}
                 {groupedStops.map((group) => {
                   const hasMultipleOrders = group.stops.length > 1;
+                  const nearManagingDepot = Boolean(
+                    routePathPlan?.depotCoords &&
+                      distanceMeters(
+                        routePathPlan.depotCoords[1],
+                        routePathPlan.depotCoords[0],
+                        group.latitude,
+                        group.longitude
+                      ) < 80
+                  );
                   const pinBg =
                     group.clusterStatus === 'COMPLETED'
-                      ? 'bg-emerald-600 border-emerald-100'
-                      : group.clusterStatus === 'PARTIAL'
-                        ? 'bg-amber-600 border-amber-100'
-                        : 'bg-[#bc0100] border-white';
+                      ? 'bg-emerald-700 border-emerald-100'
+                      : group.isActive
+                        ? 'bg-[#1D4ED8] border-white ring-2 ring-blue-400/50'
+                        : group.clusterStatus === 'PARTIAL'
+                          ? 'bg-amber-600 border-amber-100'
+                          : 'bg-slate-600 border-white';
                   const stemBg =
                     group.clusterStatus === 'COMPLETED'
                       ? 'bg-emerald-700'
-                      : group.clusterStatus === 'PARTIAL'
-                        ? 'bg-amber-700'
-                        : 'bg-[#bc0100]';
+                      : group.isActive
+                        ? 'bg-[#1D4ED8]'
+                        : group.clusterStatus === 'PARTIAL'
+                          ? 'bg-amber-700'
+                          : 'bg-slate-600';
 
                   return (
                     <MapMarker key={group.key} longitude={group.longitude} latitude={group.latitude}>
                       <MarkerContent>
-                        <div className="flex flex-col items-center cursor-pointer group">
+                        <div className={`flex flex-col items-center cursor-pointer group ${group.isActive ? 'z-30' : 'z-10'}`}>
                           <div
                             className={`flex items-center gap-1 rounded-full border-2 px-2 py-0.5 text-[10px] font-extrabold text-white shadow-lg transition-transform group-hover:scale-110 ${pinBg}`}
                           >
                             <Flag size={10} className="shrink-0 fill-current" />
-                            <span>Điểm {group.pointIndex}</span>
+                            <span>
+                              {group.isActive ? `Đang tới #${group.pointIndex}` : `Điểm ${group.pointIndex}`}
+                            </span>
                             {hasMultipleOrders && (
-                              <span className="ml-0.5 rounded-full bg-slate-900/85 px-1.5 py-px text-[9px] font-black text-amber-300">
+                              <span className="ml-0.5 rounded-full bg-slate-900/90 px-1.5 py-px text-[9px] font-black text-amber-300">
                                 {group.stops.length} đơn
                               </span>
                             )}
                           </div>
                           <div className={`h-2 w-0.5 ${stemBg}`} />
                         </div>
-                        <MarkerLabel
-                          position="bottom"
-                          className="bg-white/95 text-slate-700 border border-slate-200 px-1.5 py-0.5 rounded shadow-xs text-[9px] font-bold max-w-[140px] truncate"
-                        >
-                          {group.shortAddress}
-                        </MarkerLabel>
+                        {!nearManagingDepot && (
+                          <MarkerLabel
+                            position="bottom"
+                            className="bg-white/95 text-slate-700 border border-slate-200 px-1.5 py-0.5 rounded shadow-xs text-[9px] font-bold max-w-[140px] truncate z-0"
+                          >
+                            {group.shortAddress}
+                          </MarkerLabel>
+                        )}
                       </MarkerContent>
                       <MarkerPopup closeButton={false}>
                         <div className="p-1.5 text-[10px] w-[240px] max-w-[260px] space-y-1.5 font-sans">
@@ -973,8 +1139,15 @@ export const LiveTrackingTab: React.FC = () => {
                   );
                 })}
 
-                {/* Live Driver Markers (Nổi bật vị trí xe tài xế đang phát GPS thời gian thực) */}
-                {routes.filter(r => r.currentGpsLocation).map(r => (
+                {/* Live Driver Markers (Chỉ hiển thị xe của chuyến đang chạy IN_PROGRESS hoặc tuyến ASSIGNED đang chọn mô phỏng) */}
+                {routes
+                  .filter(
+                    (r) =>
+                      r.currentGpsLocation &&
+                      (r.status === 'IN_PROGRESS' ||
+                        (r.status === 'ASSIGNED' && r.id === selectedRouteId))
+                  )
+                  .map((r) => (
                   <MapMarker
                     key={`driver-${r.id}`}
                     longitude={r.currentGpsLocation!.longitude}
@@ -1109,19 +1282,38 @@ export const LiveTrackingTab: React.FC = () => {
                 <p className="font-semibold text-gray-700">{selectedRoute.driverVehicleAssignment?.vehicle?.licensePlate || selectedRoute.vehicle?.licensePlate || 'Xe máy Bưu cục'}</p>
               </div>
               <div className="border-l border-gray-200 pl-4">
-                <span className="text-[9px] font-bold text-gray-400 uppercase">Điểm xuất phát</span>
-                <p className="font-semibold text-gray-700">{selectedRoute.startFacility.facilityName}</p>
+                <span className="text-[9px] font-bold text-gray-400 uppercase">
+                  {routePathPlan?.isPurePickup ? 'Bưu cục đích (Quản lý đơn)' : 'Điểm xuất phát (Kho)'}
+                </span>
+                <p className="font-semibold text-gray-700">{routePathPlan?.depotName || selectedRoute.startFacility.facilityName}</p>
               </div>
             </div>
 
             <div className="flex items-center gap-3">
               <div className="text-right">
                 <span className="text-[9px] font-bold text-gray-400 uppercase">Trạng thái định vị</span>
-                <p className={`font-bold uppercase ${selectedRoute.currentGpsLocation ? 'text-green-600' : 'text-gray-400'}`}>
-                  {selectedRoute.currentGpsLocation ? 'Tín hiệu tốt' : 'Ngoại tuyến'}
+                <p
+                  className={`font-bold uppercase ${
+                    selectedRoute.status === 'COMPLETED'
+                      ? 'text-emerald-700'
+                      : selectedRoute.status === 'CANCELLED'
+                        ? 'text-slate-400'
+                        : selectedRoute.currentGpsLocation
+                          ? 'text-green-600'
+                          : 'text-gray-400'
+                  }`}
+                >
+                  {selectedRoute.status === 'COMPLETED'
+                    ? 'Đã hoàn thành'
+                    : selectedRoute.status === 'CANCELLED'
+                      ? 'Đã hủy'
+                      : selectedRoute.currentGpsLocation
+                        ? 'Tín hiệu tốt'
+                        : 'Ngoại tuyến'}
                 </p>
               </div>
-              {selectedRoute.currentGpsLocation?.speedMps !== undefined && (
+              {(selectedRoute.status === 'IN_PROGRESS' || selectedRoute.status === 'ASSIGNED') &&
+                selectedRoute.currentGpsLocation?.speedMps !== undefined && (
                 <div className="bg-white border border-[#e2e8f0] rounded-full h-10 w-10 flex flex-col items-center justify-center shadow-sm">
                   <span className="text-[8px] text-gray-400 font-extrabold -mb-0.5">KM/H</span>
                   <span className="font-bold text-gray-800 text-xs">

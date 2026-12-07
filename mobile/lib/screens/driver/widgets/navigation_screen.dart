@@ -13,6 +13,7 @@ import '../../../navigation/nav_config.dart';
 import '../../../navigation/navigation_engine.dart';
 import '../../../navigation/route_model.dart';
 import '../../../../services/camera_service.dart';
+import '../mappers/driver_route_mapper.dart';
 import '../mappers/driver_stop_cluster_helper.dart';
 import 'map_stop_pin.dart';
 import 'floating_nav_btn.dart';
@@ -26,6 +27,9 @@ class NavigationScreen extends StatefulWidget {
   final NavigationEngine engine;
   final LatLng currentLocation;
   final List<Map<String, dynamic>> stops;
+  final List<LatLng> overviewPolylinePoints;
+  final DriverFacilityInfo? facility;
+  final bool isPickupRoute;
   final VoidCallback onStopNavigation;
 
   const NavigationScreen({
@@ -34,6 +38,9 @@ class NavigationScreen extends StatefulWidget {
     required this.engine,
     required this.currentLocation,
     required this.stops,
+    this.overviewPolylinePoints = const [],
+    this.facility,
+    this.isPickupRoute = false,
     required this.onStopNavigation,
   });
 
@@ -47,16 +54,19 @@ class _NavigationScreenState extends State<NavigationScreen> {
   Timer? _previewTimer;
 
   Map<String, dynamic> get _activeStop {
-    final incomplete = widget.stops.where((s) => s['isCheckedIn'] != true);
+    final incomplete = widget.stops.where((s) => s['isCheckedIn'] != true && !isDriverStopDone(s));
     if (incomplete.isNotEmpty) {
       return incomplete.first;
     }
+    final hubLoc = widget.facility?.location ?? widget.currentLocation;
     return {
-      'title': 'Bưu cục Tăng Nhơn Phú',
-      'address': '120 Đường Tăng Nhơn Phú, Phường Tăng Nhơn Phú B, TP. Thủ Đức',
-      'latitude': 10.8460,
-      'longitude': 106.7860,
-      'orderCode': 'KHO-TANGNHONPHU',
+      'title': widget.facility?.name.isNotEmpty == true ? widget.facility!.name : 'Bưu cục quản lý',
+      'address': widget.facility?.address.isNotEmpty == true
+          ? widget.facility!.address
+          : (widget.facility?.name ?? 'Bưu cục bàn giao đơn hàng'),
+      'latitude': hubLoc.latitude,
+      'longitude': hubLoc.longitude,
+      'orderCode': widget.facility?.code ?? 'KHO',
       'stopType': 'HUB',
       'isCheckedIn': false,
     };
@@ -146,6 +156,22 @@ class _NavigationScreenState extends State<NavigationScreen> {
     final int targetIndex = rawIndex is int ? rawIndex : (int.tryParse(rawIndex.toString()) ?? 1);
     final String targetTitle = activeStop['title']?.toString() ?? 'Khách hàng';
 
+    final List<DriverStopLocationGroup> groupedStops =
+        groupDriverStopsByLocation(
+      widget.stops,
+      fallbackLocation: widget.currentLocation,
+    );
+    final DriverStopLocationGroup? activeStopGroup = findActiveStopGroup(
+      groupedStops,
+      isRouteStarted: true,
+    );
+    final List<DriverStopLocationGroup> orderedStopGroups =
+        sortStopGroupsForMapPaint(
+      groupedStops,
+      activeGroup: activeStopGroup,
+    );
+    final LatLng? hubLoc = widget.facility?.location;
+
     // Step to display (either preview or current live step)
     final NavStep? displayedStep = (_previewStepIndex != null && _previewStepIndex! < widget.engine.route.steps.length)
         ? widget.engine.route.steps[_previewStepIndex!]
@@ -185,7 +211,14 @@ class _NavigationScreenState extends State<NavigationScreen> {
                 // Polyline Layer
                 PolylineLayer(
                   polylines: [
-                    // Entire route background polyline (grey)
+                    // Full overview route polyline (Kho -> Điểm giao 1-2-3 OR Tài xế -> Điểm lấy 1-2-3 -> Kho đích)
+                    if (widget.overviewPolylinePoints.length >= 2)
+                      Polyline(
+                        points: widget.overviewPolylinePoints,
+                        strokeWidth: 4.5,
+                        color: const Color(0xFF4F46E5).withValues(alpha: 0.45),
+                      ),
+                    // Entire active leg route background polyline (grey)
                     if (widget.engine.route.points.isNotEmpty)
                       Polyline(
                         points: widget.engine.route.points,
@@ -255,21 +288,48 @@ class _NavigationScreenState extends State<NavigationScreen> {
                       );
                     }),
 
+                    // Managing Facility Pin (Bưu cục quản lý đơn hàng)
+                    if (hubLoc != null)
+                      Marker(
+                        point: hubLoc,
+                        width: 140.0,
+                        height: 48.0,
+                        child: MapHubPin(
+                          code: widget.facility?.code ?? 'KHO',
+                          isPickupHub: widget.isPickupRoute,
+                          isHighlighted: activeStop['stopType'] == 'HUB',
+                          onTap: () => showDriverFacilitySheet(
+                            context,
+                            name: widget.facility?.name ?? 'Bưu cục quản lý',
+                            code: widget.facility?.code ?? '',
+                            address: widget.facility?.address ?? '',
+                            latitude: hubLoc.latitude,
+                            longitude: hubLoc.longitude,
+                            isPickupHub: widget.isPickupRoute,
+                          ),
+                        ),
+                      ),
+
                     // Grouped Delivery/Pickup stops (gom đơn trùng tọa độ thành 1 cờ lộ trình rõ ràng)
-                    ...groupDriverStopsByLocation(
-                      widget.stops,
-                      fallbackLocation: widget.currentLocation,
-                    ).map((group) {
+                    ...orderedStopGroups.map((group) {
+                      final bool isGroupActive =
+                          activeStopGroup != null &&
+                              group.pointIndex == activeStopGroup.pointIndex;
                       return Marker(
                         point: group.point,
-                        width: group.hasMultipleOrders ? 102.0 : 40.0,
-                        height: 50.0,
+                        width: group.hasMultipleOrders ? 114.0 : 44.0,
+                        height: 54.0,
                         child: MapStopPin(
                           label: '${group.pointIndex}',
                           orderCount: group.orderCount,
+                          isActive: isGroupActive,
                           isAllCompleted: group.isAllCompleted,
                           isPartial: group.isPartial,
-                          onTap: () => showDriverStopGroupSheet(context, group),
+                          onTap: () => showDriverStopGroupSheet(
+                            context,
+                            group,
+                            isActiveGroup: isGroupActive,
+                          ),
                         ),
                       );
                     }),

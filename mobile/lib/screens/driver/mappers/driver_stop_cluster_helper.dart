@@ -8,6 +8,7 @@ class DriverStopLocationGroup {
   final String shortAddress;
   final List<Map<String, dynamic>> stops;
   final int completedCount;
+  final bool isActive;
 
   const DriverStopLocationGroup({
     required this.pointIndex,
@@ -16,6 +17,7 @@ class DriverStopLocationGroup {
     required this.shortAddress,
     required this.stops,
     required this.completedCount,
+    this.isActive = false,
   });
 
   int get orderCount => stops.length;
@@ -27,14 +29,71 @@ class DriverStopLocationGroup {
 
 const double _sameLocationRadiusMeters = 15.0;
 
+const Set<String> _doneStopStatuses = {
+  'DA GIAO',
+  'ĐÃ GIAO',
+  'DA LAY HANG',
+  'ĐÃ LẤY HÀNG',
+  'LẤY THẤT BẠI',
+  'GIAO THẤT BẠI',
+  'THẤT BẠI',
+  'THAT BAI',
+  'ĐÃ HỦY',
+  'ĐÃ XUẤT BƯU CỤC',
+  'ĐÃ TỚI KHO ĐÍCH',
+  'COMPLETED',
+};
+
 bool isDriverStopDone(Map<String, dynamic> stop) {
   if (stop['isCheckedIn'] == true) return true;
   final status = (stop['status']?.toString() ?? '').toUpperCase().trim();
-  return status == 'DA GIAO' ||
-      status == 'ĐÃ GIAO' ||
-      status == 'DA LAY HANG' ||
-      status == 'ĐÃ LẤY HÀNG' ||
-      status == 'COMPLETED';
+  return _doneStopStatuses.contains(status);
+}
+
+DriverStopLocationGroup? findActiveStopGroup(
+  List<DriverStopLocationGroup> groups, {
+  bool isRouteStarted = true,
+}) {
+  if (!isRouteStarted || groups.isEmpty) return null;
+  for (final group in groups) {
+    if (group.isActive && !group.isAllCompleted) {
+      return group;
+    }
+  }
+  for (final group in groups) {
+    if (!group.isAllCompleted) {
+      return group;
+    }
+  }
+  return null;
+}
+
+int _paintPriorityForGroup(
+  DriverStopLocationGroup group,
+  DriverStopLocationGroup? activeGroup,
+) {
+  if (activeGroup != null && group.pointIndex == activeGroup.pointIndex) {
+    return 3;
+  }
+  if (group.isPartial) return 2;
+  if (!group.isAllCompleted) return 1;
+  return 0;
+}
+
+/// Orders stop groups so completed pins draw first and the active stop pin
+/// always renders on top when nearby pins overlap.
+List<DriverStopLocationGroup> sortStopGroupsForMapPaint(
+  List<DriverStopLocationGroup> groups, {
+  DriverStopLocationGroup? activeGroup,
+}) {
+  final sorted = List<DriverStopLocationGroup>.from(groups);
+  sorted.sort((a, b) {
+    final pCmp = _paintPriorityForGroup(a, activeGroup)
+        .compareTo(_paintPriorityForGroup(b, activeGroup));
+    if (pCmp != 0) return pCmp;
+    return a.pointIndex.compareTo(b.pointIndex);
+  });
+  return sorted;
 }
 
 double _haversineMeters(LatLng a, LatLng b) {
@@ -76,6 +135,7 @@ List<DriverStopLocationGroup> groupDriverStopsByLocation(
         fallbackLocation.longitude;
     final LatLng coord = LatLng(lat, lng);
     final bool done = isDriverStopDone(stop);
+    final bool stopActive = stop['isActive'] == true && !done;
 
     _MutableGroup? match;
     for (final bucket in buckets) {
@@ -88,6 +148,7 @@ List<DriverStopLocationGroup> groupDriverStopsByLocation(
     if (match != null) {
       match.stops.add(stop);
       if (done) match.completedCount++;
+      if (stopActive) match.isActive = true;
     } else {
       final rawAddress = stop['address']?.toString() ??
           stop['addressSnapshot']?.toString() ??
@@ -98,6 +159,7 @@ List<DriverStopLocationGroup> groupDriverStopsByLocation(
           address: rawAddress,
           stops: [stop],
           completedCount: done ? 1 : 0,
+          isActive: stopActive,
         ),
       );
     }
@@ -112,8 +174,124 @@ List<DriverStopLocationGroup> groupDriverStopsByLocation(
         shortAddress: _shortenAddress(buckets[i].address),
         stops: List.unmodifiable(buckets[i].stops),
         completedCount: buckets[i].completedCount,
+        isActive: buckets[i].isActive,
       ),
   ];
+}
+
+class DriverRouteLeg {
+  final String kind; // 'DRIVER' | 'DEPOT' | 'STOP' | 'RETURN'
+  final String label;
+  final String? sublabel;
+  final bool isCompleted;
+  final bool isActive;
+  final LatLng? point;
+
+  const DriverRouteLeg({
+    required this.kind,
+    required this.label,
+    this.sublabel,
+    this.isCompleted = false,
+    this.isActive = false,
+    this.point,
+  });
+}
+
+List<DriverRouteLeg> buildDriverRouteLegs({
+  required List<DriverStopLocationGroup> groupedStops,
+  DriverStopLocationGroup? activeGroup,
+  LatLng? driverLocation,
+  LatLng? facilityLocation,
+  String? facilityName,
+  String? facilityCode,
+  required bool isPickupRoute,
+  bool isRouteStarted = true,
+  bool needsReturnToHub = false,
+}) {
+  if (groupedStops.isEmpty) return const [];
+  final bool allStopsDone = groupedStops.every((g) => g.isAllCompleted);
+  final String hubTitle = (facilityName != null && facilityName.trim().isNotEmpty)
+      ? facilityName.trim()
+      : 'Bưu cục quản lý';
+  final String hubShort = (facilityCode != null && facilityCode.trim().isNotEmpty)
+      ? 'Kho ${facilityCode.trim()}'
+      : hubTitle;
+
+  final List<DriverRouteLeg> legs = [];
+  if (isPickupRoute) {
+    legs.add(
+      DriverRouteLeg(
+        kind: 'DRIVER',
+        label: 'Vị trí tài xế',
+        sublabel: 'Xuất phát đi lấy hàng',
+        isCompleted: isRouteStarted,
+        point: driverLocation,
+      ),
+    );
+    for (final g in groupedStops) {
+      final bool gActive = activeGroup != null && g.pointIndex == activeGroup.pointIndex;
+      legs.add(
+        DriverRouteLeg(
+          kind: 'STOP',
+          label: g.hasMultipleOrders
+              ? 'Lấy #${g.pointIndex} (${g.orderCount} đơn)'
+              : 'Lấy #${g.pointIndex}',
+          sublabel: g.shortAddress,
+          isCompleted: g.isAllCompleted,
+          isActive: gActive,
+          point: g.point,
+        ),
+      );
+    }
+    legs.add(
+      DriverRouteLeg(
+        kind: 'RETURN',
+        label: 'Kho đích: $hubShort',
+        sublabel: hubTitle,
+        isCompleted: false,
+        isActive: allStopsDone && needsReturnToHub,
+        point: facilityLocation,
+      ),
+    );
+  } else {
+    legs.add(
+      DriverRouteLeg(
+        kind: 'DEPOT',
+        label: hubShort,
+        sublabel: hubTitle,
+        isCompleted: isRouteStarted,
+        point: facilityLocation,
+      ),
+    );
+    for (final g in groupedStops) {
+      final bool gActive = activeGroup != null && g.pointIndex == activeGroup.pointIndex;
+      legs.add(
+        DriverRouteLeg(
+          kind: 'STOP',
+          label: g.hasMultipleOrders
+              ? 'Giao #${g.pointIndex} (${g.orderCount} đơn)'
+              : 'Giao #${g.pointIndex}',
+          sublabel: g.shortAddress,
+          isCompleted: g.isAllCompleted,
+          isActive: gActive,
+          point: g.point,
+        ),
+      );
+    }
+    if (allStopsDone && needsReturnToHub) {
+      legs.add(
+        DriverRouteLeg(
+          kind: 'RETURN',
+          label: 'Hoàn kho: $hubShort',
+          sublabel: hubTitle,
+          isCompleted: false,
+          isActive: true,
+          point: facilityLocation,
+        ),
+      );
+    }
+  }
+  return legs;
 }
 
 class _MutableGroup {
@@ -121,11 +299,13 @@ class _MutableGroup {
   final String address;
   final List<Map<String, dynamic>> stops;
   int completedCount;
+  bool isActive;
 
   _MutableGroup({
     required this.point,
     required this.address,
     required this.stops,
     required this.completedCount,
+    required this.isActive,
   });
 }
