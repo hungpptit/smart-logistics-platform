@@ -171,7 +171,7 @@ class MapPreviewCard extends StatelessWidget {
                         if (hubLoc != null)
                           Marker(
                             point: hubLoc,
-                            width: 126.0,
+                            width: 205.0,
                             height: 36.0,
                             child: MapHubPin(
                               code: facility?.code ?? 'KHO',

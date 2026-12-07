@@ -276,4 +276,37 @@ void main() {
       expect(legs.map((l) => l.kind).toList(), ['DEPOT', 'STOP']);
     });
   });
+
+  testWidgets('MapHubPin with long code FAC-TD-TANGNHONPHU renders without RenderFlex overflow', (tester) async {
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: Scaffold(
+          body: Column(
+            children: [
+              SizedBox(
+                width: 140,
+                height: 48,
+                child: MapHubPin(
+                  code: 'FAC-TD-TANGNHONPHU',
+                  isPickupHub: true,
+                ),
+              ),
+              SizedBox(
+                width: 126,
+                height: 36,
+                child: MapHubPin(
+                  code: 'FAC-TD-TANGNHONPHU',
+                  isPickupHub: true,
+                  compact: true,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+
+    expect(tester.takeException(), isNull);
+    expect(find.textContaining('FAC-TD-TANGNHONPHU'), findsNWidgets(2));
+  });
 }

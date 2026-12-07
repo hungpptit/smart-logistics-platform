@@ -445,6 +445,7 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
 
   void _applyGpsPosition(Position position, {bool moveMap = false}) {
     if (!mounted) return;
+    if (!position.latitude.isFinite || !position.longitude.isFinite) return;
     final LatLng next = LatLng(position.latitude, position.longitude);
     setState(() {
       _currentLocation = next;
@@ -455,9 +456,11 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
       try {
         _mapController.move(next, 14.5);
       } catch (_) {}
-      try {
-        _navMapController.move(next, 15.0);
-      } catch (_) {}
+      if (_isNavigating) {
+        try {
+          _navMapController.move(next, 15.0);
+        } catch (_) {}
+      }
       _updateGoongPolyline(force: true);
     }
   }
@@ -658,7 +661,7 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
       final fullRoute = await DriverService.fetchFullSequentialRoute(
         driverLocation: startPoint,
         stopLatLngs: waypoints,
-      ).timeout(const Duration(milliseconds: 4500));
+      ).timeout(const Duration(seconds: 9));
       if (mounted && fullRoute.length >= 2) {
         setState(() => _roadPolylinePoints = fullRoute);
       }
@@ -746,9 +749,9 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
       );
     } catch (_) {}
 
-    // Fallback if Goong API failed or offline: build basic route from polyline points
+    // Fallback if both Goong and OSRM failed or offline: build basic straight leg for active stop
     if (routeModel == null || routeModel.isEmpty) {
-      final pts = _roadPolylinePoints.isNotEmpty ? _roadPolylinePoints : [_currentLocation, dest];
+      final pts = [_currentLocation, dest];
       final cum = PolylineCodec.computeCumulativeDistances(pts);
       routeModel = RouteModel(
         points: pts,
@@ -765,6 +768,43 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
           ),
         ],
       );
+    } else {
+      // Đồng bộ đoạn đầu của đường tổng quan (màu tím) trùng khít với đường dẫn active (màu đỏ)
+      // rồi nối phần đường thật của các điểm dừng kế tiếp + Kho đích để không bị tách đôi hay nối chim bay.
+      final bool isNavPickup = !_isLinehaulDriverProfile &&
+          !_isLinehaulRoute &&
+          _driverStops.any((s) => s['stopType'] == 'PICKUP' || s['isPickup'] == true);
+      final LatLng? hubLoc = _managingFacility?.location;
+      final remainingStops = incomplete.skip(1).map((s) {
+        final double sLat = double.tryParse(s['latitude']?.toString() ?? '') ?? dest.latitude;
+        final double sLng = double.tryParse(s['longitude']?.toString() ?? '') ?? dest.longitude;
+        return LatLng(sLat, sLng);
+      }).toList();
+      final List<LatLng> tailTargets = [
+        ...remainingStops,
+        if (isNavPickup && hubLoc != null && activeStop != null) hubLoc,
+      ];
+      final List<LatLng> activeLegPoints = List<LatLng>.from(routeModel.points);
+      if (tailTargets.isEmpty) {
+        if (mounted) {
+          setState(() => _roadPolylinePoints = activeLegPoints);
+        }
+      } else {
+        DriverService.fetchFullSequentialRoute(
+          driverLocation: dest,
+          stopLatLngs: tailTargets,
+        ).timeout(const Duration(seconds: 9)).then((tailPoints) {
+          if (!mounted || tailPoints.length < 2) return;
+          final bool shareJunction =
+              (activeLegPoints.last.latitude - tailPoints.first.latitude).abs() < 1e-6 &&
+              (activeLegPoints.last.longitude - tailPoints.first.longitude).abs() < 1e-6;
+          final merged = <LatLng>[
+            ...activeLegPoints,
+            ...(shareJunction ? tailPoints.skip(1) : tailPoints),
+          ];
+          setState(() => _roadPolylinePoints = merged);
+        }).catchError((_) {});
+      }
     }
 
     _navigationEngine?.dispose();

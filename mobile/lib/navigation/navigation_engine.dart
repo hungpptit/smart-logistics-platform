@@ -604,6 +604,12 @@ class NavigationEngine extends ChangeNotifier {
   }
 
   static double _calculateBearingBetween(LatLng start, LatLng end) {
+    if (!start.latitude.isFinite ||
+        !start.longitude.isFinite ||
+        !end.latitude.isFinite ||
+        !end.longitude.isFinite) {
+      return 0.0;
+    }
     final lat1 = start.latitude * PolylineCodec.degToRad;
     final lat2 = end.latitude * PolylineCodec.degToRad;
     final dLon = (end.longitude - start.longitude) * PolylineCodec.degToRad;
@@ -611,13 +617,17 @@ class NavigationEngine extends ChangeNotifier {
     final y = math.sin(dLon) * math.cos(lat2);
     final x = math.cos(lat1) * math.sin(lat2) - math.sin(lat1) * math.cos(lat2) * math.cos(dLon);
     final rad = math.atan2(y, x);
+    if (!rad.isFinite) return 0.0;
     return (rad * (180.0 / math.pi) + 360.0) % 360.0;
   }
 
   /// Shortest-path angle smoothing to avoid full 360 spinning at 359 -> 1
   static double smoothAngle(double current, double target, double factor) {
+    if (!target.isFinite) return current.isFinite ? current : 0.0;
+    if (!current.isFinite) return target;
     final diff = ((target - current + 540) % 360) - 180;
-    return (current + diff * factor + 360) % 360;
+    final next = (current + diff * factor + 360) % 360;
+    return next.isFinite ? next : 0.0;
   }
 
   static String formatDistance(double meters) {
@@ -659,11 +669,20 @@ class NavigationEngine extends ChangeNotifier {
     double? speedKmh,
     bool? isOffRoute,
   }) {
-    final pSnapped = snapped ?? _currentState.snappedPosition;
-    final pRaw = raw ?? _currentState.rawGpsPosition;
-    final curBearing = bearing ?? _currentState.bearing;
-    final curProgress = progress ?? _currentState.progressMeters;
-    final curSpeed = speedKmh ?? _currentState.speedKmh;
+    final pSnappedRaw = snapped ?? _currentState.snappedPosition;
+    final pSnapped = (pSnappedRaw.latitude.isFinite && pSnappedRaw.longitude.isFinite)
+        ? pSnappedRaw
+        : _currentState.snappedPosition;
+    final pRawCandidate = raw ?? _currentState.rawGpsPosition;
+    final pRaw = (pRawCandidate.latitude.isFinite && pRawCandidate.longitude.isFinite)
+        ? pRawCandidate
+        : _currentState.rawGpsPosition;
+    final rawBearing = bearing ?? _currentState.bearing;
+    final curBearing = rawBearing.isFinite ? rawBearing : 0.0;
+    final rawProgress = progress ?? _currentState.progressMeters;
+    final curProgress = rawProgress.isFinite ? rawProgress : 0.0;
+    final rawSpeed = speedKmh ?? _currentState.speedKmh;
+    final curSpeed = rawSpeed.isFinite ? rawSpeed : 0.0;
     final curOffRoute = isOffRoute ?? _currentState.isOffRoute;
 
     final curStep = (_currentStepIndex < _route.steps.length) ? _route.steps[_currentStepIndex] : null;

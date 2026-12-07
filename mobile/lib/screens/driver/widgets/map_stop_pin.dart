@@ -290,14 +290,16 @@ class MapHubPin extends StatelessWidget {
                 size: compact ? 12.0 : 14.0,
               ),
               const SizedBox(width: 4.0),
-              Text(
-                '$prefix: $code',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  color: AppColors.pureWhite,
-                  fontWeight: FontWeight.w800,
-                  fontSize: compact ? 9.5 : 10.5,
+              Flexible(
+                child: Text(
+                  '$prefix: $code',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: AppColors.pureWhite,
+                    fontWeight: FontWeight.w800,
+                    fontSize: compact ? 9.5 : 10.5,
+                  ),
                 ),
               ),
             ],

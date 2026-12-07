@@ -103,28 +103,46 @@ class _NavigationScreenState extends State<NavigationScreen> {
     super.dispose();
   }
 
+  static bool _isValidLatLng(LatLng p) {
+    return p.latitude.isFinite &&
+        p.longitude.isFinite &&
+        p.latitude >= -85.0 &&
+        p.latitude <= 85.0 &&
+        p.longitude >= -180.0 &&
+        p.longitude <= 180.0;
+  }
+
   void _onEngineUpdate() {
     if (!mounted) return;
     final state = widget.engine.state;
 
     // Auto-follow camera logic
-    if (_isFollowing) {
-      final double bearingRad = state.bearing * (math.pi / 180.0);
+    if (_isFollowing && _isValidLatLng(state.snappedPosition)) {
+      final double safeBearing = state.bearing.isFinite ? state.bearing : 0.0;
+      final double bearingRad = safeBearing * (math.pi / 180.0);
       final double offsetM = NavConfig.cameraForwardOffsetMeters;
       final double latOffset = (offsetM / 111132.9) * math.cos(bearingRad);
-      final double lngOffset = (offsetM / (111132.9 * math.cos(state.snappedPosition.latitude * (math.pi / 180.0)))) *
-          math.sin(bearingRad);
+      final double cosLat =
+          math.cos(state.snappedPosition.latitude * (math.pi / 180.0)).abs().clamp(0.1, 1.0);
+      final double lngOffset = (offsetM / (111132.9 * cosLat)) * math.sin(bearingRad);
 
       final center = state.isHeadUpMode
-          ? LatLng(state.snappedPosition.latitude + latOffset, state.snappedPosition.longitude + lngOffset)
+          ? LatLng(
+              (state.snappedPosition.latitude + latOffset).clamp(-85.0, 85.0),
+              (state.snappedPosition.longitude + lngOffset).clamp(-180.0, 180.0),
+            )
           : state.snappedPosition;
 
-      final zoom = (17.2 - (state.speedKmh / 90.0)).clamp(NavConfig.minNavZoom, NavConfig.maxNavZoom);
-      final rotation = state.isHeadUpMode ? -state.bearing : 0.0;
+      final double safeSpeed = state.speedKmh.isFinite ? state.speedKmh : 0.0;
+      final double zoom =
+          (17.2 - (safeSpeed / 90.0)).clamp(NavConfig.minNavZoom, NavConfig.maxNavZoom);
+      final double rotation = state.isHeadUpMode ? -safeBearing : 0.0;
 
-      try {
-        widget.navMapController.moveAndRotate(center, zoom, rotation);
-      } catch (_) {}
+      if (_isValidLatLng(center) && zoom.isFinite && rotation.isFinite) {
+        try {
+          widget.navMapController.moveAndRotate(center, zoom, rotation);
+        } catch (_) {}
+      }
     }
     setState(() {});
   }
@@ -202,9 +220,21 @@ class _NavigationScreenState extends State<NavigationScreen> {
             child: FlutterMap(
               mapController: widget.navMapController,
               options: MapOptions(
-                initialCenter: navState.snappedPosition,
+                initialCenter: _isValidLatLng(navState.snappedPosition)
+                    ? navState.snappedPosition
+                    : (_isValidLatLng(widget.currentLocation)
+                        ? widget.currentLocation
+                        : const LatLng(10.8465, 106.7865)),
                 initialZoom: 16.5,
-                initialRotation: navState.isHeadUpMode ? -navState.bearing : 0.0,
+                minZoom: 3.0,
+                maxZoom: 20.0,
+                cameraConstraint: CameraConstraint.containLatitude(),
+                interactionOptions: const InteractionOptions(
+                  // Chặn lỗi fling 0/0 -> Offset(NaN, NaN) trong flutter_map 8.3.1 trên MIUI/Android
+                  flags: InteractiveFlag.all & ~InteractiveFlag.flingAnimation,
+                ),
+                initialRotation:
+                    (navState.isHeadUpMode && navState.bearing.isFinite) ? -navState.bearing : 0.0,
                 onPositionChanged: (cam, hasGesture) {
                   if (hasGesture && _isFollowing) {
                     setState(() => _isFollowing = false);
@@ -351,7 +381,7 @@ class _NavigationScreenState extends State<NavigationScreen> {
                     if (hubLoc != null)
                       Marker(
                         point: hubLoc,
-                        width: 140.0,
+                        width: 225.0,
                         height: 48.0,
                         child: MapHubPin(
                           code: widget.facility?.code ?? 'KHO',
