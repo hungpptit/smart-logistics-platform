@@ -1,11 +1,12 @@
-import { Prisma, PrismaClient, RouteStatus, RouteStopType } from '@prisma/client';
+import { Prisma, PrismaClient, RouteStatus, RouteStopStatus, RouteStopType } from '@prisma/client';
 import { ConflictException } from '../middlewares/error.middleware';
 
 type DbClient = PrismaClient | Prisma.TransactionClient;
 
 /**
  * Kiểm tra tài xế (Staff.id) có đang được phân công cho đơn hàng qua Route (chưa bị CANCELLED)
- * -> DriverVehicleAssignment hay không. Nếu truyền `stopType` (PICKUP/DELIVERY) sẽ lọc đúng chặng đó.
+ * và không ở điểm dừng đã dừng sự cố (SKIPPED) -> DriverVehicleAssignment hay không.
+ * Nếu truyền `stopType` (PICKUP/DELIVERY) sẽ lọc đúng chặng đó.
  */
 export async function isDriverAssignedToOrder(
   db: DbClient,
@@ -14,6 +15,7 @@ export async function isDriverAssignedToOrder(
   stopType?: RouteStopType
 ): Promise<boolean> {
   const where: Prisma.RouteStopWhereInput = {
+    status: { not: RouteStopStatus.SKIPPED },
     route: {
       status: { not: RouteStatus.CANCELLED },
       driverVehicleAssignment: {

@@ -3,6 +3,7 @@ import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_typography.dart';
 import '../../../core/theme/app_styles.dart';
 import '../../../services/external_map_service.dart';
+import '../mappers/driver_route_mapper.dart';
 
 class StopCard extends StatelessWidget {
   final Map<String, dynamic> stop;
@@ -32,27 +33,30 @@ class StopCard extends StatelessWidget {
     final List<String> loadedTotes = (stop['loadedTotes'] is List)
         ? List<String>.from(stop['loadedTotes'])
         : <String>[];
-    final bool isDone = stop['isCheckedIn'] == true ||
-        status == 'ĐÃ GIAO' ||
-        status == 'ĐÃ LẤY HÀNG' ||
-        status == 'DA GIAO' ||
-        status == 'DA LAY HANG' ||
-        status == 'ĐÃ HỦY' ||
-        status == 'LẤY THẤT BẠI' ||
-        status == 'GIAO THẤT BẠI' ||
-        status == 'THẤT BẠI' ||
-        status == 'THAT BAI' ||
+    final bool isIncidentStopped =
+        isIncidentSkippedStop(
+          stop['stopStatus']?.toString(),
+          stop['orderStatus']?.toString(),
+        ) ||
+        status == kIncidentStopDisplayStatus;
+    final bool isDone = isStopCompletedOrStopped(stop) ||
         status == 'ĐÃ XUẤT BƯU CỤC' ||
-        status == 'ĐÃ TỚI KHO ĐÍCH' ||
-        status == 'COMPLETED';
+        status == 'ĐÃ TỚI KHO ĐÍCH';
     final bool hasLocationForMap =
         (double.tryParse(stop['latitude']?.toString() ?? '') != null &&
                 double.tryParse(stop['longitude']?.toString() ?? '') != null) ||
             address.trim().isNotEmpty;
-    final bool canOpenDirections = isActive && !isDone && hasLocationForMap;
+    final bool canOpenDirections = isActive && !isDone && !isIncidentStopped && hasLocationForMap;
 
     return GestureDetector(
-      onTap: (isActive || (isLinehaul && status != 'ĐÃ XUẤT BƯU CỤC' && status != 'ĐÃ TỚI KHO ĐÍCH' && status != 'COMPLETED')) ? onTap : null,
+      onTap: (!isIncidentStopped &&
+              (isActive ||
+                  (isLinehaul &&
+                      status != 'ĐÃ XUẤT BƯU CỤC' &&
+                      status != 'ĐÃ TỚI KHO ĐÍCH' &&
+                      status != 'COMPLETED')))
+          ? onTap
+          : null,
       child: Container(
         decoration: BoxDecoration(
           color: AppColors.pureWhite,
@@ -156,9 +160,9 @@ class StopCard extends StatelessWidget {
                                         ? AppColors.logisticsRed.withValues(alpha: 0.1)
                                         : (status == 'CHỜ XÁC NHẬN' || status == 'CHO XAC NHAN')
                                             ? const Color(0xFFEFF6FF)
-                                            : (status == 'ĐÃ GIAO' || status == 'ĐÃ LẤY HÀNG' || status == 'DA GIAO' || status == 'DA LAY HANG')
+                                            : (status == 'ĐÃ GIAO' || status == 'ĐÃ LẤY HÀNG' || status == 'DA GIAO' || status == 'DA LAY HANG' || status == 'ĐÃ HOÀN KHO')
                                                 ? const Color(0xFFDCFCE7)
-                                                : (status == 'CHỜ QUÉT NHẬN' || status == 'CHO QUET NHAN')
+                                                : (status == 'CHỜ QUÉT NHẬN' || status == 'CHO QUET NHAN' || isIncidentStopped)
                                                     ? const Color(0xFFFEF3C7)
                                                     : AppColors.surfaceContainer,
                                     borderRadius: BorderRadius.circular(4.0),
@@ -170,9 +174,9 @@ class StopCard extends StatelessWidget {
                                           ? AppColors.logisticsRed
                                           : (status == 'CHỜ XÁC NHẬN' || status == 'CHO XAC NHAN')
                                               ? const Color(0xFF2563EB)
-                                              : (status == 'ĐÃ GIAO' || status == 'ĐÃ LẤY HÀNG' || status == 'DA GIAO' || status == 'DA LAY HANG')
+                                              : (status == 'ĐÃ GIAO' || status == 'ĐÃ LẤY HÀNG' || status == 'DA GIAO' || status == 'DA LAY HANG' || status == 'ĐÃ HOÀN KHO')
                                                   ? const Color(0xFF166534)
-                                                  : (status == 'CHỜ QUÉT NHẬN' || status == 'CHO QUET NHAN')
+                                                  : (status == 'CHỜ QUÉT NHẬN' || status == 'CHO QUET NHAN' || isIncidentStopped)
                                                       ? const Color(0xFFB45309)
                                                       : AppColors.secondary,
                                       fontSize: 9.0,

@@ -26,3 +26,13 @@ test('selectPreferredRouteStop falls back from ASSIGNED -> PLANNED -> COMPLETED 
   assert.equal(selectPreferredRouteStop(onlyCompleted)?.route?.id, 'rt-1');
   assert.equal(selectPreferredRouteStop([]), null);
 });
+
+test('selectPreferredRouteStop skips old IN_PROGRESS SKIPPED stop in favor of newly assigned active route', () => {
+  const stops = [
+    { id: 'rs-old-skipped', status: 'SKIPPED', route: { id: 'rt-old-incident', status: 'IN_PROGRESS' } },
+    { id: 'rs-new-assigned', status: 'PENDING', route: { id: 'rt-new-driver', status: 'ASSIGNED' } },
+  ];
+
+  const picked = selectPreferredRouteStop(stops);
+  assert.equal(picked?.route?.id, 'rt-new-driver');
+});

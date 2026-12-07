@@ -441,6 +441,72 @@ class DriverService {
     }
   }
 
+  /// Report Driver/Vehicle Incident & Stop Remaining Stops (POST /routes/:id/incident-stop)
+  static Future<
+      ({
+        bool success,
+        String? message,
+        bool autoCompleted,
+        int requiredHandoverCount,
+      })> reportIncidentStop(
+    String routeId, {
+    required String reason,
+  }) async {
+    try {
+      final token = await AuthService.getToken();
+      if (token == null || token.isEmpty) {
+        return (
+          success: false,
+          message: 'Phiên đăng nhập đã hết hạn',
+          autoCompleted: false,
+          requiredHandoverCount: 0,
+        );
+      }
+
+      final url = Uri.parse(ApiConstants.routeIncidentStop(routeId));
+      final response = await http.post(
+        url,
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': 'Bearer $token',
+          'ngrok-skip-browser-warning': 'true',
+        },
+        body: jsonEncode({'reason': reason}),
+      );
+
+      debugPrint('📡 [DriverService] Incident stop ($routeId): ${response.statusCode}');
+      Map<String, dynamic>? body;
+      try {
+        final decoded = jsonDecode(response.body);
+        if (decoded is Map<String, dynamic>) {
+          body = decoded;
+        }
+      } catch (_) {}
+
+      final bool ok = response.statusCode == 200 && body?['success'] == true;
+      final data = body?['data'];
+      final bool autoCompleted =
+          data is Map && data['autoCompleted'] == true;
+      final int requiredCount = data is Map
+          ? (int.tryParse(data['requiredHandoverCount']?.toString() ?? '') ?? 0)
+          : 0;
+      return (
+        success: ok,
+        message: body?['message']?.toString(),
+        autoCompleted: autoCompleted,
+        requiredHandoverCount: requiredCount,
+      );
+    } catch (e) {
+      debugPrint('💥 [DriverService] Lỗi reportIncidentStop: $e');
+      return (
+        success: false,
+        message: 'Không thể kết nối máy chủ để gửi báo cáo sự cố',
+        autoCompleted: false,
+        requiredHandoverCount: 0,
+      );
+    }
+  }
+
   /// Reject Assigned Route with reason (POST /routes/:id/reject)
   static Future<bool> rejectRoute(String routeId, String reason) async {
     try {

@@ -31,6 +31,7 @@ class NavigationScreen extends StatefulWidget {
   final DriverFacilityInfo? facility;
   final bool isPickupRoute;
   final VoidCallback onStopNavigation;
+  final IncidentStopSubmitCallback? onReportIncidentStop;
 
   const NavigationScreen({
     super.key,
@@ -42,6 +43,7 @@ class NavigationScreen extends StatefulWidget {
     this.facility,
     this.isPickupRoute = false,
     required this.onStopNavigation,
+    this.onReportIncidentStop,
   });
 
   @override
@@ -916,7 +918,16 @@ class _NavigationScreenState extends State<NavigationScreen> {
                     child: Row(
                       children: [
                         ElevatedButton.icon(
-                          onPressed: () => ReportIncidentDialog.show(context),
+                          onPressed: () async {
+                            final confirmed = await ReportIncidentDialog.show(
+                              context,
+                              isPickupRoute: widget.isPickupRoute,
+                              onConfirmIncidentStop: widget.onReportIncidentStop,
+                            );
+                            if (confirmed == true && mounted) {
+                              widget.onStopNavigation();
+                            }
+                          },
                           icon: const Icon(Icons.warning_amber_rounded, size: 16.0, color: AppColors.logisticsRed),
                           label: const Text('Báo sự cố', style: TextStyle(fontSize: 11.0, fontWeight: FontWeight.bold)),
                           style: ElevatedButton.styleFrom(

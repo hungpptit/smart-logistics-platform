@@ -193,5 +193,28 @@ export class RoutingController {
       next(error);
     }
   };
+
+  public incidentStopRoute = async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const { id } = req.params;
+      const { reason } = req.body || {};
+      const user = (req as any).user;
+
+      const result = await this.routingService.reportRouteIncidentStop(
+        id,
+        user?.id,
+        Array.isArray(user?.roles) ? user.roles : [],
+        reason
+      );
+
+      return res.status(200).json({
+        success: true,
+        message: result.message,
+        data: result,
+      });
+    } catch (error) {
+      next(error);
+    }
+  };
 }
 

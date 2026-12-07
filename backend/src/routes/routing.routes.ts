@@ -123,6 +123,12 @@ router.post(
 );
 
 router.post(
+  '/:id/incident-stop',
+  requireRoles(['ADMIN', 'STAFF', 'SHIPPER', 'DRIVER', 'LINEHAUL_TRANSFER']),
+  routingController.incidentStopRoute
+);
+
+router.post(
   '/:id/reject',
   requireRoles(['ADMIN', 'STAFF', 'SHIPPER', 'DRIVER', 'LINEHAUL_TRANSFER']),
   routingController.rejectRoute

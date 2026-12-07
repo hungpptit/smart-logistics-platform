@@ -6,11 +6,13 @@ import { BadRequestException, NotFoundException, ForbiddenException, ConflictExc
 import { OrderStatus, PaymentStatus, CustomerAddressType, RouteStopStatus, RouteStopType, RouteStatus, DriverEmploymentStatus, Prisma, CodCollectionStatus, DeliveryResult, ShippingPaymentTiming, TransactionType, TransactionStatus, CashCollectionSource, ShipmentStatus, GatewayProvider, RefundStatus } from '@prisma/client';
 import { resolveAddressDetails } from '../utils/address-resolver';
 import { getTrackingGateway } from '../gateways/tracking.gateway';
+import { clearRouteLiveGpsById } from './routing/routing.service';
 import { buildOrderRouteChecklist } from './routing/order_route_checklist.service';
 import { resolveNearestPickupSlot, resolvePickupShiftInfo } from './routing/vrp.service';
 import {
   evaluateDeliveryReturnHandover,
   evaluatePickupRouteHandover,
+  isIncidentSkippedStop,
   isLastMileDeliveryStop,
   isLastMilePickupStop,
   PICKUP_WAITING_INITIAL_STATUSES,
@@ -1226,6 +1228,7 @@ export class OrderService {
           orderId: order.id,
           stopType: 'PICKUP',
           facilityId: null,
+          status: { notIn: [RouteStopStatus.FAILED, RouteStopStatus.SKIPPED] },
           route: {
             status: { in: [RouteStatus.PLANNED, RouteStatus.ASSIGNED, RouteStatus.IN_PROGRESS] },
           },
@@ -1820,7 +1823,7 @@ export class OrderService {
         const linkedStops = await tx.routeStop.findMany({
           where: {
             ...(expectedSuccessStopType ? { stopType: expectedSuccessStopType } : {}),
-            status: { not: RouteStopStatus.FAILED },
+            status: { notIn: [RouteStopStatus.FAILED, RouteStopStatus.SKIPPED] },
             route: {
               status: { notIn: [RouteStatus.COMPLETED, RouteStatus.CANCELLED] },
               ...(callerDriverStaffId
@@ -1938,6 +1941,9 @@ export class OrderService {
           where: {
             stopType: targetFailedStopType,
             facilityId: null,
+            status: {
+              notIn: [RouteStopStatus.FAILED, RouteStopStatus.SKIPPED, RouteStopStatus.DEPARTED],
+            },
             route: {
               status: { in: [RouteStatus.IN_PROGRESS, RouteStatus.ASSIGNED, RouteStatus.PLANNED] },
               ...(callerDriverStaffId
@@ -1988,6 +1994,9 @@ export class OrderService {
 
     if (txResult.didTransition && dto.status === OrderStatus.ARRIVED_ORIGIN_FACILITY) {
       const syncResult = await this.syncPickupRouteHandover(order.id, staffFacilityId || undefined);
+      for (const completedRouteId of syncResult.completedRouteIds) {
+        await clearRouteLiveGpsById(completedRouteId);
+      }
       if (syncResult.shouldBroadcast) {
         getTrackingGateway()?.broadcastRoutesUpdated();
       }
@@ -2464,11 +2473,11 @@ export class OrderService {
    * Kiểm tra an toàn trước khi cho phép quét nhập kho & phân loại bưu kiện (hỗ trợ cả 2 đầu):
    * 1) Bàn giao chuyến LẤY HÀNG (`PICKUP`):
    *    - Chặn đơn shipper chưa lấy thành công (`PICKUP_ASSIGNED`, `PICKING`, `PICK_FAILED`, `CANCELLED`, `CREATED`, `READY_FOR_PICKUP`)
-   *    - Bỏ qua stop đã `FAILED` trên chuyến cũ để không kẹt đơn đã gán lại sang chuyến mới
+   *    - Bỏ qua stop đã `FAILED` hoặc `SKIPPED` (dừng sự cố) trên chuyến cũ để không kẹt đơn đã gán lại sang chuyến mới
    *    - Chặn sai bưu cục hoặc nhầm tài xế, bắt buộc quét QR chuyến trên app tài xế
-   * 2) Hoàn kho kiện GIAO THẤT BẠI (`DELIVERY_FAILED`):
+   * 2) Hoàn kho kiện GIAO HÀNG (`DELIVERY`):
    *    - Bắt buộc đúng bưu cục xuất giao (`route.startFacilityId`)
-   *    - Bắt buộc quét QR chuyến `DELIVERY` (`expectedRouteRef`) trước khi quét kiện `DELIVERY_FAILED`
+   *    - Bắt buộc quét QR chuyến `DELIVERY` (`expectedRouteRef`) cho cả kiện `DELIVERY_FAILED` lẫn kiện dừng sự cố (`SKIPPED` + chưa hủy)
    *    - Chặn quét nhầm đơn đã `DELIVERED` trong phiên đối soát hoàn kho chuyến `DELIVERY`
    */
   private async validatePickupHandoverForZoneScan(
@@ -2480,16 +2489,23 @@ export class OrderService {
       originFacilityId: string | null;
     },
     expectedRouteRef?: string,
-    targetZoneFacilityId?: string | null
-  ): Promise<{ isDeliveryReturn: boolean; targetRouteId?: string }> {
+    targetZoneFacilityId?: string | null,
+    dbClient: Prisma.TransactionClient | typeof prisma = prisma
+  ): Promise<{
+    isDeliveryReturn: boolean;
+    isIncidentReturn?: boolean;
+    targetRouteId?: string;
+    incidentStopId?: string;
+    incidentShipmentId?: string | null;
+  }> {
     const trimmedRouteRef = expectedRouteRef?.trim();
 
-    // A. Kiểm tra các điểm giao thất bại (DELIVERY + FAILED) chưa hoàn kho trên chuyến đang chạy
-    const activeFailedDeliveryStops = await prisma.routeStop.findMany({
+    // A. Kiểm tra các điểm giao thất bại (FAILED) hoặc dừng sự cố (SKIPPED + không CANCELLED) chưa hoàn kho trên chuyến đang chạy
+    const activeReturnDeliveryStops = await dbClient.routeStop.findMany({
       where: {
         stopType: 'DELIVERY',
         facilityId: null,
-        status: RouteStopStatus.FAILED,
+        status: { in: [RouteStopStatus.FAILED, RouteStopStatus.SKIPPED] },
         route: { status: RouteStatus.IN_PROGRESS },
         OR: [
           { orderId: order.id },
@@ -2502,6 +2518,7 @@ export class OrderService {
           },
         ],
       },
+      orderBy: { route: { createdAt: 'desc' } },
       include: {
         route: {
           include: {
@@ -2520,7 +2537,14 @@ export class OrderService {
       },
     });
 
-    const primaryFailedDeliveryStop = activeFailedDeliveryStops[0];
+    const pendingReturnDeliveryStops = activeReturnDeliveryStops.filter(
+      (s) =>
+        (s.status === RouteStopStatus.FAILED &&
+          (order.status === OrderStatus.DELIVERY_FAILED || order.status === OrderStatus.RETURNING)) ||
+        isIncidentSkippedStop(s.status, order.status)
+    );
+
+    const primaryFailedDeliveryStop = pendingReturnDeliveryStops[0];
     const deliveryDriver = primaryFailedDeliveryStop?.route?.driverVehicleAssignment?.driver;
     const deliveryDriverLabel = deliveryDriver
       ? `${deliveryDriver.fullName} (${deliveryDriver.employeeCode})`
@@ -2530,7 +2554,7 @@ export class OrderService {
     if (trimmedRouteRef) {
       const isRefUuid =
         /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(trimmedRouteRef);
-      const targetRoute = await prisma.route.findFirst({
+      const targetRoute = await dbClient.route.findFirst({
         where: isRefUuid
           ? { OR: [{ id: trimmedRouteRef }, { routeCode: trimmedRouteRef }] }
           : { routeCode: trimmedRouteRef },
@@ -2542,6 +2566,7 @@ export class OrderService {
             select: {
               id: true,
               orderId: true,
+              shipmentId: true,
               stopType: true,
               status: true,
               facilityId: true,
@@ -2612,23 +2637,36 @@ export class OrderService {
 
         if (
           matchingDeliveryStop.status === RouteStopStatus.DEPARTED &&
-          order.status === OrderStatus.DELIVERY_FAILED
+          (order.status === OrderStatus.DELIVERY_FAILED ||
+            order.status === OrderStatus.AT_HUB ||
+            order.status === OrderStatus.READY_FOR_DISPATCH)
         ) {
           throw new BadRequestException(
-            `Bưu kiện giao thất bại [${order.orderCode}] đã được quét nhận lại vào kho trước đó!`
+            `Bưu kiện [${order.orderCode}] đã được quét nhận lại vào kho trước đó!`
           );
         }
 
-        if (
-          order.status !== OrderStatus.DELIVERY_FAILED &&
-          matchingDeliveryStop.status !== RouteStopStatus.FAILED
-        ) {
+        const isIncidentDeliveryStop = isIncidentSkippedStop(
+          matchingDeliveryStop.status,
+          order.status
+        );
+        const isFailedDeliveryStop =
+          order.status === OrderStatus.DELIVERY_FAILED ||
+          matchingDeliveryStop.status === RouteStopStatus.FAILED;
+
+        if (!isFailedDeliveryStop && !isIncidentDeliveryStop) {
           throw new BadRequestException(
-            `Đơn [${order.orderCode}] chưa được tài xế xác nhận giao thất bại (trạng thái hiện tại: ${order.status}), không thể quét hoàn kho!`
+            `Đơn [${order.orderCode}] chưa được tài xế xác nhận giao thất bại hoặc dừng sự cố (trạng thái hiện tại: ${order.status}), không thể quét hoàn kho!`
           );
         }
 
-        return { isDeliveryReturn: true, targetRouteId: targetRoute.id };
+        return {
+          isDeliveryReturn: true,
+          isIncidentReturn: isIncidentDeliveryStop && !isFailedDeliveryStop,
+          targetRouteId: targetRoute.id,
+          incidentStopId: matchingDeliveryStop.id,
+          incidentShipmentId: matchingDeliveryStop.shipmentId ?? null,
+        };
       }
 
       // Phiên đối soát chuyến PICKUP
@@ -2642,9 +2680,16 @@ export class OrderService {
         );
       }
 
-      if (matchingPickupStop.status === RouteStopStatus.FAILED) {
+      if (
+        matchingPickupStop.status === RouteStopStatus.FAILED ||
+        isIncidentSkippedStop(matchingPickupStop.status, order.status)
+      ) {
         throw new BadRequestException(
-          `Đơn [${order.orderCode}] đã báo lấy hàng thất bại trên chuyến [${targetRoute.routeCode}] (không có hàng trên xe), không thể quét nhập kho cho chuyến này!`
+          `Đơn [${order.orderCode}] đã ${
+            matchingPickupStop.status === RouteStopStatus.FAILED
+              ? 'báo lấy hàng thất bại'
+              : 'được dừng sự cố & trả về kho điều phối lại'
+          } trên chuyến [${targetRoute.routeCode}] (không có hàng trên xe), không thể quét nhập kho cho chuyến này!`
         );
       }
 
@@ -2663,8 +2708,12 @@ export class OrderService {
     }
 
     // Khi CHƯA khóa phiên đối soát QR chuyến (expectedRouteRef trống):
-    // 1. Nếu đơn đang là kiện giao thất bại trên chuyến DELIVERY đang chạy -> bắt buộc mở phiên đối soát QR chuyến
-    if (primaryFailedDeliveryStop && order.status === OrderStatus.DELIVERY_FAILED) {
+    // 1. Nếu đơn đang là kiện giao thất bại hoặc kiện dừng sự cố trên chuyến DELIVERY đang chạy -> bắt buộc mở phiên đối soát QR chuyến
+    if (
+      primaryFailedDeliveryStop &&
+      (order.status === OrderStatus.DELIVERY_FAILED ||
+        isIncidentSkippedStop(primaryFailedDeliveryStop.status, order.status))
+    ) {
       if (
         targetZoneFacilityId &&
         primaryFailedDeliveryStop.route.startFacilityId &&
@@ -2678,21 +2727,22 @@ export class OrderService {
         );
       }
       throw new BadRequestException(
-        `Kiện giao thất bại [${order.orderCode}] đang thuộc quyền quản lý của ${deliveryDriverLabel} (chuyến ${primaryFailedDeliveryStop.route.routeCode}). Vui lòng quét mã QR chuyến trên app tài xế khi về bưu cục để mở phiên nhận hàng hoàn trước khi quét kiện!`
+        `Bưu kiện [${order.orderCode}] đang thuộc quyền quản lý hoàn kho của ${deliveryDriverLabel} (chuyến ${primaryFailedDeliveryStop.route.routeCode}). Vui lòng quét mã QR chuyến trên app tài xế khi về bưu cục để mở phiên nhận hàng hoàn trước khi quét kiện!`
       );
     }
 
-    // 2. Kiểm tra chuyến PICKUP đang hoạt động (bỏ qua các stop đã FAILED của chuyến cũ)
-    const activePickupStops = await prisma.routeStop.findMany({
+    // 2. Kiểm tra chuyến PICKUP đang hoạt động (bỏ qua các stop đã FAILED hoặc SKIPPED của chuyến cũ)
+    const activePickupStops = await dbClient.routeStop.findMany({
       where: {
         orderId: order.id,
         stopType: 'PICKUP',
         facilityId: null,
-        status: { not: RouteStopStatus.FAILED },
+        status: { notIn: [RouteStopStatus.FAILED, RouteStopStatus.SKIPPED] },
         route: {
           status: { in: [RouteStatus.PLANNED, RouteStatus.ASSIGNED, RouteStatus.IN_PROGRESS] },
         },
       },
+      orderBy: { route: { createdAt: 'desc' } },
       include: {
         route: {
           include: {
@@ -2796,6 +2846,7 @@ export class OrderService {
       routeCompleted: boolean;
     } | null;
     shouldBroadcast: boolean;
+    completedRouteIds: string[];
   }> {
     const activePickupRoutes = await dbClient.route.findMany({
       where: {
@@ -2806,10 +2857,11 @@ export class OrderService {
             orderId,
             stopType: 'PICKUP',
             facilityId: null,
-            status: { not: RouteStopStatus.FAILED },
+            status: { notIn: [RouteStopStatus.FAILED, RouteStopStatus.SKIPPED] },
           },
         },
       },
+      orderBy: { createdAt: 'desc' },
       include: {
         driverVehicleAssignment: true,
         stops: {
@@ -2827,7 +2879,7 @@ export class OrderService {
     });
 
     if (activePickupRoutes.length === 0) {
-      return { summary: null, shouldBroadcast: false };
+      return { summary: null, shouldBroadcast: false, completedRouteIds: [] };
     }
 
     let lastSyncedSummary: {
@@ -2839,6 +2891,7 @@ export class OrderService {
       routeCompleted: boolean;
     } | null = null;
     let shouldBroadcast = false;
+    const completedRouteIds: string[] = [];
 
     for (const route of activePickupRoutes) {
       await dbClient.routeStop.updateMany({
@@ -2847,7 +2900,9 @@ export class OrderService {
           orderId,
           stopType: 'PICKUP',
           facilityId: null,
-          status: { notIn: [RouteStopStatus.DEPARTED, RouteStopStatus.FAILED] },
+          status: {
+            notIn: [RouteStopStatus.DEPARTED, RouteStopStatus.FAILED, RouteStopStatus.SKIPPED],
+          },
         },
         data: { status: RouteStopStatus.DEPARTED },
       });
@@ -2855,7 +2910,11 @@ export class OrderService {
 
       // Cập nhật lại snapshot stops cục bộ sau khi đánh dấu DEPARTED
       const updatedStops = route.stops.map((s) =>
-        s.orderId === orderId && s.stopType === 'PICKUP' && !s.facilityId && s.status !== RouteStopStatus.FAILED
+        s.orderId === orderId &&
+        s.stopType === 'PICKUP' &&
+        !s.facilityId &&
+        s.status !== RouteStopStatus.FAILED &&
+        s.status !== RouteStopStatus.SKIPPED
           ? { ...s, status: RouteStopStatus.DEPARTED }
           : s
       );
@@ -2867,7 +2926,7 @@ export class OrderService {
         await dbClient.routeStop.updateMany({
           where: {
             routeId: route.id,
-            status: { not: RouteStopStatus.FAILED },
+            status: { notIn: [RouteStopStatus.FAILED, RouteStopStatus.SKIPPED] },
           },
           data: { status: RouteStopStatus.DEPARTED },
         });
@@ -2882,6 +2941,7 @@ export class OrderService {
         completedNow = updatedCount.count > 0;
 
         if (completedNow) {
+          completedRouteIds.push(route.id);
           if (route.driverVehicleAssignmentId) {
             await dbClient.driverVehicleAssignment.update({
               where: { id: route.driverVehicleAssignmentId },
@@ -2909,13 +2969,13 @@ export class OrderService {
       };
     }
 
-    return { summary: lastSyncedSummary, shouldBroadcast };
+    return { summary: lastSyncedSummary, shouldBroadcast, completedRouteIds };
   }
 
   /**
    * Đồng bộ tiến độ hoàn kho cho chuyến GIAO HÀNG chặng cuối (`DELIVERY`) khi nhân viên kho quét nhận lại
-   * kiện `DELIVERY_FAILED`: đánh dấu stop `FAILED -> DEPARTED`, và tự chốt `COMPLETED` + giải phóng tài xế
-   * khi toàn bộ các điểm giao hàng đã xong và 100% kiện giao thất bại đã trả về kho.
+   * kiện `DELIVERY_FAILED` hoặc kiện dừng sự cố (`SKIPPED`): đánh dấu stop -> `DEPARTED`, và tự chốt `COMPLETED`
+   * + giải phóng tài xế khi toàn bộ các điểm giao hàng đã xong và 100% kiện trên xe đã trả về kho.
    */
   private async syncDeliveryReturnHandover(
     orderId: string,
@@ -2932,6 +2992,7 @@ export class OrderService {
       routeCompleted: boolean;
     } | null;
     shouldBroadcast: boolean;
+    completedRouteIds: string[];
   }> {
     const activeDeliveryRoutes = await dbClient.route.findMany({
       where: {
@@ -2942,7 +3003,7 @@ export class OrderService {
           some: {
             stopType: 'DELIVERY',
             facilityId: null,
-            status: RouteStopStatus.FAILED,
+            status: { in: [RouteStopStatus.FAILED, RouteStopStatus.SKIPPED] },
             OR: [
               { orderId },
               {
@@ -2992,7 +3053,7 @@ export class OrderService {
     });
 
     if (activeDeliveryRoutes.length === 0) {
-      return { summary: null, shouldBroadcast: false };
+      return { summary: null, shouldBroadcast: false, completedRouteIds: [] };
     }
 
     let lastSyncedSummary: {
@@ -3004,11 +3065,20 @@ export class OrderService {
       routeCompleted: boolean;
     } | null = null;
     let shouldBroadcast = false;
+    const completedRouteIds: string[] = [];
 
     for (const route of activeDeliveryRoutes) {
       const matchingStopIds = route.stops
         .filter((s) => {
-          if (s.stopType !== 'DELIVERY' || s.facilityId || s.status !== RouteStopStatus.FAILED) {
+          if (
+            s.stopType !== 'DELIVERY' ||
+            s.facilityId ||
+            (s.status !== RouteStopStatus.FAILED && s.status !== RouteStopStatus.SKIPPED)
+          ) {
+            return false;
+          }
+          const ord = s.order ?? s.shipment?.shipmentPackages?.[0]?.package?.order;
+          if (s.status === RouteStopStatus.SKIPPED && ord?.status === OrderStatus.CANCELLED) {
             return false;
           }
           if (s.orderId === orderId) return true;
@@ -3038,7 +3108,7 @@ export class OrderService {
         await dbClient.routeStop.updateMany({
           where: {
             routeId: route.id,
-            status: { not: RouteStopStatus.FAILED },
+            status: { notIn: [RouteStopStatus.FAILED, RouteStopStatus.SKIPPED] },
           },
           data: { status: RouteStopStatus.DEPARTED },
         });
@@ -3053,6 +3123,7 @@ export class OrderService {
         completedNow = updatedCount.count > 0;
 
         if (completedNow) {
+          completedRouteIds.push(route.id);
           if (route.driverVehicleAssignmentId) {
             await dbClient.driverVehicleAssignment.update({
               where: { id: route.driverVehicleAssignmentId },
@@ -3080,7 +3151,7 @@ export class OrderService {
       };
     }
 
-    return { summary: lastSyncedSummary, shouldBroadcast };
+    return { summary: lastSyncedSummary, shouldBroadcast, completedRouteIds };
   }
 
   /**
@@ -3091,13 +3162,14 @@ export class OrderService {
     zoneId: string,
     userId: string,
     toteCode?: string,
-    expectedRouteRef?: string
+    expectedRouteRef?: string,
+    dbClient: typeof prisma = prisma
   ) {
     const cleanCode = orderCode.trim();
     const baseCode = cleanCode.includes('-PKG-') ? cleanCode.split('-PKG-')[0] : cleanCode;
     const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(cleanCode);
 
-    const order = await prisma.order.findFirst({
+    const order = await dbClient.order.findFirst({
       where: isUuid
         ? { OR: [{ id: cleanCode }, { orderCode: cleanCode }, { orderCode: baseCode }, { package: { id: cleanCode } }] }
         : {
@@ -3122,7 +3194,7 @@ export class OrderService {
     }
 
     let zone = zoneId
-      ? await prisma.facilityZone.findUnique({
+      ? await dbClient.facilityZone.findUnique({
         where: { id: zoneId },
         include: { facility: true },
       })
@@ -3133,229 +3205,345 @@ export class OrderService {
       const isIntraWard = order.originFacilityId && order.destinationFacilityId && order.originFacilityId === order.destinationFacilityId;
       const targetZoneCode = isIntraWard ? 'ZONE-W-LOCAL-DELIVERY' : 'ZONE-W-PROVINCE-DISPATCH';
 
-      const staff = userId ? await prisma.staff.findUnique({ where: { userId } }) : null;
+      const staff = userId ? await dbClient.staff.findUnique({ where: { userId } }) : null;
       const staffFacId = staff?.assignedFacilityId || order.originFacilityId;
 
-      zone = (await prisma.facilityZone.findFirst({
+      zone = (await dbClient.facilityZone.findFirst({
         where: {
           ...(staffFacId ? { facilityId: staffFacId } : {}),
           zoneCode: targetZoneCode,
         },
         include: { facility: true },
-      })) || (await prisma.facilityZone.findFirst({ include: { facility: true } }));
+      })) || (await dbClient.facilityZone.findFirst({ include: { facility: true } }));
     }
 
     if (!zone) {
       throw new NotFoundException('Không tìm thấy Phân Khu Kho phù hợp');
     }
 
-    if (order.status === OrderStatus.RETURNED || order.status === OrderStatus.CANCELLED) {
-      throw new BadRequestException(
-        `Đơn hàng [${order.orderCode}] đang ở trạng thái [${order.status}], không thể phân loại vào phân khu kho đi giao.`
-      );
-    }
-
-    const validationRes = await this.validatePickupHandoverForZoneScan(
-      order,
-      expectedRouteRef,
-      zone.facilityId
-    );
-
-    if (
-      !validationRes.isDeliveryReturn &&
-      order.status === OrderStatus.RETURNING &&
-      (zone.zoneCode === 'ZONE-W-LOCAL-DELIVERY' || zone.zoneCode === 'ZONE-W-PROVINCE-DISPATCH')
-    ) {
-      throw new BadRequestException(
-        `Đơn hàng [${order.orderCode}] đang chuyển hoàn (RETURNING), không thể phân loại vào khu vực xuất đi giao (${zone.zoneName}).`
-      );
-    }
-
     const activeToteCode = toteCode || `TOTE-${zone.zoneCode}-001`;
     const resolvedZone = zone;
 
-    const { pickupHandover, shouldBroadcast } = await prisma.$transaction(async (tx) => {
-      let pkgId = order.package?.id;
-      if (!pkgId) {
-        const newPkg = await tx.package.create({
-          data: {
-            orderId: order.id,
-            packageCode: `PKG-${order.orderCode.replace(/^ORD-/, '')}`,
-            weight: 1.0,
-            length: 10,
-            width: 10,
-            height: 10,
-            volume: 0.001,
-            currentZoneId: resolvedZone.id,
-            currentFacilityId: resolvedZone.facilityId,
-          },
-        });
-        pkgId = newPkg.id;
-      } else {
-        await tx.package.update({
-          where: { id: pkgId },
-          data: {
-            currentZoneId: resolvedZone.id,
-            currentFacilityId: resolvedZone.facilityId,
-          },
-        });
-      }
-
-      let targetShipmentId: string | undefined = order.package?.shipmentPackages?.[0]?.shipmentId;
-      if (!targetShipmentId) {
-        const firstShipment = await tx.shipment.findFirst();
-        if (firstShipment) {
-          targetShipmentId = firstShipment.id;
+    const { pickupHandover, shouldBroadcast, completedRouteIds } = await dbClient.$transaction(
+      async (tx) => {
+        const trimmedRef = expectedRouteRef?.trim();
+        let lockRouteId: string | null = null;
+        if (trimmedRef) {
+          const isRefUuid =
+            /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(trimmedRef);
+          const refRoute = await tx.route.findFirst({
+            where: isRefUuid
+              ? { OR: [{ id: trimmedRef }, { routeCode: trimmedRef }] }
+              : { routeCode: trimmedRef },
+            select: { id: true },
+          });
+          lockRouteId = refRoute?.id ?? null;
+        } else {
+          const activeStopForLock = await tx.routeStop.findFirst({
+            where: {
+              facilityId: null,
+              route: { status: RouteStatus.IN_PROGRESS },
+              OR: [
+                { orderId: order.id },
+                {
+                  shipment: {
+                    shipmentPackages: { some: { package: { orderId: order.id } } },
+                  },
+                },
+              ],
+            },
+            orderBy: { route: { createdAt: 'desc' } },
+            select: { routeId: true },
+          });
+          lockRouteId = activeStopForLock?.routeId ?? null;
         }
-      }
 
-      let activeToteBagId: string | null = null;
-      if (activeToteCode) {
-        const tote = await tx.toteBag.upsert({
-          where: { toteCode: activeToteCode },
-          update: {
-            facilityId: resolvedZone.facilityId,
-            zoneCode: resolvedZone.zoneCode,
-          },
-          create: {
-            toteCode: activeToteCode,
-            zoneCode: resolvedZone.zoneCode,
-            facilityId: resolvedZone.facilityId,
-            status: 'OPEN',
-          },
-        });
-        activeToteBagId = tote.id;
-      }
+        if (lockRouteId) {
+          // Khóa giao dịch theo route trước mọi bước đọc/ghi để tuần tự hóa với incident-stop & các lượt quét kho song song
+          await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${'route:' + lockRouteId}))`;
+        }
 
-      // Clean up previous tote scans for this package so it is removed from any old tote
-      await tx.warehouseScan.deleteMany({
-        where: {
-          packageId: pkgId,
-          toteBagId: { not: activeToteBagId },
-        },
-      });
-
-      const existingScan = await tx.warehouseScan.findFirst({
-        where: {
-          packageId: pkgId,
-          toteBagId: activeToteBagId,
-        },
-      });
-
-      if (existingScan) {
-        await tx.warehouseScan.update({
-          where: { id: existingScan.id },
-          data: {
-            shipmentId: targetShipmentId,
-            facilityId: resolvedZone.facilityId,
-            scannedBy: userId || order.customerId,
-            toteBagId: activeToteBagId,
-            scannedAt: new Date(),
-          },
-        });
-      } else {
-        await tx.warehouseScan.create({
-          data: {
-            packageId: pkgId,
-            shipmentId: targetShipmentId,
-            facilityId: resolvedZone.facilityId,
-            scannedBy: userId || order.customerId,
-            toteBagId: activeToteBagId,
-          },
-        });
-      }
-
-      if (validationRes.isDeliveryReturn) {
-        // Bàn giao hoàn kho kiện GIAO THẤT BẠI: giữ nguyên order.status = DELIVERY_FAILED
-        // để tránh tự lọt vào AI Gom Cụm đi giao lại ngoài ý muốn và không ảnh hưởng NEED_REFUND.
-        await tx.order.update({
+        const freshOrder = await tx.order.findUniqueOrThrow({
           where: { id: order.id },
+          include: {
+            package: {
+              include: {
+                shipmentPackages: true,
+              },
+            },
+          },
+        });
+
+        if (
+          freshOrder.status === OrderStatus.RETURNED ||
+          freshOrder.status === OrderStatus.CANCELLED
+        ) {
+          throw new BadRequestException(
+            `Đơn hàng [${freshOrder.orderCode}] đang ở trạng thái [${freshOrder.status}], không thể phân loại vào phân khu kho đi giao.`
+          );
+        }
+
+        const validationRes = await this.validatePickupHandoverForZoneScan(
+          freshOrder,
+          expectedRouteRef,
+          resolvedZone.facilityId,
+          tx
+        );
+
+        if (
+          !validationRes.isDeliveryReturn &&
+          freshOrder.status === OrderStatus.RETURNING &&
+          (resolvedZone.zoneCode === 'ZONE-W-LOCAL-DELIVERY' ||
+            resolvedZone.zoneCode === 'ZONE-W-PROVINCE-DISPATCH')
+        ) {
+          throw new BadRequestException(
+            `Đơn hàng [${freshOrder.orderCode}] đang chuyển hoàn (RETURNING), không thể phân loại vào khu vực xuất đi giao (${resolvedZone.zoneName}).`
+          );
+        }
+
+        let pkgId = freshOrder.package?.id;
+        if (!pkgId) {
+          const newPkg = await tx.package.create({
+            data: {
+              orderId: freshOrder.id,
+              packageCode: `PKG-${freshOrder.orderCode.replace(/^ORD-/, '')}`,
+              weight: 1.0,
+              length: 10,
+              width: 10,
+              height: 10,
+              volume: 0.001,
+              currentZoneId: resolvedZone.id,
+              currentFacilityId: resolvedZone.facilityId,
+            },
+          });
+          pkgId = newPkg.id;
+        } else {
+          await tx.package.update({
+            where: { id: pkgId },
+            data: {
+              currentZoneId: resolvedZone.id,
+              currentFacilityId: resolvedZone.facilityId,
+            },
+          });
+        }
+
+        let targetShipmentId: string | undefined =
+          freshOrder.package?.shipmentPackages?.[0]?.shipmentId ||
+          validationRes.incidentShipmentId ||
+          undefined;
+        if (!targetShipmentId) {
+          const firstShipment = await tx.shipment.findFirst();
+          if (firstShipment) {
+            targetShipmentId = firstShipment.id;
+          }
+        }
+
+        let activeToteBagId: string | null = null;
+        if (activeToteCode) {
+          const tote = await tx.toteBag.upsert({
+            where: { toteCode: activeToteCode },
+            update: {
+              facilityId: resolvedZone.facilityId,
+              zoneCode: resolvedZone.zoneCode,
+            },
+            create: {
+              toteCode: activeToteCode,
+              zoneCode: resolvedZone.zoneCode,
+              facilityId: resolvedZone.facilityId,
+              status: 'OPEN',
+            },
+          });
+          activeToteBagId = tote.id;
+        }
+
+        // Clean up previous tote scans for this package so it is removed from any old tote
+        await tx.warehouseScan.deleteMany({
+          where: {
+            packageId: pkgId,
+            toteBagId: { not: activeToteBagId },
+          },
+        });
+
+        const existingScan = await tx.warehouseScan.findFirst({
+          where: {
+            packageId: pkgId,
+            toteBagId: activeToteBagId,
+          },
+        });
+
+        if (existingScan) {
+          await tx.warehouseScan.update({
+            where: { id: existingScan.id },
+            data: {
+              shipmentId: targetShipmentId,
+              facilityId: resolvedZone.facilityId,
+              scannedBy: userId || freshOrder.customerId,
+              toteBagId: activeToteBagId,
+              scannedAt: new Date(),
+            },
+          });
+        } else {
+          await tx.warehouseScan.create({
+            data: {
+              packageId: pkgId,
+              shipmentId: targetShipmentId,
+              facilityId: resolvedZone.facilityId,
+              scannedBy: userId || freshOrder.customerId,
+              toteBagId: activeToteBagId,
+            },
+          });
+        }
+
+        if (validationRes.isDeliveryReturn) {
+          if (validationRes.isIncidentReturn) {
+            // Hoàn kho kiện sự cố phương tiện/tài xế (OUT_FOR_DELIVERY trên stop SKIPPED):
+            // 1. Chuyển đơn về AT_HUB (không tăng deliveryFailedCount) & shipment về AT_HUB
+            await tx.order.update({
+              where: { id: freshOrder.id },
+              data: {
+                status: OrderStatus.AT_HUB,
+                updatedBy: userId || undefined,
+              },
+            });
+
+            if (validationRes.incidentShipmentId) {
+              await tx.shipment.update({
+                where: { id: validationRes.incidentShipmentId },
+                data: {
+                  status: ShipmentStatus.AT_HUB,
+                  updatedBy: userId || undefined,
+                },
+              });
+            }
+
+            await tx.orderStatusHistory.create({
+              data: {
+                orderId: freshOrder.id,
+                status: OrderStatus.AT_HUB,
+                changedByUserId: userId,
+                reason: `Kho đã quét nhận lại bưu kiện từ chuyến giao dừng sự cố vào ${resolvedZone.zoneName} (${resolvedZone.zoneCode}) tại ${resolvedZone.facility?.facilityName || 'Bưu cục'} — sẵn sàng điều phối giao lại (không tính lượt giao thất bại).`,
+              },
+            });
+
+            // 2. Đồng bộ stop SKIPPED -> DEPARTED & kiểm tra chốt chuyến nếu đủ kiện
+            const deliverySync = await this.syncDeliveryReturnHandover(
+              freshOrder.id,
+              resolvedZone.facilityId,
+              validationRes.targetRouteId,
+              tx
+            );
+
+            // 3. Sau cùng mới xóa ShipmentPackage cũ để lần chạy AI Gom Cụm tiếp theo gán được Shipment mới
+            await tx.shipmentPackage.deleteMany({
+              where: { packageId: pkgId },
+            });
+
+            return {
+              pickupHandover: deliverySync.summary,
+              shouldBroadcast: deliverySync.shouldBroadcast,
+              completedRouteIds: deliverySync.completedRouteIds,
+            };
+          }
+
+          // Bàn giao hoàn kho kiện GIAO THẤT BẠI: giữ nguyên order.status = DELIVERY_FAILED
+          // để tránh tự lọt vào AI Gom Cụm đi giao lại ngoài ý muốn và không ảnh hưởng NEED_REFUND.
+          await tx.order.update({
+            where: { id: freshOrder.id },
+            data: {
+              updatedBy: userId || undefined,
+            },
+          });
+
+          await tx.orderStatusHistory.create({
+            data: {
+              orderId: freshOrder.id,
+              status: OrderStatus.DELIVERY_FAILED,
+              changedByUserId: userId,
+              reason: `Kho đã quét nhận lại bưu kiện giao thất bại vào ${resolvedZone.zoneName} (${resolvedZone.zoneCode}) tại ${resolvedZone.facility?.facilityName || 'Bưu cục'} — chờ điều phối viên xử lý.`,
+            },
+          });
+
+          const deliverySync = await this.syncDeliveryReturnHandover(
+            freshOrder.id,
+            resolvedZone.facilityId,
+            validationRes.targetRouteId,
+            tx
+          );
+          return {
+            pickupHandover: deliverySync.summary,
+            shouldBroadcast: deliverySync.shouldBroadcast,
+            completedRouteIds: deliverySync.completedRouteIds,
+          };
+        }
+
+        // Bảo vệ trạng thái khi quét phân khu lại đối với đơn đang chuyển hoàn (RETURNING)
+        // hoặc đơn giao thất bại đã hoàn kho (DELIVERY_FAILED): tuyệt đối không ép ngược thành AT_HUB.
+        if (
+          freshOrder.status === OrderStatus.RETURNING ||
+          freshOrder.status === OrderStatus.DELIVERY_FAILED
+        ) {
+          await tx.order.update({
+            where: { id: freshOrder.id },
+            data: {
+              updatedBy: userId || undefined,
+            },
+          });
+
+          await tx.orderStatusHistory.create({
+            data: {
+              orderId: freshOrder.id,
+              status: freshOrder.status,
+              changedByUserId: userId,
+              reason: `Bưu kiện (${freshOrder.status}) đã được quét kiểm lưu tại ${resolvedZone.zoneName} (${resolvedZone.zoneCode}) - ${resolvedZone.facility?.facilityName || 'Kho trung chuyển'}`,
+            },
+          });
+
+          return {
+            pickupHandover: null,
+            shouldBroadcast: false,
+            completedRouteIds: [] as string[],
+          };
+        }
+
+        const targetStatus = OrderStatus.AT_HUB;
+
+        await tx.order.update({
+          where: { id: freshOrder.id },
           data: {
             updatedBy: userId || undefined,
+            status: targetStatus,
+            ...(!freshOrder.originFacilityId && resolvedZone.facilityId
+              ? { originFacilityId: resolvedZone.facilityId }
+              : {}),
           },
         });
 
         await tx.orderStatusHistory.create({
           data: {
-            orderId: order.id,
-            status: OrderStatus.DELIVERY_FAILED,
+            orderId: freshOrder.id,
+            status: targetStatus,
             changedByUserId: userId,
-            reason: `Kho đã quét nhận lại bưu kiện giao thất bại vào ${resolvedZone.zoneName} (${resolvedZone.zoneCode}) tại ${resolvedZone.facility?.facilityName || 'Bưu cục'} — chờ điều phối viên xử lý.`,
+            reason: `Bưu kiện đã được phân loại vào ${resolvedZone.zoneName} (${resolvedZone.zoneCode}) tại ${resolvedZone.facility?.facilityName || 'Kho trung chuyển'}`,
           },
         });
 
-        const deliverySync = await this.syncDeliveryReturnHandover(
-          order.id,
+        const syncResult = await this.syncPickupRouteHandover(
+          freshOrder.id,
           resolvedZone.facilityId,
-          validationRes.targetRouteId,
           tx
         );
         return {
-          pickupHandover: deliverySync.summary,
-          shouldBroadcast: deliverySync.shouldBroadcast,
+          pickupHandover: syncResult.summary,
+          shouldBroadcast: syncResult.shouldBroadcast,
+          completedRouteIds: syncResult.completedRouteIds,
         };
-      }
+      },
+      { timeout: 10000 }
+    );
 
-      // Bảo vệ trạng thái khi quét phân khu lại đối với đơn đang chuyển hoàn (RETURNING)
-      // hoặc đơn giao thất bại đã hoàn kho (DELIVERY_FAILED): tuyệt đối không ép ngược thành AT_HUB.
-      if (
-        order.status === OrderStatus.RETURNING ||
-        order.status === OrderStatus.DELIVERY_FAILED
-      ) {
-        await tx.order.update({
-          where: { id: order.id },
-          data: {
-            updatedBy: userId || undefined,
-          },
-        });
-
-        await tx.orderStatusHistory.create({
-          data: {
-            orderId: order.id,
-            status: order.status,
-            changedByUserId: userId,
-            reason: `Bưu kiện (${order.status}) đã được quét kiểm lưu tại ${resolvedZone.zoneName} (${resolvedZone.zoneCode}) - ${resolvedZone.facility?.facilityName || 'Kho trung chuyển'}`,
-          },
-        });
-
-        return {
-          pickupHandover: null,
-          shouldBroadcast: false,
-        };
-      }
-
-      const targetStatus = OrderStatus.AT_HUB;
-
-      await tx.order.update({
-        where: { id: order.id },
-        data: {
-          updatedBy: userId || undefined,
-          status: targetStatus,
-          ...(!order.originFacilityId && resolvedZone.facilityId
-            ? { originFacilityId: resolvedZone.facilityId }
-            : {}),
-        },
-      });
-
-      await tx.orderStatusHistory.create({
-        data: {
-          orderId: order.id,
-          status: targetStatus,
-          changedByUserId: userId,
-          reason: `Bưu kiện đã được phân loại vào ${resolvedZone.zoneName} (${resolvedZone.zoneCode}) tại ${resolvedZone.facility?.facilityName || 'Kho trung chuyển'}`,
-        },
-      });
-
-      const syncResult = await this.syncPickupRouteHandover(
-        order.id,
-        resolvedZone.facilityId,
-        tx
-      );
-      return {
-        pickupHandover: syncResult.summary,
-        shouldBroadcast: syncResult.shouldBroadcast,
-      };
-    });
+    for (const completedRouteId of completedRouteIds) {
+      await clearRouteLiveGpsById(completedRouteId);
+    }
 
     if (shouldBroadcast) {
       getTrackingGateway()?.broadcastRoutesUpdated();

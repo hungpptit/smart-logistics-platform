@@ -19,6 +19,62 @@ const Set<String> kPickupExemptOrderStatuses = {
   'CANCELLED',
 };
 
+const String kIncidentStopDisplayStatus = 'DỪNG DO SỰ CỐ';
+
+/// Kiểm tra điểm dừng bị bỏ qua do sự cố tài xế/xe (`SKIPPED` nhưng đơn không phải `CANCELLED`).
+///
+/// Lưu ý đồng bộ 3 tầng — Mọi thay đổi quy tắc phải cập nhật đồng bộ cùng bảng truth-table tại:
+/// - Backend:  `backend/src/utils/pickup-handover.util.ts` (`isIncidentSkippedStop`)
+/// - Frontend: `frontend/src/features/dashboard/components/staff/zone-sorting/PickupHandoverPanel.tsx` (`isIncidentSkippedStop`)
+bool isIncidentSkippedStop(String? stopStatus, String? orderStatus) {
+  final String normalizedStop = (stopStatus ?? '').trim().toUpperCase();
+  if (normalizedStop != 'SKIPPED') return false;
+  final String normalizedOrder = (orderStatus ?? '').trim().toUpperCase();
+  return normalizedOrder != 'CANCELLED';
+}
+
+bool isDeliveryStopReturnedOrderStatus(
+  String? stopStatus,
+  String? orderStatus,
+) {
+  final String normalizedStop = (stopStatus ?? '').trim().toUpperCase();
+  final String normalizedOrder = (orderStatus ?? '').trim().toUpperCase();
+  if (normalizedOrder == 'RETURNED') return true;
+  if (normalizedStop != 'DEPARTED') return false;
+  return normalizedOrder == 'DELIVERY_FAILED' ||
+      normalizedOrder == 'RETURNING' ||
+      normalizedOrder == 'AT_HUB' ||
+      normalizedOrder == 'READY_FOR_DISPATCH';
+}
+
+bool isStopCompletedOrStopped(Map<String, dynamic> stop) {
+  if (stop['isCheckedIn'] == true) return true;
+  final String stopStatus =
+      (stop['stopStatus']?.toString() ?? '').trim().toUpperCase();
+  final String orderStatus =
+      (stop['orderStatus']?.toString() ?? '').trim().toUpperCase();
+  if (isIncidentSkippedStop(stopStatus, orderStatus)) return true;
+
+  final String status = (stop['status']?.toString() ?? '').trim().toUpperCase();
+  const Set<String> doneDisplay = {
+    'DA LAY HANG',
+    'ĐÃ LẤY HÀNG',
+    'LẤY THẤT BẠI',
+    'DA GIAO',
+    'ĐÃ GIAO',
+    'GIAO THẤT BẠI',
+    'THẤT BẠI',
+    'THAT BAI',
+    'ĐÃ HỦY',
+    'DỪNG DO SỰ CỐ',
+    'ĐÃ HOÀN KHO',
+    'ĐÃ XUẤT BƯU CỤC',
+    'ĐÃ TỚI KHO ĐÍCH',
+    'COMPLETED',
+  };
+  return doneDisplay.contains(status);
+}
+
 bool isPickupOrderHandedOver(String? orderStatus) {
   if (orderStatus == null || orderStatus.isEmpty) return false;
   return kPickupHandedOverOrderStatuses.contains(orderStatus.toUpperCase());
@@ -58,6 +114,8 @@ PickupHandoverProgress computePickupHandoverProgress(
         (stop['status']?.toString() ?? '').trim().toUpperCase();
 
     if (stopStatus == 'FAILED' ||
+        isIncidentSkippedStop(stopStatus, rawStatus) ||
+        displayStatus == kIncidentStopDisplayStatus ||
         displayStatus == 'LẤY THẤT BẠI' ||
         displayStatus == 'ĐÃ HỦY' ||
         kPickupExemptOrderStatuses.contains(rawStatus)) {
@@ -118,20 +176,8 @@ DeliveryReturnProgress computeDeliveryReturnProgress(
     final String displayStatus =
         (stop['status']?.toString() ?? '').trim().toUpperCase();
 
-    if (rawOrderStatus == 'DELIVERED' ||
-        rawOrderStatus == 'COMPLETED' ||
-        rawOrderStatus == 'CANCELLED' ||
-        ((stopStatus == 'COMPLETED' || stopStatus == 'DEPARTED') &&
-            rawOrderStatus != 'DELIVERY_FAILED' &&
-            rawOrderStatus != 'RETURNING' &&
-            rawOrderStatus != 'RETURNED')) {
-      continue;
-    }
-
-    final bool isAlreadyReturned = rawOrderStatus == 'RETURNED' ||
-        ((rawOrderStatus == 'DELIVERY_FAILED' ||
-                rawOrderStatus == 'RETURNING') &&
-            stopStatus == 'DEPARTED');
+    final bool isAlreadyReturned =
+        isDeliveryStopReturnedOrderStatus(stopStatus, rawOrderStatus);
 
     if (isAlreadyReturned) {
       required++;
@@ -139,14 +185,28 @@ DeliveryReturnProgress computeDeliveryReturnProgress(
       continue;
     }
 
-    final bool isFailedOnTruck = stopStatus == 'FAILED' ||
+    if (rawOrderStatus == 'DELIVERED' ||
+        rawOrderStatus == 'COMPLETED' ||
+        rawOrderStatus == 'CANCELLED' ||
+        ((stopStatus == 'COMPLETED' || stopStatus == 'DEPARTED') &&
+            rawOrderStatus != 'DELIVERY_FAILED' &&
+            rawOrderStatus != 'RETURNING' &&
+            rawOrderStatus != 'RETURNED' &&
+            rawOrderStatus != 'AT_HUB' &&
+            rawOrderStatus != 'READY_FOR_DISPATCH')) {
+      continue;
+    }
+
+    final bool isFailedOrIncidentOnTruck = stopStatus == 'FAILED' ||
+        isIncidentSkippedStop(stopStatus, rawOrderStatus) ||
+        displayStatus == kIncidentStopDisplayStatus ||
         displayStatus == 'GIAO THẤT BẠI' ||
         displayStatus == 'THẤT BẠI' ||
         displayStatus == 'THAT BAI' ||
         rawOrderStatus == 'DELIVERY_FAILED' ||
         rawOrderStatus == 'RETURNING';
 
-    if (isFailedOnTruck) {
+    if (isFailedOrIncidentOnTruck) {
       required++;
       final String code = stop['orderCode']?.toString().trim() ?? '';
       pendingCodes.add(
@@ -534,6 +594,10 @@ _LastMileStatus _resolveLastMileStatus({
       isCompleted = true;
       displayStatus = 'LẤY THẤT BẠI';
       isActive = false;
+    } else if (isIncidentSkippedStop(rawStopStatus, rawOrderStatus)) {
+      isCompleted = true;
+      displayStatus = kIncidentStopDisplayStatus;
+      isActive = false;
     } else {
       isCompleted = (rawStopStatus == 'COMPLETED' ||
           rawStopStatus == 'DEPARTED' ||
@@ -555,6 +619,15 @@ _LastMileStatus _resolveLastMileStatus({
         rawOrderStatus == 'RETURNED') {
       isCompleted = true;
       displayStatus = 'GIAO THẤT BẠI';
+      isActive = false;
+    } else if (isIncidentSkippedStop(rawStopStatus, rawOrderStatus)) {
+      isCompleted = true;
+      displayStatus = kIncidentStopDisplayStatus;
+      isActive = false;
+    } else if (rawStopStatus == 'DEPARTED' &&
+        (rawOrderStatus == 'AT_HUB' || rawOrderStatus == 'READY_FOR_DISPATCH')) {
+      isCompleted = true;
+      displayStatus = 'ĐÃ HOÀN KHO';
       isActive = false;
     } else {
       isCompleted = (rawStopStatus == 'COMPLETED' ||
@@ -799,7 +872,9 @@ String stopProgressKey(Map<String, dynamic> stop) {
 
 bool isStopTerminalForLocalDraft(Map<String, dynamic> stop) {
   if (stop['isCheckedIn'] == true) return true;
+  final stopStatus = (stop['stopStatus'] ?? '').toString().toUpperCase();
   final orderStatus = (stop['orderStatus'] ?? '').toString().toUpperCase();
+  if (isIncidentSkippedStop(stopStatus, orderStatus)) return true;
   if (const {
     'DELIVERED',
     'PICKED_UP',
@@ -820,6 +895,8 @@ bool isStopTerminalForLocalDraft(Map<String, dynamic> stop) {
     'THẤT BẠI',
     'THAT BAI',
     'ĐÃ HỦY',
+    'DỪNG DO SỰ CỐ',
+    'ĐÃ HOÀN KHO',
     'COMPLETED',
   }.contains(displayStatus);
 }

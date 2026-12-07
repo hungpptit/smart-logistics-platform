@@ -7,6 +7,7 @@ class FinishRouteCard extends StatelessWidget {
   final VoidCallback onFinish;
   final bool isPickupHandover;
   final bool isDeliveryReturnHandover;
+  final bool hasIncidentStop;
   final int handedOverCount;
   final int requiredHandoverCount;
   final List<String> pendingOrderCodes;
@@ -20,6 +21,7 @@ class FinishRouteCard extends StatelessWidget {
     required this.onFinish,
     this.isPickupHandover = false,
     this.isDeliveryReturnHandover = false,
+    this.hasIncidentStop = false,
     this.handedOverCount = 0,
     this.requiredHandoverCount = 0,
     this.pendingOrderCodes = const [],
@@ -67,7 +69,11 @@ class FinishRouteCard extends StatelessWidget {
                   const SizedBox(width: 8),
                   Flexible(
                     child: Text(
-                      isFinished ? 'ĐÃ CHỐT HOÀN THÀNH CHUYẾN ĐI' : 'HOÀN THÀNH 100% CÁC ĐIỂM DỪNG',
+                      isFinished
+                          ? 'ĐÃ CHỐT HOÀN THÀNH CHUYẾN ĐI'
+                          : hasIncidentStop
+                              ? 'TUYẾN TẠM DỪNG DO SỰ CỐ'
+                              : 'HOÀN THÀNH 100% CÁC ĐIỂM DỪNG',
                       style: TextStyle(
                         fontWeight: FontWeight.w900,
                         color: isFinished ? const Color(0xFF334155) : const Color(0xFF166534),
@@ -81,7 +87,9 @@ class FinishRouteCard extends StatelessWidget {
               Text(
                 isFinished
                     ? 'Chuyến đi đã được chốt hoàn thành thành công trên hệ thống.'
-                    : 'Bạn đã hoàn thành tất cả đơn hàng trong chuyến này. Bấm nút bên dưới để chốt ca & giải phóng tài xế nhận đơn tiếp theo!',
+                    : hasIncidentStop
+                        ? 'Các điểm dừng sự cố đã được xử lý bàn giao. Bấm nút bên dưới để chốt kết thúc chuyến!'
+                        : 'Bạn đã hoàn thành tất cả đơn hàng trong chuyến này. Bấm nút bên dưới để chốt ca & giải phóng tài xế nhận đơn tiếp theo!',
                 textAlign: TextAlign.center,
                 style: TextStyle(
                   fontSize: 11,
@@ -158,9 +166,13 @@ class FinishRouteCard extends StatelessWidget {
                   const SizedBox(width: 8),
                   Flexible(
                     child: Text(
-                      isDeliveryReturnHandover
-                          ? 'CHỜ KHO KIỂM ĐẾM NHẬN HÀNG HOÀN'
-                          : 'CHỜ KHO KIỂM ĐẾM BÀN GIAO',
+                      hasIncidentStop
+                          ? (isDeliveryReturnHandover
+                              ? 'DỪNG SỰ CỐ — CHỜ KHO NHẬN HÀNG HOÀN'
+                              : 'DỪNG SỰ CỐ — CHỜ KHO KIỂM ĐẾM')
+                          : (isDeliveryReturnHandover
+                              ? 'CHỜ KHO KIỂM ĐẾM NHẬN HÀNG HOÀN'
+                              : 'CHỜ KHO KIỂM ĐẾM BÀN GIAO'),
                       style: const TextStyle(
                         fontWeight: FontWeight.w900,
                         color: Color(0xFF1E3A8A),
@@ -172,9 +184,13 @@ class FinishRouteCard extends StatelessWidget {
               ),
               const SizedBox(height: 8),
               Text(
-                isDeliveryReturnHandover
-                    ? 'Bạn đang có kiện hàng giao thất bại trên xe. Hãy quay về bưu cục để nhân viên kho quét QR chuyến và nhận lại từng kiện hoàn kho trước khi chốt chuyến.'
-                    : 'Hãy quay về bưu cục để nhân viên kho quét QR dán trên từng kiện hàng nhập kho. Hệ thống sẽ tự chốt hoàn thành chuyến khi đủ số kiện.',
+                hasIncidentStop
+                    ? (isDeliveryReturnHandover
+                        ? 'Tuyến tạm dừng do sự cố. Hãy đưa mã QR chuyến cho nhân viên kho quét nhận lại toàn bộ kiện còn trên xe (gồm cả kiện giao thất bại và kiện chưa giao do sự cố).'
+                        : 'Tuyến lấy hàng tạm dừng do sự cố (các đơn chưa lấy đã trả về kho). Hãy đưa mã QR chuyến cho kho quét đủ số kiện đã lấy.')
+                    : (isDeliveryReturnHandover
+                        ? 'Bạn đang có kiện hàng giao thất bại trên xe. Hãy quay về bưu cục để nhân viên kho quét QR chuyến và nhận lại từng kiện hoàn kho trước khi chốt chuyến.'
+                        : 'Hãy quay về bưu cục để nhân viên kho quét QR dán trên từng kiện hàng nhập kho. Hệ thống sẽ tự chốt hoàn thành chuyến khi đủ số kiện.'),
                 textAlign: TextAlign.center,
                 style: const TextStyle(
                   fontSize: 11.5,
@@ -242,7 +258,9 @@ class FinishRouteCard extends StatelessWidget {
                       const SizedBox(height: 10),
                       Text(
                         isDeliveryReturnHandover
-                            ? 'Kiện giao thất bại cần trả kho:'
+                            ? (hasIncidentStop
+                                ? 'Kiện hoàn kho (thất bại / sự cố):'
+                                : 'Kiện giao thất bại cần trả kho:')
                             : 'Đơn chờ kho quét:',
                         style: const TextStyle(
                           fontSize: 11,

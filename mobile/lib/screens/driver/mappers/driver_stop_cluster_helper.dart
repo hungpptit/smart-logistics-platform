@@ -39,6 +39,8 @@ const Set<String> _doneStopStatuses = {
   'THẤT BẠI',
   'THAT BAI',
   'ĐÃ HỦY',
+  'DỪNG DO SỰ CỐ',
+  'ĐÃ HOÀN KHO',
   'ĐÃ XUẤT BƯU CỤC',
   'ĐÃ TỚI KHO ĐÍCH',
   'COMPLETED',

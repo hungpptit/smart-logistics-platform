@@ -29,7 +29,7 @@ interface RouteStop {
   addressSnapshot: string;
   latitude: number;
   longitude: number;
-  status: 'PENDING' | 'ARRIVED' | 'DEPARTED' | 'COMPLETED' | 'FAILED';
+  status: 'PENDING' | 'ARRIVED' | 'DEPARTED' | 'COMPLETED' | 'FAILED' | 'SKIPPED';
 }
 
 interface RouteData {
@@ -106,6 +106,12 @@ interface RouteData {
     accuracyMeters?: number | null;
     recordedAt?: string;
   } | null;
+  adjustmentLogs?: Array<{
+    id: string;
+    adjustmentType: string;
+    reason: string;
+    adjustedAt: string;
+  }>;
 }
 
 export const LiveTrackingTab: React.FC = () => {
@@ -831,6 +837,18 @@ export const LiveTrackingTab: React.FC = () => {
                             <span className="relative inline-flex rounded-full h-2 w-2 bg-green-500"></span>
                           </span>
                         )}
+                        {Array.isArray(route.adjustmentLogs) &&
+                          route.adjustmentLogs.some((l) => l.adjustmentType === 'INCIDENT_STOP') && (
+                            <span
+                              className="inline-flex items-center px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-300 text-[8px] font-extrabold uppercase"
+                              title={
+                                route.adjustmentLogs.find((l) => l.adjustmentType === 'INCIDENT_STOP')
+                                  ?.reason || 'Tài xế báo dừng sự cố giữa tuyến'
+                              }
+                            >
+                              Sự cố
+                            </span>
+                          )}
                       </div>
                       <p className="text-[10px] text-gray-500 font-medium mt-0.5">
                         Tài xế: <span className="font-semibold text-gray-700">{getDriverName(route.driverVehicleAssignment?.driver, route.driver) || 'Chưa gán'}</span>

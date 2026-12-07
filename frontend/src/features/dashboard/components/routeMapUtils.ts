@@ -126,7 +126,9 @@ function getStopCustomerName(stop: any): string | undefined {
 
 export function isRouteStopCompleted(stop: any): boolean {
   const raw = String(stop?.status || '').toUpperCase();
-  if (raw === 'COMPLETED' || raw === 'DEPARTED' || raw === 'FAILED') return true;
+  if (raw === 'COMPLETED' || raw === 'DEPARTED' || raw === 'FAILED' || raw === 'SKIPPED') {
+    return true;
+  }
   const orderStatus = String(
     stop?.order?.status ||
       stop?.shipment?.shipmentPackages?.[0]?.package?.order?.status ||

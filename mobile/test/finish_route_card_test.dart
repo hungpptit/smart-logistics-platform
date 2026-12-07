@@ -240,4 +240,55 @@ void main() {
       expect(find.text('Về bưu cục'), findsOneWidget);
     });
   });
+
+  group('FinishRouteCard Incident Stop Mode', () {
+    testWidgets('DELIVERY incident stop shows incident handover header and QR button',
+        (tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: FinishRouteCard(
+              isDutyLoading: false,
+              isFinished: false,
+              isDeliveryReturnHandover: true,
+              hasIncidentStop: true,
+              handedOverCount: 0,
+              requiredHandoverCount: 5,
+              pendingOrderCodes: const ['ORD-DEL-FAIL-1', 'ORD-DEL-INC-1'],
+              onFinish: () {},
+              onShowRouteQr: () {},
+            ),
+          ),
+        ),
+      );
+
+      expect(find.text('DỪNG SỰ CỐ — CHỜ KHO NHẬN HÀNG HOÀN'), findsOneWidget);
+      expect(find.text('0 / 5 kiện đã trả kho'), findsOneWidget);
+      expect(find.text('Kiện hoàn kho (thất bại / sự cố):'), findsOneWidget);
+      expect(find.text('HIỆN MÃ QR CHUYẾN'), findsOneWidget);
+    });
+
+    testWidgets('PICKUP incident stop with 0 items on truck shows incident complete title',
+        (tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: FinishRouteCard(
+              isDutyLoading: false,
+              isFinished: false,
+              isPickupHandover: true,
+              hasIncidentStop: true,
+              handedOverCount: 0,
+              requiredHandoverCount: 0,
+              pendingOrderCodes: const [],
+              onFinish: () {},
+            ),
+          ),
+        ),
+      );
+
+      expect(find.text('TUYẾN TẠM DỪNG DO SỰ CỐ'), findsOneWidget);
+      expect(find.text('CHỐT HOÀN THÀNH CHUYẾN ĐI'), findsOneWidget);
+    });
+  });
 }

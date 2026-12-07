@@ -13,16 +13,34 @@ import {
   URBAN_ROAD_TORTUOSITY_FACTOR,
   VRPService,
 } from './vrp.service';
-import { BadRequestException, NotFoundException } from '../../middlewares/error.middleware';
+import { BadRequestException, ForbiddenException, NotFoundException } from '../../middlewares/error.middleware';
 import { getTrackingGateway } from '../../gateways/tracking.gateway';
-import { OrderStatus, RouteStatus, RouteStopStatus, RouteStopType, DriverEmploymentStatus, TransferStatus, DispatchTaskStatus } from '@prisma/client';
+import { OrderStatus, Prisma, RouteStatus, RouteStopStatus, RouteStopType, DriverEmploymentStatus, TransferStatus, DispatchTaskStatus, ShipmentStatus, TrackingEventType } from '@prisma/client';
 import { selectBatchDrivers, DriverRole } from './express_insertion';
 import {
   evaluateDeliveryReturnHandover,
   evaluatePickupRouteHandover,
+  isIncidentSkippedStop,
   isLastMileDeliveryStop,
   isLastMilePickupStop,
 } from '../../utils/pickup-handover.util';
+
+/**
+ * Xóa toàn bộ key GPS live trên Redis cho lộ trình đã kết thúc (dùng chung sau khi commit transaction).
+ */
+export async function clearRouteLiveGpsById(routeId: string): Promise<void> {
+  try {
+    const { redis } = await import('../../config/redis.js');
+    if (!redis.isOpen) return;
+    await Promise.all([
+      redis.del(`driver:location:${routeId}`),
+      redis.del(`driver:location_history:${routeId}`),
+      redis.sRem('active_routes_location_tracking', routeId),
+    ]);
+  } catch (err) {
+    console.warn('[RoutingService] Failed to clean Redis GPS for route:', routeId, err);
+  }
+}
 
 const VN_OFFSET_MS = 7 * 60 * 60 * 1000;
 
@@ -125,6 +143,98 @@ export function filterPickupOrdersForShift<
     deferredCount,
     missedMorningCount,
   };
+}
+
+const PICKUP_ALREADY_HANDLED_ORDER_STATUSES = new Set<string>([
+  OrderStatus.PICKED_UP,
+  OrderStatus.ARRIVED_ORIGIN_FACILITY,
+  OrderStatus.AT_HUB,
+  OrderStatus.READY_FOR_DISPATCH,
+  OrderStatus.IN_TRANSIT,
+  OrderStatus.OUT_FOR_DELIVERY,
+  OrderStatus.DELIVERED,
+  OrderStatus.COMPLETED,
+]);
+
+const DELIVERY_ALREADY_DONE_ORDER_STATUSES = new Set<string>([
+  OrderStatus.DELIVERED,
+  OrderStatus.COMPLETED,
+]);
+
+export interface IncidentStopClassification {
+  staleDepartedStopIds: string[];
+  staleFailedStopIds: string[];
+  staleCancelledStopIds: string[];
+  pickupIncidentStops: Array<{ stopId: string; orderId: string | null; shipmentId: string | null; orderCode: string }>;
+  deliveryIncidentStops: Array<{
+    stopId: string;
+    orderId: string | null;
+    shipmentId: string | null;
+    orderCode: string;
+    orderStatus: OrderStatus;
+  }>;
+}
+
+/**
+ * Phân loại các stop chặng cuối đang mở (PENDING/ARRIVED) khi tài xế báo sự cố dừng tuyến:
+ * đối chiếu kép cả trạng thái stop lẫn trạng thái đơn để không bao giờ đánh SKIPPED nhầm đơn đã lấy/giao.
+ */
+export function classifyOpenStopsForIncidentStop(stops: any[]): IncidentStopClassification {
+  const result: IncidentStopClassification = {
+    staleDepartedStopIds: [],
+    staleFailedStopIds: [],
+    staleCancelledStopIds: [],
+    pickupIncidentStops: [],
+    deliveryIncidentStops: [],
+  };
+
+  for (const stop of stops) {
+    if (stop?.facilityId) continue;
+    const stopStatus = String(stop?.status || '').trim().toUpperCase();
+    if (stopStatus !== RouteStopStatus.PENDING && stopStatus !== RouteStopStatus.ARRIVED) {
+      continue;
+    }
+
+    const ord = stop.order ?? stop.shipment?.shipmentPackages?.[0]?.package?.order ?? null;
+    const orderStatus = String(ord?.status || '').trim().toUpperCase();
+    const orderId = (ord?.id || stop.orderId || null) as string | null;
+    const shipmentId = (stop.shipmentId || null) as string | null;
+    const orderCode = String(ord?.orderCode || orderId || stop.id);
+
+    if (orderStatus === OrderStatus.CANCELLED) {
+      result.staleCancelledStopIds.push(stop.id);
+      continue;
+    }
+
+    if (stop.stopType === RouteStopType.PICKUP) {
+      if (PICKUP_ALREADY_HANDLED_ORDER_STATUSES.has(orderStatus)) {
+        result.staleDepartedStopIds.push(stop.id);
+      } else if (orderStatus === OrderStatus.PICK_FAILED) {
+        result.staleFailedStopIds.push(stop.id);
+      } else {
+        result.pickupIncidentStops.push({ stopId: stop.id, orderId, shipmentId, orderCode });
+      }
+      continue;
+    }
+
+    if (stop.stopType === RouteStopType.DELIVERY) {
+      if (DELIVERY_ALREADY_DONE_ORDER_STATUSES.has(orderStatus)) {
+        result.staleDepartedStopIds.push(stop.id);
+      } else if (orderStatus === OrderStatus.DELIVERY_FAILED || orderStatus === OrderStatus.RETURNING || orderStatus === OrderStatus.RETURNED) {
+        result.staleFailedStopIds.push(stop.id);
+      } else {
+        result.deliveryIncidentStops.push({
+          stopId: stop.id,
+          orderId,
+          shipmentId,
+          orderCode,
+          orderStatus: (orderStatus || OrderStatus.OUT_FOR_DELIVERY) as OrderStatus,
+        });
+      }
+    }
+  }
+
+  return result;
 }
 
 export class RoutingService {
@@ -425,12 +535,25 @@ export class RoutingService {
     );
 
     // 3. Fetch all active drivers assigned to this facility
+    // Loại trừ tài xế đang có chuyến IN_PROGRESS bị dừng sự cố chưa bàn giao xong về kho
     const drivers = await prisma.staff.findMany({
       where: {
         assignedFacilityId: facilityId,
         position: 'DRIVER',
         employmentStatus: 'ACTIVE',
         user: { status: 'ACTIVE' },
+        assignments: {
+          none: {
+            routes: {
+              some: {
+                status: RouteStatus.IN_PROGRESS,
+                adjustmentLogs: {
+                  some: { adjustmentType: 'INCIDENT_STOP' },
+                },
+              },
+            },
+          },
+        },
       },
       include: {
         location: true,
@@ -867,17 +990,7 @@ export class RoutingService {
   }
 
   private async clearRouteLiveGps(routeId: string): Promise<void> {
-    try {
-      const { redis } = await import('../../config/redis.js');
-      if (!redis.isOpen) return;
-      await Promise.all([
-        redis.del(`driver:location:${routeId}`),
-        redis.del(`driver:location_history:${routeId}`),
-        redis.sRem('active_routes_location_tracking', routeId),
-      ]);
-    } catch (err) {
-      console.warn('[RoutingService] Failed to clean Redis GPS for route:', routeId, err);
-    }
+    await clearRouteLiveGpsById(routeId);
   }
 
   /**
@@ -944,6 +1057,16 @@ export class RoutingService {
       include: {
         startFacility: { select: facilitySelect },
         endFacility: { select: facilitySelect },
+        adjustmentLogs: {
+          orderBy: { adjustedAt: 'desc' },
+          select: {
+            id: true,
+            adjustmentType: true,
+            reason: true,
+            adjustedAt: true,
+            oldDriverId: true,
+          },
+        },
         driverVehicleAssignment: {
           include: {
             driver: {
@@ -1068,6 +1191,16 @@ export class RoutingService {
       include: {
         startFacility: { select: facilitySelect },
         endFacility: { select: facilitySelect },
+        adjustmentLogs: {
+          orderBy: { adjustedAt: 'desc' },
+          select: {
+            id: true,
+            adjustmentType: true,
+            reason: true,
+            adjustedAt: true,
+            oldDriverId: true,
+          },
+        },
         driverVehicleAssignment: {
           include: {
             driver: {
@@ -1621,16 +1754,16 @@ export class RoutingService {
       }
       if (missingReturnOrderCodes.length > 0) {
         throw new BadRequestException(
-          `Chưa thể hoàn thành chuyến [${route.routeCode}] do còn ${missingReturnOrderCodes.length} kiện giao thất bại chưa được mang về bưu cục để nhân viên kho quét nhận lại: ${missingReturnOrderCodes.join(', ')}`
+          `Chưa thể hoàn thành chuyến [${route.routeCode}] do còn ${missingReturnOrderCodes.length} kiện chưa được mang về bưu cục để nhân viên kho quét nhận lại: ${missingReturnOrderCodes.join(', ')}`
         );
       }
     }
 
-    // 1. Mark non-FAILED route stops as DEPARTED (giữ nguyên trạng thái FAILED cho các điểm dừng lấy hàng thất bại)
+    // 1. Mark active route stops as DEPARTED (giữ nguyên trạng thái FAILED và SKIPPED)
     await prisma.routeStop.updateMany({
       where: {
         routeId: route.id,
-        status: { not: RouteStopStatus.FAILED },
+        status: { notIn: [RouteStopStatus.FAILED, RouteStopStatus.SKIPPED] },
       },
       data: { status: RouteStopStatus.DEPARTED },
     });
@@ -1669,6 +1802,420 @@ export class RoutingService {
     getTrackingGateway()?.broadcastRoutesUpdated();
 
     return updatedRoute;
+  }
+
+  /**
+   * Báo sự cố dừng tuyến giữa đường (POST /routes/:id/incident-stop).
+   * - Case 1 (PICKUP): Trả các đơn chưa lấy về READY_FOR_PICKUP (không ghi PICK_FAILED), giữ đơn đã lấy chờ kho quét.
+   *   Nếu chưa lấy được kiện nào (0 PICKED_UP), tự chốt COMPLETED + dọn GPS + giải phóng tài xế ngay.
+   * - Case 2 (DELIVERY): Giữ nguyên OUT_FOR_DELIVERY (không tăng deliveryFailedCount), đánh dấu stop SKIPPED để kho
+   *   quét nhận lại toàn bộ kiện trên xe (cả DELIVERY_FAILED lẫn kiện sự cố).
+   */
+  public async reportRouteIncidentStop(
+    routeId: string,
+    userId?: string,
+    userRoles: string[] = [],
+    reason?: string,
+    dbClient: typeof prisma = prisma
+  ) {
+    const cleanReason = String(reason || '').trim();
+    if (!cleanReason) {
+      throw new BadRequestException('Vui lòng chọn hoặc nhập lý do sự cố trước khi dừng tuyến.');
+    }
+
+    const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    const isUuid = uuidRegex.test(routeId);
+
+    const initialRoute = await dbClient.route.findFirst({
+      where: isUuid
+        ? { OR: [{ id: routeId }, { routeCode: routeId }] }
+        : { routeCode: routeId },
+      select: { id: true },
+    });
+
+    if (!initialRoute) {
+      throw new NotFoundException('Không tìm thấy lộ trình / chuyến đi này');
+    }
+
+    const isAdminOrStaff = userRoles.includes('ADMIN') || userRoles.includes('STAFF');
+
+    const txResult = await dbClient.$transaction(
+      async (tx) => {
+        // Khóa giao dịch theo route để tuần tự hóa gọi lặp / song song với thao tác quét kho
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${'route:' + initialRoute.id}))`;
+
+        const route = await tx.route.findUnique({
+          where: { id: initialRoute.id },
+          include: {
+            adjustmentLogs: {
+              where: { adjustmentType: 'INCIDENT_STOP' },
+              orderBy: { adjustedAt: 'desc' },
+              take: 5,
+            },
+            driverVehicleAssignment: {
+              include: {
+                driver: {
+                  select: { id: true, userId: true, fullName: true },
+                },
+              },
+            },
+            stops: {
+              include: {
+                order: { select: { id: true, orderCode: true, status: true } },
+                shipment: {
+                  include: {
+                    shipmentPackages: {
+                      include: {
+                        package: {
+                          select: { order: { select: { id: true, orderCode: true, status: true } } },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        });
+
+        if (!route) {
+          throw new NotFoundException('Không tìm thấy lộ trình / chuyến đi này');
+        }
+
+        if (
+          !isAdminOrStaff &&
+          userId &&
+          route.driverVehicleAssignment?.driver?.userId !== userId
+        ) {
+          throw new ForbiddenException('Bạn không phải tài xế đang phụ trách chuyến đi này');
+        }
+
+        const isLinehaulRoute = route.stops.some(
+          (s) => s.stopType === RouteStopType.HUB || Boolean(s.facilityId)
+        );
+        if (isLinehaulRoute) {
+          throw new BadRequestException(
+            'Chưa hỗ trợ dừng sự cố giữa tuyến cho chuyến xe tải trung chuyển (Linehaul).'
+          );
+        }
+
+        const hasExistingIncidentStop = route.adjustmentLogs.length > 0;
+        const openLastMileStops = route.stops.filter(
+          (s) =>
+            !s.facilityId &&
+            (s.status === RouteStopStatus.PENDING || s.status === RouteStopStatus.ARRIVED)
+        );
+
+        // Idempotent response khi app tài xế retry do mất mạng hoặc gửi song song 2 request
+        if (
+          hasExistingIncidentStop &&
+          openLastMileStops.length === 0 &&
+          (route.status === RouteStatus.IN_PROGRESS || route.status === RouteStatus.COMPLETED)
+        ) {
+          const isDeliveryMode =
+            route.stops.some(isLastMileDeliveryStop) && !route.stops.some(isLastMilePickupStop);
+          const summary = isDeliveryMode
+            ? evaluateDeliveryReturnHandover(route.stops)
+            : evaluatePickupRouteHandover(route.stops);
+          const skippedCount = route.stops.filter((s) => {
+            const ord = s.order ?? s.shipment?.shipmentPackages?.[0]?.package?.order;
+            return isIncidentSkippedStop(s.status, ord?.status);
+          }).length;
+
+          return {
+            routeId: route.id,
+            shouldClearGps: false,
+            shouldBroadcast: false,
+            response: {
+              success: true,
+              idempotent: true,
+              routeId: route.id,
+              routeCode: route.routeCode,
+              mode: isDeliveryMode ? 'DELIVERY_RETURN' : 'PICKUP',
+              skippedCount,
+              autoCompleted: route.status === RouteStatus.COMPLETED,
+              requiredHandoverCount: isDeliveryMode
+                ? (summary as ReturnType<typeof evaluateDeliveryReturnHandover>).requiredReturnStops.length
+                : (summary as ReturnType<typeof evaluatePickupRouteHandover>).requiredStops.length,
+              handedOverCount: isDeliveryMode
+                ? (summary as ReturnType<typeof evaluateDeliveryReturnHandover>).returnedStops.length
+                : (summary as ReturnType<typeof evaluatePickupRouteHandover>).handedOverStops.length,
+              message:
+                route.status === RouteStatus.COMPLETED
+                  ? `Chuyến [${route.routeCode}] đã dừng sự cố và hoàn tất giải phóng tài xế trước đó.`
+                  : `Đã ghi nhận dừng sự cố chuyến [${route.routeCode}]. Vui lòng về bưu cục quét QR bàn giao hàng trên xe.`,
+            },
+          };
+        }
+
+        if (route.status !== RouteStatus.IN_PROGRESS) {
+          throw new BadRequestException(
+            `Chỉ có thể báo sự cố dừng tuyến khi chuyến đang thực hiện (trạng thái hiện tại: ${route.status}).`
+          );
+        }
+
+        const classified = classifyOpenStopsForIncidentStop(route.stops);
+        if (classified.staleDepartedStopIds.length > 0) {
+          await tx.routeStop.updateMany({
+            where: { id: { in: classified.staleDepartedStopIds } },
+            data: { status: RouteStopStatus.DEPARTED },
+          });
+        }
+        if (classified.staleFailedStopIds.length > 0) {
+          await tx.routeStop.updateMany({
+            where: { id: { in: classified.staleFailedStopIds } },
+            data: { status: RouteStopStatus.FAILED },
+          });
+        }
+        if (classified.staleCancelledStopIds.length > 0) {
+          await tx.routeStop.updateMany({
+            where: { id: { in: classified.staleCancelledStopIds } },
+            data: { status: RouteStopStatus.SKIPPED },
+          });
+        }
+
+        const incidentTargets = [
+          ...classified.pickupIncidentStops,
+          ...classified.deliveryIncidentStops,
+        ];
+        if (incidentTargets.length === 0) {
+          throw new BadRequestException(
+            'Tất cả điểm dừng trên chuyến đã hoàn tất hoặc báo thất bại, không còn điểm nào chưa xử lý để dừng sự cố.'
+          );
+        }
+
+        const incidentStopIds = incidentTargets.map((item) => item.stopId);
+        await tx.routeStop.updateMany({
+          where: { id: { in: incidentStopIds } },
+          data: { status: RouteStopStatus.SKIPPED },
+        });
+
+        const driverName = route.driverVehicleAssignment?.driver?.fullName || 'Tài xế';
+        const actorUserId =
+          userId || route.driverVehicleAssignment?.driver?.userId || null;
+
+        // 1. Xử lý Case 1 (PICKUP): hoàn trả đơn chưa lấy về READY_FOR_PICKUP + gỡ ShipmentPackage cũ
+        if (classified.pickupIncidentStops.length > 0) {
+          const pickupOrderIds = Array.from(
+            new Set(
+              classified.pickupIncidentStops
+                .map((i) => i.orderId)
+                .filter((id): id is string => Boolean(id))
+            )
+          );
+          const pickupShipmentIds = Array.from(
+            new Set(
+              classified.pickupIncidentStops
+                .map((i) => i.shipmentId)
+                .filter((id): id is string => Boolean(id))
+            )
+          );
+
+          if (pickupOrderIds.length > 0) {
+            await tx.order.updateMany({
+              where: {
+                id: { in: pickupOrderIds },
+                status: {
+                  in: [
+                    OrderStatus.PICKUP_ASSIGNED,
+                    OrderStatus.PICKING,
+                    OrderStatus.CREATED,
+                    OrderStatus.READY_FOR_PICKUP,
+                  ],
+                },
+              },
+              data: {
+                status: OrderStatus.READY_FOR_PICKUP,
+                updatedBy: actorUserId || undefined,
+              },
+            });
+
+            await tx.orderStatusHistory.createMany({
+              data: pickupOrderIds.map((orderId) => ({
+                orderId,
+                status: OrderStatus.READY_FOR_PICKUP,
+                changedByUserId: actorUserId,
+                reason: `Tài xế ${driverName} dừng tuyến giữa đường (${cleanReason}). Đơn quay lại trạng thái Sẵn sàng lấy hàng để điều phối tài xế khác.`,
+              })),
+            });
+          }
+
+          if (pickupShipmentIds.length > 0) {
+            await tx.shipmentPackage.deleteMany({
+              where: { shipmentId: { in: pickupShipmentIds } },
+            });
+            await tx.shipment.updateMany({
+              where: { id: { in: pickupShipmentIds } },
+              data: {
+                status: ShipmentStatus.CANCELLED,
+                updatedBy: actorUserId || undefined,
+              },
+            });
+            await tx.trackingEvent.createMany({
+              data: classified.pickupIncidentStops
+                .filter((item) => Boolean(item.shipmentId))
+                .map((item) => ({
+                  shipmentId: item.shipmentId!,
+                  routeStopId: item.stopId,
+                  eventType: TrackingEventType.EXCEPTION_OCCURRED,
+                  description: `Tài xế dừng tuyến lấy hàng do sự cố (${cleanReason}); đơn được trả về kho điều phối lại.`,
+                  createdBy: actorUserId,
+                })),
+            });
+          }
+        }
+
+        // 2. Xử lý Case 2 (DELIVERY): giữ nguyên OUT_FOR_DELIVERY (tuyệt đối không tăng deliveryFailedCount)
+        if (classified.deliveryIncidentStops.length > 0) {
+          const deliveryOrderMap = new Map<string, OrderStatus>();
+          for (const item of classified.deliveryIncidentStops) {
+            if (item.orderId) deliveryOrderMap.set(item.orderId, item.orderStatus);
+          }
+
+          if (deliveryOrderMap.size > 0) {
+            await tx.orderStatusHistory.createMany({
+              data: Array.from(deliveryOrderMap.entries()).map(([orderId, curStatus]) => ({
+                orderId,
+                status: curStatus,
+                changedByUserId: actorUserId,
+                reason: `Tài xế ${driverName} gặp sự cố giữa tuyến (${cleanReason}). Hàng đang được mang về bưu cục để điều phối giao lại.`,
+              })),
+            });
+          }
+
+          const deliveryEvents = classified.deliveryIncidentStops
+            .filter((item) => Boolean(item.shipmentId))
+            .map((item) => ({
+              shipmentId: item.shipmentId!,
+              routeStopId: item.stopId,
+              eventType: TrackingEventType.EXCEPTION_OCCURRED,
+              description: `Tài xế dừng tuyến giao hàng do sự cố (${cleanReason}); bưu kiện chờ bàn giao về lại bưu cục.`,
+              createdBy: actorUserId,
+            }));
+          if (deliveryEvents.length > 0) {
+            await tx.trackingEvent.createMany({ data: deliveryEvents });
+          }
+        }
+
+        // 3. Lưu audit log sự cố
+        const fallbackUserId =
+          actorUserId || (await tx.user.findFirst({ select: { id: true } }))?.id || route.id;
+        await tx.routeAdjustmentLog.create({
+          data: {
+            routeId: route.id,
+            adjustedByUserId: fallbackUserId,
+            oldDriverId: route.driverVehicleAssignment?.driverId || null,
+            newDriverId: null,
+            adjustmentType: 'INCIDENT_STOP',
+            reason: cleanReason,
+          },
+        });
+
+        // 4. Tính lại snapshot sau khi cập nhật để kiểm tra case biên (0 kiện PICKED_UP -> auto-complete)
+        const incidentIdSet = new Set(incidentStopIds);
+        const departedIdSet = new Set(classified.staleDepartedStopIds);
+        const failedIdSet = new Set(classified.staleFailedStopIds);
+        const cancelledIdSet = new Set(classified.staleCancelledStopIds);
+        const revertedPickupIdSet = new Set(
+          classified.pickupIncidentStops.map((i) => i.stopId)
+        );
+
+        const simulatedStops = route.stops.map((s) => {
+          const nextStop = { ...s };
+          if (incidentIdSet.has(s.id) || cancelledIdSet.has(s.id)) {
+            nextStop.status = RouteStopStatus.SKIPPED;
+          } else if (departedIdSet.has(s.id)) {
+            nextStop.status = RouteStopStatus.DEPARTED;
+          } else if (failedIdSet.has(s.id)) {
+            nextStop.status = RouteStopStatus.FAILED;
+          }
+
+          if (revertedPickupIdSet.has(s.id) && nextStop.order) {
+            nextStop.order = { ...nextStop.order, status: OrderStatus.READY_FOR_PICKUP };
+          }
+          return nextStop;
+        });
+
+        const isDeliveryMode =
+          route.stops.some(isLastMileDeliveryStop) && !route.stops.some(isLastMilePickupStop);
+
+        let autoCompleted = false;
+        let shouldClearGps = false;
+        let requiredHandoverCount = 0;
+        let handedOverCount = 0;
+
+        if (isDeliveryMode) {
+          const evalDelivery = evaluateDeliveryReturnHandover(simulatedStops);
+          requiredHandoverCount = evalDelivery.requiredReturnStops.length;
+          handedOverCount = evalDelivery.returnedStops.length;
+        } else {
+          const evalPickup = evaluatePickupRouteHandover(simulatedStops);
+          requiredHandoverCount = evalPickup.requiredStops.length;
+          handedOverCount = evalPickup.handedOverStops.length;
+
+          if (evalPickup.allHandedOver) {
+            await tx.routeStop.updateMany({
+              where: {
+                routeId: route.id,
+                status: { notIn: [RouteStopStatus.FAILED, RouteStopStatus.SKIPPED] },
+              },
+              data: { status: RouteStopStatus.DEPARTED },
+            });
+            await tx.route.update({
+              where: { id: route.id },
+              data: {
+                status: RouteStatus.COMPLETED,
+                completedAt: new Date(),
+              },
+            });
+            if (route.driverVehicleAssignmentId) {
+              await tx.driverVehicleAssignment.update({
+                where: { id: route.driverVehicleAssignmentId },
+                data: { isActive: true },
+              });
+            }
+            if (route.driverVehicleAssignment?.driverId) {
+              await tx.staff.update({
+                where: { id: route.driverVehicleAssignment.driverId },
+                data: { employmentStatus: DriverEmploymentStatus.ACTIVE },
+              });
+            }
+            autoCompleted = true;
+            shouldClearGps = true;
+          }
+        }
+
+        return {
+          routeId: route.id,
+          shouldClearGps,
+          shouldBroadcast: true,
+          response: {
+            success: true,
+            idempotent: false,
+            routeId: route.id,
+            routeCode: route.routeCode,
+            mode: isDeliveryMode ? 'DELIVERY_RETURN' : 'PICKUP',
+            skippedCount: incidentTargets.length,
+            autoCompleted,
+            requiredHandoverCount,
+            handedOverCount,
+            message: autoCompleted
+              ? `Đã ghi nhận dừng sự cố chuyến [${route.routeCode}]. Không có kiện nào trên xe nên chuyến đã được chốt hoàn thành và trả ${incidentTargets.length} đơn về kho điều phối lại.`
+              : `Đã ghi nhận dừng sự cố chuyến [${route.routeCode}] (${incidentTargets.length} điểm dừng lại). Vui lòng mở mã QR chuyến để kho quét đủ ${requiredHandoverCount} kiện trên xe.`,
+          },
+        };
+      },
+      { timeout: 10000 }
+    );
+
+    if (txResult.shouldClearGps) {
+      await clearRouteLiveGpsById(txResult.routeId);
+    }
+    if (txResult.shouldBroadcast) {
+      getTrackingGateway()?.broadcastRoutesUpdated();
+    }
+
+    return txResult.response;
   }
 
   /**

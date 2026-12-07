@@ -39,6 +39,7 @@ import 'widgets/map_preview_card.dart';
 import 'widgets/finish_route_card.dart';
 import 'widgets/stop_card.dart';
 import 'widgets/navigation_screen.dart';
+import 'widgets/report_incident_dialog.dart';
 import '../../navigation/navigation_engine.dart';
 import '../../navigation/route_model.dart';
 import '../../navigation/polyline_codec.dart';
@@ -685,31 +686,9 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
     }
   }
 
-  // ------ Navigation ------
   Future<void> _startNavigation() async {
-    final bool allCompleted = _driverStops.isNotEmpty &&
-        _driverStops.every((s) {
-          final isPickup = s['stopType'] == 'PICKUP' ||
-              s['title']?.toString().contains('lấy') == true ||
-              s['title']?.toString().contains('xuất') == true;
-          if (isPickup) {
-            return s['isCheckedIn'] == true ||
-                s['status'] == 'DA LAY HANG' ||
-                s['status'] == 'ĐÃ LẤY HÀNG' ||
-                s['status'] == 'LẤY THẤT BẠI' ||
-                s['status'] == 'ĐÃ HỦY' ||
-                s['status'] == 'THAT BAI' ||
-                s['status'] == 'COMPLETED';
-          }
-          return s['isCheckedIn'] == true ||
-              s['status'] == 'DA GIAO' ||
-              s['status'] == 'ĐÃ GIAO' ||
-              s['status'] == 'GIAO THẤT BẠI' ||
-              s['status'] == 'THẤT BẠI' ||
-              s['status'] == 'THAT BAI' ||
-              s['status'] == 'ĐÃ HỦY' ||
-              s['status'] == 'COMPLETED';
-        });
+    final bool allCompleted =
+        _driverStops.isNotEmpty && _driverStops.every(isStopCompletedOrStopped);
 
     final bool effectiveRouteStarted = _isRouteStarted ||
         allCompleted ||
@@ -812,6 +791,13 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
     if (_isLinehaulDriverProfile) {
       // Đối với tài xế trung chuyển: Bấm vào stop là mở trực tiếp Mã QR Chuyến xe cho kho quét
       _showShipmentQRModal();
+      return;
+    }
+
+    if (isIncidentSkippedStop(
+      stop['stopStatus']?.toString(),
+      stop['orderStatus']?.toString(),
+    )) {
       return;
     }
 
@@ -1482,6 +1468,65 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
     );
   }
 
+  Future<
+      ({
+        bool success,
+        String? message,
+        bool autoCompleted,
+        int requiredHandoverCount,
+      })> _handleReportIncidentStop(String reason) async {
+    final routeId = _activeRouteId ?? _activeRouteCode;
+    if (routeId == null || routeId.isEmpty) {
+      return (
+        success: false,
+        message: 'Không tìm thấy mã chuyến đi đang hoạt động.',
+        autoCompleted: false,
+        requiredHandoverCount: 0,
+      );
+    }
+
+    setState(() => _isDutyLoading = true);
+    final res = await DriverService.reportIncidentStop(routeId, reason: reason);
+    if (!mounted) return res;
+
+    if (res.success) {
+      if (_isNavigating) {
+        _stopNavigation();
+      }
+      if (res.autoCompleted) {
+        _awaitingHandoverRouteId = _activeRouteId;
+      }
+      _localStopProgressCache.clear();
+      setState(() => _isDutyLoading = false);
+      await _initSocketAndFetchRoutes(force: true);
+
+      if (mounted && !res.autoCompleted) {
+        AppSnackBar.show(
+          context,
+          immediateClear: true,
+          content: Row(
+            children: [
+              const Icon(Icons.qr_code_2, color: Colors.white, size: 22),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  res.message ??
+                      'Đã dừng tuyến sự cố. Vui lòng hiện mã QR chuyến để kho kiểm đếm bàn giao.',
+                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12.5),
+                ),
+              ),
+            ],
+          ),
+          backgroundColor: const Color(0xFFB45309),
+        );
+      }
+    } else {
+      setState(() => _isDutyLoading = false);
+    }
+
+    return res;
+  }
+
   // ------ Build ------
   @override
   Widget build(BuildContext context) {
@@ -1499,32 +1544,20 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
         facility: _managingFacility,
         isPickupRoute: isNavPickupRoute,
         onStopNavigation: _stopNavigation,
+        onReportIncidentStop: _handleReportIncidentStop,
       );
     }
 
-    final bool allCompleted = _driverStops.isNotEmpty &&
-        _driverStops.every((s) {
-          final isPickup = s['stopType'] == 'PICKUP' ||
-              s['title']?.toString().contains('lấy') == true ||
-              s['title']?.toString().contains('xuất') == true;
-          if (isPickup) {
-            return s['isCheckedIn'] == true ||
-                s['status'] == 'DA LAY HANG' ||
-                s['status'] == 'ĐÃ LẤY HÀNG' ||
-                s['status'] == 'LẤY THẤT BẠI' ||
-                s['status'] == 'ĐÃ HỦY' ||
-                s['status'] == 'THAT BAI' ||
-                s['status'] == 'COMPLETED';
-          }
-          return s['isCheckedIn'] == true ||
-              s['status'] == 'DA GIAO' ||
-              s['status'] == 'ĐÃ GIAO' ||
-              s['status'] == 'GIAO THẤT BẠI' ||
-              s['status'] == 'THẤT BẠI' ||
-              s['status'] == 'THAT BAI' ||
-              s['status'] == 'ĐÃ HỦY' ||
-              s['status'] == 'COMPLETED';
-        });
+    final bool allCompleted =
+        _driverStops.isNotEmpty && _driverStops.every(isStopCompletedOrStopped);
+    final bool hasIncidentStop = _driverStops.any(
+      (s) =>
+          isIncidentSkippedStop(
+            s['stopStatus']?.toString(),
+            s['orderStatus']?.toString(),
+          ) ||
+          s['status'] == kIncidentStopDisplayStatus,
+    );
 
     final bool effectiveRouteStarted = _isRouteStarted ||
         allCompleted ||
@@ -1664,6 +1697,50 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
               ),
               const SizedBox(height: 16.0),
 
+              if (!_isLinehaulDriverProfile &&
+                  !_isLinehaulRoute &&
+                  effectiveRouteStarted &&
+                  !_isRouteFinished &&
+                  !allCompleted &&
+                  (_activeRouteId != null || _activeRouteCode != null)) ...[
+                SizedBox(
+                  width: double.infinity,
+                  child: OutlinedButton.icon(
+                    onPressed: _isDutyLoading
+                        ? null
+                        : () => ReportIncidentDialog.show(
+                              context,
+                              isPickupRoute: isPickupRoute,
+                              onConfirmIncidentStop: _handleReportIncidentStop,
+                            ),
+                    icon: const Icon(
+                      Icons.report_problem_outlined,
+                      size: 18,
+                      color: AppColors.logisticsRed,
+                    ),
+                    label: const Text(
+                      'Báo sự cố & Dừng tuyến bàn giao QR',
+                      style: TextStyle(
+                        fontWeight: FontWeight.w800,
+                        fontSize: 12.5,
+                      ),
+                    ),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: AppColors.logisticsRed,
+                      backgroundColor: Colors.red.shade50,
+                      side: BorderSide(
+                        color: AppColors.logisticsRed.withValues(alpha: 0.35),
+                      ),
+                      padding: const EdgeInsets.symmetric(vertical: 11),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 16.0),
+              ],
+
               // 4. Finish Route Card (visible when all stops done = 100%)
               if (allCompleted)
                 FinishRouteCard(
@@ -1672,6 +1749,7 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
                   onFinish: _handleFinishRouteAndShift,
                   isPickupHandover: isLastMilePickupRoute,
                   isDeliveryReturnHandover: isLastMileDeliveryRoute,
+                  hasIncidentStop: hasIncidentStop,
                   handedOverCount: isLastMileDeliveryRoute
                       ? (deliveryReturnProgress?.returnedCount ?? 0)
                       : (pickupHandoverProgress?.handedOverCount ?? 0),
