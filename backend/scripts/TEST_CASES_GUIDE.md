@@ -73,6 +73,35 @@ npx tsx -e "import {PrismaClient} from '@prisma/client'; const p=new PrismaClien
 
 ---
 
+## Case 1B: Cùng Phường/Xã — 5 Đơn Tại 5 Địa Chỉ Khác Nhau (Nội bộ Bưu cục Tăng Nhơn Phú)
+
+Quy trình: `5 Điểm gửi (P. Tăng Nhơn Phú A & B)` ➔ `Bưu cục Cấp 3 (FAC-TD-TANGNHONPHU)` ➔ `5 Điểm nhận (P. Tăng Nhơn Phú A & B)` *(Không qua trung chuyển tỉnh)*
+
+### 1. Script Clear trước & Nạp data Case 1B
+
+```powershell
+cd d:\smart-logistics-platform\backend
+npm run db:clean; if ($?) { npm run db:seed-case1-5 }
+```
+
+*(Nếu chỉ muốn xóa/nạp riêng 5 đơn `ORD-C1-5-*` mà giữ các đơn khác: dùng `npm run db:clean-case1-5` hoặc chạy thẳng `npm run db:seed-case1-5` vì script tự làm mới trạng thái 5 đơn này.)*
+
+- **Script nạp**: `scripts/seed_case1_5stops_test_orders.ts`
+- **Script dọn riêng**: `scripts/clean_case1_5stops_test_orders.ts`
+- **Dữ liệu tạo ra (5 đơn `READY_FOR_PICKUP`, `PICKUP`, `COD`, `originFacilityId == destinationFacilityId == FAC-TD-TANGNHONPHU`)**:
+  - `ORD-C1-5-0001`: Lấy `29 Đường Lê Văn Việt, P. Tăng Nhơn Phú A` ➔ Giao `160 Đường Man Thiện, P. Tăng Nhơn Phú A` (*Nguyễn Thị Lan Anh* - COD `250.000đ`)
+  - `ORD-C1-5-0002`: Lấy `185 Đường Đình Phong Phú, P. Tăng Nhơn Phú B` ➔ Giao `188 Đường Lê Văn Việt, P. Tăng Nhơn Phú A` (*Trần Minh Khôi* - COD `420.000đ`)
+  - `ORD-C1-5-0003`: Lấy `12 Đường Số 182 (Khu Lã Xuân Oai), P. Tăng Nhơn Phú A` ➔ Giao `72 Đường Đình Phong Phú, P. Tăng Nhơn Phú B` (*Lê Hoàng Yến* - COD `310.000đ`)
+  - `ORD-C1-5-0004`: Lấy `4 Đường D1 (Khu CNC), P. Tăng Nhơn Phú A` ➔ Giao `99 Đường Lê Văn Việt, P. Tăng Nhơn Phú A` (*Phạm Quốc Bảo* - COD `580.000đ`)
+  - `ORD-C1-5-0005`: Lấy `50 Đường Tăng Nhơn Phú, P. Tăng Nhơn Phú B` ➔ Giao `442 Đường Lê Văn Việt, P. Tăng Nhơn Phú A` (*Vũ Thảo My* - COD `190.000đ`)
+- **Tài khoản thao tác**:
+  - Nhân viên kho (`FAC-TD-TANGNHONPHU`): `stf_tangnhonphu_1` / `SlpTest@2026`
+  - Khách gửi: `cust_thuduc_6` (hoặc `cust_thuduc_1`) / `SlpTest@2026`
+  - Shipper (`FAC-TD-TANGNHONPHU`): `shp_tangnhonphu_1`, `shp_tangnhonphu_2` / `SlpTest@2026`
+  - Quét phân loại tại kho sau khi lấy hàng: hệ thống tự gợi ý **`ZONE-W-LOCAL-DELIVERY`** *(Giao Nội Phường)* để gom tuyến giao `DELIVERY` kế tiếp tại cùng Bưu cục Tăng Nhơn Phú.
+
+---
+
 ## Case 2: Khác Phường/Xã Cùng Tỉnh/TP (Tăng Nhơn Phú ➔ Kho Tổng TP.HCM ➔ Linh Trung)
 
 Quy trình trung chuyển chuẩn 3 cấp (`3 - 2 - 3` tại `src/services/shipment.service.ts`):  
