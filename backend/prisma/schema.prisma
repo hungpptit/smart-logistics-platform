@@ -123,6 +123,24 @@ enum RemittanceStatus {
   REJECTED
 }
 
+enum BankAccountVerificationStatus {
+  PENDING_REVIEW
+  VERIFIED
+  REJECTED
+}
+
+enum CodShopSettlementStatus {
+  UNSETTLED
+  IN_SETTLEMENT
+  SETTLED_TO_SHOP
+}
+
+enum ShopSettlementStatus {
+  PENDING
+  PAID
+  CANCELLED
+}
+
 enum GatewayProvider {
   ZALOPAY
   VNPAY
@@ -339,6 +357,9 @@ model User {
   systemSettings        SystemSetting[]
   refundRequests        RefundTransaction[]  @relation("RefundRequester")
   chatConversations     ChatConversation[]
+  verifiedBankAccounts  CustomerBankAccount[] @relation("BankAccountVerifier")
+  createdShopSettlements ShopSettlement[]     @relation("SettlementCreator")
+  paidShopSettlements   ShopSettlement[]      @relation("SettlementPayer")
 
   @@map("users")
 }
@@ -393,9 +414,11 @@ model Customer {
   taxCode      String?        @map("tax_code") @db.VarChar(30)
   createdAt    DateTime       @default(now()) @map("created_at") @db.Timestamptz
 
-  user         User           @relation(fields: [userId], references: [id], onDelete: Cascade)
-  addresses    CustomerAddress[]
-  orders       Order[]
+  user            User                  @relation(fields: [userId], references: [id], onDelete: Cascade)
+  addresses       CustomerAddress[]
+  orders          Order[]
+  bankAccounts    CustomerBankAccount[]
+  shopSettlements ShopSettlement[]
 
   @@index([email], name: "idx_customer_email")
   @@map("customers")
@@ -656,23 +679,28 @@ model OrderPayment {
   paymentStatus               PaymentStatus         @default(UNPAID) @map("payment_status")
   shippingPaymentStatus       PaymentStatus         @default(UNPAID) @map("shipping_payment_status")
   codCollectionStatus         CodCollectionStatus   @default(NOT_APPLICABLE) @map("cod_collection_status")
-  codCollectionSource         CashCollectionSource  @default(DRIVER_INPUT) @map("cod_collection_source")
-  shippingCollectionSource    CashCollectionSource  @default(DRIVER_INPUT) @map("shipping_collection_source")
-  version                     Int                   @default(0)
-  createdAt                   DateTime              @default(now()) @map("created_at") @db.Timestamptz
-  updatedAt                   DateTime              @updatedAt @map("updated_at") @db.Timestamptz
+  codCollectionSource         CashCollectionSource     @default(DRIVER_INPUT) @map("cod_collection_source")
+  shippingCollectionSource    CashCollectionSource     @default(DRIVER_INPUT) @map("shipping_collection_source")
+  shopSettlementStatus        CodShopSettlementStatus  @default(UNSETTLED) @map("shop_settlement_status")
+  shopSettlementId            String?                  @map("shop_settlement_id") @db.Uuid
+  version                     Int                      @default(0)
+  createdAt                   DateTime                 @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt                   DateTime                 @updatedAt @map("updated_at") @db.Timestamptz
 
   order                       Order                 @relation(fields: [orderId], references: [id], onDelete: Restrict)
   remittance                  CodRemittance?        @relation(fields: [remittanceId], references: [id], onDelete: SetNull)
   shippingRemittance          CodRemittance?        @relation("ShippingRemittances", fields: [shippingRemittanceId], references: [id], onDelete: SetNull)
+  shopSettlement              ShopSettlement?       @relation(fields: [shopSettlementId], references: [id], onDelete: SetNull)
   codCollectedByDriver        Staff?                @relation("DriverCodCollections", fields: [codCollectedByDriverId], references: [id], onDelete: SetNull)
   shippingCollectedByDriver   Staff?                @relation("DriverShippingCollections", fields: [shippingCollectedByDriverId], references: [id], onDelete: SetNull)
   remittanceItems             CodRemittanceItem[]
+  shopSettlementItems         ShopSettlementItem[]
   transactions                PaymentTransaction[]
   audits                      OrderPaymentAudit[]
 
   @@index([codCollectionStatus, remittanceId], name: "idx_order_payments_cod_remittance")
   @@index([shippingCollectionStatus, shippingRemittanceId], name: "idx_order_payments_shipping_remittance")
+  @@index([shopSettlementStatus, shopSettlementId], name: "idx_order_payments_shop_settlement")
   @@index([codCollectedByDriverId], name: "idx_order_payments_cod_driver")
   @@index([shippingCollectedByDriverId], name: "idx_order_payments_ship_driver")
   @@map("order_payments")
@@ -803,6 +831,89 @@ model CodRemittanceItem {
   @@index([remittanceId], name: "idx_remit_items_remittance")
   @@index([orderPaymentId], name: "idx_remit_items_payment")
   @@map("cod_remittance_items")
+}
+
+model CustomerBankAccount {
+  id                  String                        @id @default(uuid()) @db.Uuid
+  customerId          String                        @map("customer_id") @db.Uuid
+  bankCode            String                        @map("bank_code") @db.VarChar(30)
+  bankName            String                        @map("bank_name") @db.VarChar(120)
+  accountNumber       String                        @map("account_number") @db.VarChar(40)
+  accountHolder       String                        @map("account_holder") @db.VarChar(150)
+  branchName          String?                       @map("branch_name") @db.VarChar(120)
+  isDefault           Boolean                       @default(false) @map("is_default")
+  verificationStatus  BankAccountVerificationStatus @default(PENDING_REVIEW) @map("verification_status")
+  nameMatchesCustomer Boolean                       @default(false) @map("name_matches_customer")
+  verifiedByUserId    String?                       @map("verified_by_user_id") @db.Uuid
+  verifiedAt          DateTime?                     @map("verified_at") @db.Timestamptz
+  rejectReason        String?                       @map("reject_reason") @db.Text
+  createdAt           DateTime                      @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt           DateTime                      @updatedAt @map("updated_at") @db.Timestamptz
+
+  customer    Customer         @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  verifiedBy  User?            @relation("BankAccountVerifier", fields: [verifiedByUserId], references: [id], onDelete: SetNull)
+  settlements ShopSettlement[]
+
+  @@unique([customerId, bankCode, accountNumber], name: "uq_customer_bank_account")
+  @@index([customerId, verificationStatus], name: "idx_customer_bank_status")
+  @@map("customer_bank_accounts")
+}
+
+model ShopSettlement {
+  id                     String               @id @default(uuid()) @db.Uuid
+  code                   String               @unique @db.VarChar(50)
+  customerId             String               @map("customer_id") @db.Uuid
+  bankAccountId          String?              @map("bank_account_id") @db.Uuid
+  bankCodeSnapshot       String               @map("bank_code_snapshot") @db.VarChar(30)
+  bankNameSnapshot       String               @map("bank_name_snapshot") @db.VarChar(120)
+  accountNumberSnapshot  String               @map("account_number_snapshot") @db.VarChar(40)
+  accountHolderSnapshot  String               @map("account_holder_snapshot") @db.VarChar(150)
+  grossCodAmount         Decimal              @map("gross_cod_amount") @db.Decimal(12, 2)
+  deductedShippingAmount Decimal              @default(0) @map("deducted_shipping_amount") @db.Decimal(12, 2)
+  carryForwardInAmount   Decimal              @default(0) @map("carry_forward_in_amount") @db.Decimal(12, 2)
+  carryForwardOutAmount  Decimal              @default(0) @map("carry_forward_out_amount") @db.Decimal(12, 2)
+  adjustmentAmount       Decimal              @default(0) @map("adjustment_amount") @db.Decimal(12, 2)
+  netPayoutAmount        Decimal              @map("net_payout_amount") @db.Decimal(12, 2)
+  status                 ShopSettlementStatus @default(PENDING)
+  bankTransferRef        String?              @map("bank_transfer_ref") @db.VarChar(100)
+  note                   String?              @db.Text
+  cancelReason           String?              @map("cancel_reason") @db.Text
+  createdByUserId        String               @map("created_by_user_id") @db.Uuid
+  paidByUserId           String?              @map("paid_by_user_id") @db.Uuid
+  paidAt                 DateTime?            @map("paid_at") @db.Timestamptz
+  cancelledAt            DateTime?            @map("cancelled_at") @db.Timestamptz
+  createdAt              DateTime             @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt              DateTime             @updatedAt @map("updated_at") @db.Timestamptz
+
+  customer      Customer             @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  bankAccount   CustomerBankAccount? @relation(fields: [bankAccountId], references: [id], onDelete: SetNull)
+  createdBy     User                 @relation("SettlementCreator", fields: [createdByUserId], references: [id], onDelete: Restrict)
+  paidBy        User?                @relation("SettlementPayer", fields: [paidByUserId], references: [id], onDelete: SetNull)
+  orderPayments OrderPayment[]
+  items         ShopSettlementItem[]
+
+  @@index([customerId, status], name: "idx_shop_settlement_customer_status")
+  @@index([status, createdAt], name: "idx_shop_settlement_status_created")
+  @@map("shop_settlements")
+}
+
+model ShopSettlementItem {
+  id                     String         @id @default(uuid()) @db.Uuid
+  settlementId           String         @map("settlement_id") @db.Uuid
+  orderPaymentId         String         @map("order_payment_id") @db.Uuid
+  grossCodAmount         Decimal        @map("gross_cod_amount") @db.Decimal(12, 2)
+  deductedShippingAmount Decimal        @default(0) @map("deducted_shipping_amount") @db.Decimal(12, 2)
+  netAmount              Decimal        @map("net_amount") @db.Decimal(12, 2)
+  deliveredAt            DateTime?      @map("delivered_at") @db.Timestamptz
+  isActive               Boolean        @default(true) @map("is_active")
+  createdAt              DateTime       @default(now()) @map("created_at") @db.Timestamptz
+
+  settlement   ShopSettlement @relation(fields: [settlementId], references: [id], onDelete: Cascade)
+  orderPayment OrderPayment   @relation(fields: [orderPaymentId], references: [id], onDelete: Restrict)
+
+  @@index([settlementId], name: "idx_shop_settlement_items_settlement")
+  @@index([orderPaymentId, isActive], name: "idx_shop_settlement_items_payment")
+  @@map("shop_settlement_items")
 }
 
 model OrderStatusHistory {

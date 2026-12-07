@@ -420,6 +420,10 @@ export class ShipmentService {
             const inboundReason = `Đã nhập kho thành công tại ${facName}`;
 
             for (const sp of shipmentPackages) {
+              const alreadySortedAtTargetFacility =
+                sp.package.currentFacilityId === targetFacilityId &&
+                Boolean(sp.package.currentZoneId);
+
               await tx.order.update({
                 where: { id: sp.package.orderId },
                 data: { status: orderSyncMeta.orderStatus },
@@ -429,7 +433,9 @@ export class ShipmentService {
                 where: { id: sp.package.id },
                 data: {
                   currentFacilityId: targetFacilityId,
-                  currentZoneId: receivingZone?.id || sp.package.currentZoneId,
+                  currentZoneId: alreadySortedAtTargetFacility
+                    ? sp.package.currentZoneId
+                    : (receivingZone?.id || sp.package.currentZoneId),
                 },
               });
 
@@ -452,14 +458,16 @@ export class ShipmentService {
                 });
               }
 
-              await tx.orderStatusHistory.create({
-                data: {
-                  orderId: sp.package.orderId,
-                  status: orderSyncMeta.orderStatus,
-                  changedByUserId: userId,
-                  reason: inboundReason,
-                },
-              });
+              if (!alreadySortedAtTargetFacility) {
+                await tx.orderStatusHistory.create({
+                  data: {
+                    orderId: sp.package.orderId,
+                    status: orderSyncMeta.orderStatus,
+                    changedByUserId: userId,
+                    reason: inboundReason,
+                  },
+                });
+              }
             }
           }
 

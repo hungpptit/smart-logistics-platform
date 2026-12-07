@@ -29,7 +29,9 @@ app.get('/health', (req: Request, res: Response) => {
 
 app.post('/api/v1/ai/optimize', async (req: Request, res: Response) => {
   try {
-    const { orders, facilityLocation, k, returnToHub, includeStartFromHub, routeType } = req.body;
+    const { orders, facilityLocation, k, returnToHub, includeStartFromHub, routeType, startTime: startTimeInput } = req.body;
+    const parsedStartTime = startTimeInput ? new Date(startTimeInput) : new Date();
+    const effectiveStartTime = Number.isNaN(parsedStartTime.getTime()) ? new Date() : parsedStartTime;
 
     if (!orders || !Array.isArray(orders) || orders.length === 0) {
       return res.status(400).json({
@@ -72,7 +74,7 @@ app.post('/api/v1/ai/optimize', async (req: Request, res: Response) => {
       const res = await vrpService.optimizeRouteWithMetrics(
         cluster.orders,
         facilityLocation,
-        new Date(),
+        effectiveStartTime,
         clusterFlags.returnToHub,
         undefined,
         clusterFlags.includeStartFromHub

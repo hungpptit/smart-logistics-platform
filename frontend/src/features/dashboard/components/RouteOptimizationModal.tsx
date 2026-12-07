@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { X, Cpu, Bot, Sliders, CheckCircle2, Loader2, Sparkles, MapPin, ChevronDown, ChevronUp, ShieldCheck, RotateCcw, AlertTriangle, Eye } from 'lucide-react';
+import { X, Cpu, Bot, Sliders, CheckCircle2, Loader2, Sparkles, MapPin, RotateCcw, AlertTriangle, Eye } from 'lucide-react';
 import { CONFIG } from '../../../config';
 
 interface RouteOptimizationModalProps {
@@ -12,6 +12,8 @@ interface RouteOptimizationModalProps {
   isAdmin?: boolean;
   initialRouteType?: 'ALL' | 'PICKUP' | 'DELIVERY';
 }
+
+const getVnHourNow = (): number => new Date(Date.now() + 7 * 60 * 60 * 1000).getUTCHours();
 
 export const RouteOptimizationModal: React.FC<RouteOptimizationModalProps> = ({
   isOpen,
@@ -27,13 +29,16 @@ export const RouteOptimizationModal: React.FC<RouteOptimizationModalProps> = ({
   const [routeType, setRouteType] = useState<'ALL' | 'PICKUP' | 'DELIVERY'>(
     initialRouteType === 'ALL' ? 'DELIVERY' : initialRouteType
   );
+  const [isMorningExpired, setIsMorningExpired] = useState(() => getVnHourNow() >= 12);
+  const [pickupShift, setPickupShift] = useState<'MORNING' | 'AFTERNOON'>(() =>
+    getVnHourNow() >= 12 ? 'AFTERNOON' : 'MORNING'
+  );
   const [populationSize, setPopulationSize] = useState('100');
   const [generations, setGenerations] = useState('200');
   const [mutationRate, setMutationRate] = useState('0.15');
   const [crossoverRate, setCrossoverRate] = useState('0.80');
   const [clusterRadius, setClusterRadius] = useState('5000');
   const [maxStops, setMaxStops] = useState('45');
-  const [showAdvancedParams, setShowAdvancedParams] = useState(isAdmin);
 
   const [calculating, setCalculating] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -58,9 +63,12 @@ export const RouteOptimizationModal: React.FC<RouteOptimizationModalProps> = ({
   // Reset state when opening
   React.useEffect(() => {
     if (isOpen) {
+      const morningPassed = getVnHourNow() >= 12;
       setPreviewResult(null);
       setError(null);
       setExpandedRouteIndex(null);
+      setIsMorningExpired(morningPassed);
+      setPickupShift(morningPassed ? 'AFTERNOON' : 'MORNING');
     }
   }, [isOpen]);
 
@@ -86,6 +94,7 @@ export const RouteOptimizationModal: React.FC<RouteOptimizationModalProps> = ({
         body: JSON.stringify({
           facilityId: selectedFacilityId,
           routeType,
+          ...(routeType === 'PICKUP' ? { pickupShift } : {}),
           preview: true,
           ...(isAdmin ? {
             params: {
@@ -135,6 +144,7 @@ export const RouteOptimizationModal: React.FC<RouteOptimizationModalProps> = ({
         body: JSON.stringify({
           facilityId: selectedFacilityId,
           routeType,
+          ...(routeType === 'PICKUP' ? { pickupShift } : {}),
           preview: false,
           ...(isAdmin ? {
             params: {
@@ -259,7 +269,11 @@ export const RouteOptimizationModal: React.FC<RouteOptimizationModalProps> = ({
 
               <button
                 type="button"
-                onClick={() => setRouteType('PICKUP')}
+                onClick={() => {
+                  setRouteType('PICKUP');
+                  setPreviewResult(null);
+                  setError(null);
+                }}
                 className={`p-3 rounded-lg border text-left flex flex-col justify-between transition-all cursor-pointer ${routeType === 'PICKUP'
                   ? 'border-amber-600 bg-amber-50/90 text-amber-950 ring-2 ring-amber-500/20 font-bold'
                   : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
@@ -270,13 +284,17 @@ export const RouteOptimizationModal: React.FC<RouteOptimizationModalProps> = ({
                   {routeType === 'PICKUP' && <CheckCircle2 size={16} className="text-amber-600 shrink-0" />}
                 </div>
                 <p className="text-[10px] text-slate-500 font-normal mt-1 leading-relaxed">
-                  Chỉ gom các đơn Khách/Shop đã báo Sẵn sàng lấy hàng.
+                  Gom đơn Sẵn sàng lấy hàng (lấy luôn cả hẹn ca sau/ngày mai) và đơn Đã tạo tới/quá ca hôm nay; loại trừ đơn tự mang ra kho.
                 </p>
               </button>
 
               <button
                 type="button"
-                onClick={() => setRouteType('DELIVERY')}
+                onClick={() => {
+                  setRouteType('DELIVERY');
+                  setPreviewResult(null);
+                  setError(null);
+                }}
                 className={`p-3 rounded-lg border text-left flex flex-col justify-between transition-all cursor-pointer ${routeType === 'DELIVERY'
                   ? 'border-emerald-600 bg-emerald-50/90 text-emerald-950 ring-2 ring-emerald-500/20 font-bold'
                   : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
@@ -291,39 +309,87 @@ export const RouteOptimizationModal: React.FC<RouteOptimizationModalProps> = ({
                 </p>
               </button>
             </div>
+
+            {routeType === 'PICKUP' && (
+              <div className="pt-2 border-t border-slate-200/80 space-y-2">
+                <div className="flex items-center justify-between text-[11px]">
+                  <span className="font-bold text-slate-700 uppercase tracking-wider">
+                    Chọn Ca Lấy Hàng Hôm Nay ({new Date().toLocaleDateString('vi-VN')})
+                  </span>
+                  <span className="text-[10px] text-slate-500">
+                    Đơn ca khác &amp; ngày mai chưa đưa vào AI
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <button
+                    type="button"
+                    disabled={isMorningExpired}
+                    onClick={() => {
+                      if (isMorningExpired) return;
+                      setPickupShift('MORNING');
+                      setPreviewResult(null);
+                      setError(null);
+                    }}
+                    className={`px-3 py-2 rounded-lg border text-left transition-all ${
+                      isMorningExpired
+                        ? 'border-slate-200 bg-slate-100 text-slate-400 cursor-not-allowed opacity-65'
+                        : pickupShift === 'MORNING'
+                          ? 'border-amber-600 bg-amber-100/70 text-amber-950 ring-1 ring-amber-500/30 font-bold cursor-pointer'
+                          : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50 cursor-pointer'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between text-xs">
+                      <span>Ca Sáng (10:30 - 12:00)</span>
+                      {!isMorningExpired && pickupShift === 'MORNING' && (
+                        <CheckCircle2 size={14} className="text-amber-600 shrink-0" />
+                      )}
+                    </div>
+                    <p className="text-[10px] font-normal mt-0.5 text-slate-500">
+                      {isMorningExpired
+                        ? 'Đã qua 12:00 · Đơn sót tự gom bù vào Ca Chiều'
+                        : 'Chỉ gom đơn Ca Sáng hôm nay'}
+                    </p>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPickupShift('AFTERNOON');
+                      setPreviewResult(null);
+                      setError(null);
+                    }}
+                    className={`px-3 py-2 rounded-lg border text-left transition-all cursor-pointer ${
+                      pickupShift === 'AFTERNOON'
+                        ? 'border-sky-600 bg-sky-100/70 text-sky-950 ring-1 ring-sky-500/30 font-bold'
+                        : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between text-xs">
+                      <span>Ca Chiều (16:00 - 18:00)</span>
+                      {pickupShift === 'AFTERNOON' && <CheckCircle2 size={14} className="text-sky-600 shrink-0" />}
+                    </div>
+                    <p className="text-[10px] font-normal mt-0.5 text-slate-500">
+                      {isMorningExpired
+                        ? 'Gồm Ca Chiều + đơn miss Ca Sáng (nếu có)'
+                        : 'Tách riêng Ca Chiều (chưa gộp Ca Sáng)'}
+                    </p>
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
 
-          {/* Staff Info Banner vs Admin Param Controls */}
-          {!isAdmin ? (
-            <div className="bg-blue-50/80 border border-blue-200 rounded-lg p-4 space-y-2">
-              <div className="flex items-center gap-2 text-blue-900 font-bold text-xs uppercase tracking-wider">
-                <ShieldCheck size={16} className="text-blue-600" />
-                <span>Tham số Thuật toán AI Hệ thống (System Default)</span>
+          {/* Admin Param Controls (Hidden for Staff) */}
+          {isAdmin && (
+            <>
+              <div className="flex justify-between items-center">
+                <h4 className="text-xs font-bold text-slate-800 uppercase tracking-wider flex items-center gap-2">
+                  <Sliders size={14} className="text-[#bc0100]" /> 2. Tinh chỉnh Tham số AI GA & K-Means (Chỉ dành cho Admin)
+                </h4>
+                <span className="text-[10px] bg-amber-100 text-amber-800 font-bold px-2 py-0.5 rounded">Quyền Admin</span>
               </div>
-              <p className="text-[11px] text-blue-800 leading-relaxed">
-                Hệ thống tự động áp dụng bộ tham số AI tiêu chuẩn do Ban Quản Trị cấu hình (Quần thể GA: 100, Số thế hệ: 200, Bán kính K-Means: 5km, Max Stops: 45). Bạn chỉ cần chọn Bưu cục và bấm <strong>"Kích hoạt Tối ưu hóa ngay"</strong>.
-              </p>
-              <button
-                type="button"
-                onClick={() => setShowAdvancedParams(!showAdvancedParams)}
-                className="mt-2 text-[10px] font-bold text-blue-700 hover:text-blue-900 flex items-center gap-1 cursor-pointer"
-              >
-                {showAdvancedParams ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
-                <span>{showAdvancedParams ? 'Ẩn chi tiết tham số GA' : 'Xem chi tiết tham số GA hệ thống'}</span>
-              </button>
-            </div>
-          ) : (
-            <div className="flex justify-between items-center">
-              <h4 className="text-xs font-bold text-slate-800 uppercase tracking-wider flex items-center gap-2">
-                <Sliders size={14} className="text-[#bc0100]" /> 2. Tinh chỉnh Tham số AI GA & K-Means (Chỉ dành cho Admin)
-              </h4>
-              <span className="text-[10px] bg-amber-100 text-amber-800 font-bold px-2 py-0.5 rounded">Quyền Admin</span>
-            </div>
-          )}
 
-          {/* GA & K-Means Parameters Config */}
-          {showAdvancedParams && (
-            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4 border-t border-slate-200 pt-4">
+              {/* GA & K-Means Parameters Config */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4 border-t border-slate-200 pt-4">
               {/* Population Size */}
               <div className="bg-white border border-slate-200 rounded-lg p-3 space-y-1 hover:border-slate-400 transition-colors">
                 <div className="flex justify-between items-center">
@@ -419,7 +485,8 @@ export const RouteOptimizationModal: React.FC<RouteOptimizationModalProps> = ({
                 />
                 <p className="text-[9px] text-slate-400">Giới hạn điểm dừng cho 1 xe</p>
               </div>
-            </div>
+              </div>
+            </>
           )}
 
           {/* Preview Section if results are calculated */}
@@ -462,11 +529,26 @@ export const RouteOptimizationModal: React.FC<RouteOptimizationModalProps> = ({
 
                   return (
                     <div key={rt.id || idx} className="bg-white border border-indigo-200 rounded-lg p-3.5 text-xs space-y-2 shadow-sm hover:border-indigo-400 transition-all">
-                      <div className="flex justify-between items-center">
+                      <div className="flex justify-between items-center gap-2">
                         <span className="font-extrabold text-indigo-950 font-mono text-sm">{rt.routeCode || `AI-TUYẾN ${idx + 1}`}</span>
-                        <span className="text-[10px] font-bold text-white bg-indigo-600 px-2 py-0.5 rounded-full">
-                          {stopsCount} điểm dừng
-                        </span>
+                        <div className="flex items-center gap-1.5 flex-wrap justify-end">
+                          {rt.pickupShiftLabel && (
+                            <span
+                              className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
+                                rt.pickupShift === 'MORNING'
+                                  ? 'bg-amber-50 text-amber-800 border-amber-300'
+                                  : rt.pickupShift === 'AFTERNOON'
+                                    ? 'bg-sky-50 text-sky-800 border-sky-300'
+                                    : 'bg-slate-100 text-slate-700 border-slate-300'
+                              }`}
+                            >
+                              {rt.pickupShiftLabel}
+                            </span>
+                          )}
+                          <span className="text-[10px] font-bold text-white bg-indigo-600 px-2 py-0.5 rounded-full">
+                            {stopsCount} điểm dừng
+                          </span>
+                        </div>
                       </div>
 
                       <div className="bg-slate-50 rounded p-2 text-[11px] space-y-0.5 border border-slate-100">

@@ -3,6 +3,7 @@ import {
   OrderStatus,
   Prisma,
   PrismaClient,
+  RefundStatus,
   RemittanceStatus,
   TransactionStatus,
   TransactionType,
@@ -21,22 +22,30 @@ const BLOCKING_FAILURE_CODES = new Set([
 export interface SettleableOrderPaymentLike {
   finalCodAmount: Prisma.Decimal | number | string;
   codCollectionStatus: CodCollectionStatus;
+  order?: { status: OrderStatus } | null;
   remittance?: { status: RemittanceStatus } | null;
   transactions?: Array<{
     transactionType: TransactionType;
     transactionStatus: TransactionStatus;
     paidAt: Date | null;
     failureCode?: string | null;
+    refunds?: Array<{ refundStatus: RefundStatus }>;
   }>;
 }
 
 /**
  * Kiểm tra OrderPayment đã đủ điều kiện thanh toán COD cho Shop (Phase C / Report) hay chưa.
+ * - Nếu có kèm order thì trạng thái đơn bắt buộc phải là DELIVERED
  * - Có COD > 0 và codCollectionStatus === REMITTED
  * - Không dính cờ NEED_REFUND / NEED_REVIEW / NEED_CASH_REFUND / UNKNOWN_TRANSACTION
+ * - Không có RefundTransaction (PENDING/SUCCESS) trên giao dịch COD_COLLECTION
  * - Đã có phiếu nộp tiền CONFIRMED hoặc giao dịch online COD_COLLECTION SUCCESS có paidAt
  */
 export function isCodSettleable(orderPayment: SettleableOrderPaymentLike): boolean {
+  if (orderPayment.order && orderPayment.order.status !== OrderStatus.DELIVERED) {
+    return false;
+  }
+
   const finalCod = new Prisma.Decimal(orderPayment.finalCodAmount ?? 0);
   if (finalCod.lte(0)) {
     return false;
@@ -51,6 +60,21 @@ export function isCodSettleable(orderPayment: SettleableOrderPaymentLike): boole
     (tx) => Boolean(tx.failureCode && BLOCKING_FAILURE_CODES.has(tx.failureCode))
   );
   if (hasBlockingIssue) {
+    return false;
+  }
+
+  const hasRefundedCodCollection = transactions.some(
+    (tx) =>
+      tx.transactionType === TransactionType.COD_COLLECTION &&
+      Boolean(
+        tx.refunds?.some(
+          (r) =>
+            r.refundStatus === RefundStatus.PENDING ||
+            r.refundStatus === RefundStatus.SUCCESS
+        )
+      )
+  );
+  if (hasRefundedCodCollection) {
     return false;
   }
 

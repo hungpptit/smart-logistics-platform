@@ -8,6 +8,12 @@ import {
   ConfirmRemittanceDto,
   RejectRemittanceDto,
 } from '../dtos/cod.dto';
+import { settlementController } from '../controllers/settlement.controller';
+import {
+  CancelSettlementDto,
+  ConfirmSettlementPaidDto,
+  CreateShopSettlementDto,
+} from '../dtos/settlement.dto';
 
 const router = Router();
 const codController = new CodController();
@@ -424,6 +430,55 @@ router.get(
   '/report',
   requireRoles(['ADMIN']),
   codController.getCodReport
+);
+
+// ==========================================
+// PHASE C: ĐỐI SOÁT TRẢ TIỀN COD VỀ CHO SHOP (SETTLED_TO_SHOP)
+// ==========================================
+
+router.get(
+  '/settlements/my',
+  requireRoles(['CUSTOMER']),
+  settlementController.getCustomerOverview
+);
+
+router.get(
+  '/settlements/ready',
+  requireRoles(['ADMIN']),
+  settlementController.getReadyToSettle
+);
+
+router.post(
+  '/settlements',
+  requireRoles(['ADMIN']),
+  validationMiddleware(CreateShopSettlementDto),
+  settlementController.createSettlement
+);
+
+router.get(
+  '/settlements',
+  requireRoles(['ADMIN', 'CUSTOMER']),
+  settlementController.getSettlements
+);
+
+router.get(
+  '/settlements/:id',
+  requireRoles(['ADMIN', 'CUSTOMER']),
+  settlementController.getSettlementById
+);
+
+router.patch(
+  '/settlements/:id/pay',
+  requireRoles(['ADMIN']),
+  validationMiddleware(ConfirmSettlementPaidDto),
+  settlementController.confirmSettlementPaid
+);
+
+router.patch(
+  '/settlements/:id/cancel',
+  requireRoles(['ADMIN']),
+  validationMiddleware(CancelSettlementDto),
+  settlementController.cancelSettlement
 );
 
 export default router;

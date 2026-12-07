@@ -713,7 +713,7 @@ class _CreateOrderTabState extends State<CreateOrderTab> {
 
     final now = DateTime.now();
     final pickupDate = _pickupDateOption == 'TOMORROW' ? now.add(const Duration(days: 1)) : now;
-    final pickupHour = _pickupShiftOption == 'AFTERNOON' ? 14 : 9;
+    final pickupHour = _pickupShiftOption == 'AFTERNOON' ? 17 : 11;
     final scheduledPickupAt = DateTime(pickupDate.year, pickupDate.month, pickupDate.day, pickupHour, 0).toIso8601String();
 
     final Map<String, dynamic> payload = {
@@ -771,7 +771,7 @@ class _CreateOrderTabState extends State<CreateOrderTab> {
     if (result['success'] == true && result['data'] != null) {
       final orderData = result['data'];
       final String generatedOrderCode = orderData['orderCode'] ?? orderData['trackingCode'] ?? orderData['id'] ?? 'ORD-SLP';
-      final String pickupTimeStr = 'Hẹn lấy hàng: ${_pickupDateOption == 'TOMORROW' ? 'Ngày mai' : 'Hôm nay'} ca ${_pickupShiftOption == 'AFTERNOON' ? 'Chiều (13:00 - 18:00)' : 'Sáng (08:00 - 12:00)'}';
+      final String pickupTimeStr = 'Hẹn lấy hàng: ${_pickupDateOption == 'TOMORROW' ? 'Ngày mai' : 'Hôm nay'} ca ${_pickupShiftOption == 'AFTERNOON' ? 'Chiều (16:00 - 18:00)' : 'Sáng (10:30 - 12:00)'}';
 
       showDialog(
         context: context,
@@ -1827,8 +1827,8 @@ class _CreateOrderTabState extends State<CreateOrderTab> {
                                       border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
                                     ),
                                     items: const [
-                                      DropdownMenuItem(value: 'MORNING', child: Text('Ca Sáng (08h - 12h)', style: TextStyle(fontSize: 11))),
-                                      DropdownMenuItem(value: 'AFTERNOON', child: Text('Ca Chiều (13h - 18h)', style: TextStyle(fontSize: 11))),
+                                      DropdownMenuItem(value: 'MORNING', child: Text('Ca Sáng (10:30 - 12:00)', style: TextStyle(fontSize: 11))),
+                                      DropdownMenuItem(value: 'AFTERNOON', child: Text('Ca Chiều (16:00 - 18:00)', style: TextStyle(fontSize: 11))),
                                     ],
                                     onChanged: (val) {
                                       if (val != null) setState(() => _pickupShiftOption = val);

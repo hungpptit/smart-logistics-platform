@@ -8,6 +8,7 @@ import { FacilityTab } from '../FacilityTab';
 import { SystemConfigTab } from './SystemConfigTab';
 import { AnalyticsTab } from './AnalyticsTab';
 import { CodReportTab } from './CodReportTab';
+import { ShopSettlementTab } from './ShopSettlementTab';
 import { DriverTab } from '../DriverTab';
 import { VehicleTab } from '../VehicleTab';
 import { StaffTab } from '../StaffTab';
@@ -31,6 +32,14 @@ export const AdminRoleDashboard: React.FC<AdminRoleDashboardProps> = ({ onBackTo
       label: 'Báo cáo COD',
       icon: Banknote,
       component: CodReportTab,
+      allowed: true,
+      hideShellHeader: true,
+    },
+    {
+      id: 'shop-settlements',
+      label: 'Đối soát trả Shop',
+      icon: Banknote,
+      component: ShopSettlementTab,
       allowed: true,
       hideShellHeader: true,
     },

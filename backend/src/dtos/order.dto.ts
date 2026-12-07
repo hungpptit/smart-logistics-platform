@@ -165,6 +165,10 @@ export class UpdateOrderStatusDto {
   reason?: string;
 
   @IsOptional()
+  @IsString({ message: 'Lịch hẹn lấy hàng phải là chuỗi thời gian ISO hợp lệ' })
+  scheduledPickupAt?: string;
+
+  @IsOptional()
   @IsNumber({}, { message: 'Số tiền COD thực thu phải là số' })
   actualCodCollected?: number;
 
