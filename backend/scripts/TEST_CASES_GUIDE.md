@@ -92,7 +92,7 @@ npm run db:clean; if ($?) { npm run db:seed-case1-5 }
   - `ORD-C1-5-0001`: Lấy `29 Đường Lê Văn Việt, P. Tăng Nhơn Phú A` ➔ Giao `160 Đường Man Thiện, P. Tăng Nhơn Phú A` (*Nguyễn Thị Lan Anh* - COD `250.000đ`)
   - `ORD-C1-5-0002`: Lấy `185 Đường Đình Phong Phú, P. Tăng Nhơn Phú B` ➔ Giao `188 Đường Lê Văn Việt, P. Tăng Nhơn Phú A` (*Trần Minh Khôi* - COD `420.000đ`)
   - `ORD-C1-5-0003`: Lấy `12 Đường Số 182 (Khu Lã Xuân Oai), P. Tăng Nhơn Phú A` ➔ Giao `72 Đường Đình Phong Phú, P. Tăng Nhơn Phú B` (*Lê Hoàng Yến* - COD `310.000đ`)
-  - `ORD-C1-5-0004`: Lấy `4 Đường D1 (Khu CNC), P. Tăng Nhơn Phú A` ➔ Giao `99 Đường Lê Văn Việt, P. Tăng Nhơn Phú A` (*Phạm Quốc Bảo* - COD `580.000đ`)
+  - `ORD-C1-5-0004`: Lấy `210 Đường Man Thiện, P. Tăng Nhơn Phú A` ➔ Giao `99 Đường Lê Văn Việt, P. Tăng Nhơn Phú A` (*Phạm Quốc Bảo* - COD `580.000đ`)
   - `ORD-C1-5-0005`: Lấy `50 Đường Tăng Nhơn Phú, P. Tăng Nhơn Phú B` ➔ Giao `442 Đường Lê Văn Việt, P. Tăng Nhơn Phú A` (*Vũ Thảo My* - COD `190.000đ`)
 - **Tài khoản thao tác**:
   - Nhân viên kho (`FAC-TD-TANGNHONPHU`): `stf_tangnhonphu_1` / `SlpTest@2026`
