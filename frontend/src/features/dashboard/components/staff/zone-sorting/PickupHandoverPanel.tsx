@@ -43,6 +43,37 @@ export const PICKUP_WAITING_INITIAL_STATUSES = new Set<string>([
   'READY_FOR_PICKUP',
 ]);
 
+/**
+ * Kiểm tra điểm dừng bị bỏ qua do sự cố tài xế/xe (`SKIPPED` nhưng đơn không phải `CANCELLED`).
+ *
+ * Lưu ý đồng bộ 3 tầng — Mọi thay đổi quy tắc phải cập nhật đồng bộ cùng bảng truth-table tại:
+ * - Backend: `backend/src/utils/pickup-handover.util.ts` (`isIncidentSkippedStop`)
+ * - Mobile:  `mobile/lib/screens/driver/mappers/driver_route_mapper.dart` (`isIncidentSkippedStop`)
+ */
+export function isIncidentSkippedStop(
+  stopStatus?: string | null,
+  orderStatus?: string | null
+): boolean {
+  const normalizedStop = String(stopStatus || '').trim().toUpperCase();
+  if (normalizedStop !== 'SKIPPED') return false;
+  const normalizedOrder = String(orderStatus || '').trim().toUpperCase();
+  return normalizedOrder !== 'CANCELLED';
+}
+
+export function isDeliveryReturnCompletedItem(item: {
+  status: string;
+  stopStatus: string;
+}): boolean {
+  if (item.status === 'RETURNED') return true;
+  if (item.stopStatus !== 'DEPARTED') return false;
+  return (
+    item.status === 'DELIVERY_FAILED' ||
+    item.status === 'RETURNING' ||
+    item.status === 'AT_HUB' ||
+    item.status === 'READY_FOR_DISPATCH'
+  );
+}
+
 export interface PickupHandoverOrderItem {
   stopId: string;
   orderId: string;
@@ -111,7 +142,9 @@ export function extractActivePickupRoutes(rawRoutes: any[]): PickupHandoverRoute
       });
 
       const isPickupExempt = (item: PickupHandoverOrderItem) =>
-        item.stopStatus === 'FAILED' || EXEMPT_PICKUP_ORDER_STATUSES.has(item.status);
+        item.stopStatus === 'FAILED' ||
+        isIncidentSkippedStop(item.stopStatus, item.status) ||
+        EXEMPT_PICKUP_ORDER_STATUSES.has(item.status);
 
       const exemptOrders = items.filter(isPickupExempt);
       const requiredOrders = items.filter((item) => !isPickupExempt(item));
@@ -154,18 +187,23 @@ export function extractActivePickupRoutes(rawRoutes: any[]): PickupHandoverRoute
       });
 
       const isReturnedItem = (item: PickupHandoverOrderItem) =>
-        item.status === 'RETURNED' ||
-        ((item.status === 'DELIVERY_FAILED' || item.status === 'RETURNING') &&
-          item.stopStatus === 'DEPARTED');
+        isDeliveryReturnCompletedItem(item);
 
-      const isDeliveryReturnRequired = (item: PickupHandoverOrderItem) =>
-        item.stopStatus === 'FAILED' ||
-        item.status === 'DELIVERY_FAILED' ||
-        item.status === 'RETURNING' ||
-        item.status === 'RETURNED';
+      const isDeliveryReturnRequired = (item: PickupHandoverOrderItem) => {
+        if (item.status === 'DELIVERED' || item.status === 'COMPLETED' || item.status === 'CANCELLED') {
+          return false;
+        }
+        return (
+          item.stopStatus === 'FAILED' ||
+          isIncidentSkippedStop(item.stopStatus, item.status) ||
+          item.status === 'DELIVERY_FAILED' ||
+          item.status === 'RETURNING' ||
+          isReturnedItem(item)
+        );
+      };
 
       const requiredOrders = items.filter(isDeliveryReturnRequired);
-      // Chỉ đưa chuyến giao hàng vào danh sách đối soát nếu có ít nhất 1 đơn giao thất bại/hoàn kho
+      // Đưa chuyến giao hàng vào danh sách đối soát nếu có kiện thất bại HOẶC kiện dừng sự cố cần hoàn kho
       if (requiredOrders.length === 0) continue;
 
       const exemptOrders = items.filter((item) => !isDeliveryReturnRequired(item));
@@ -332,7 +370,7 @@ export const PickupHandoverPanel: React.FC<PickupHandoverPanelProps> = ({
             <p className="text-[11px] text-slate-300 mt-0.5">
               {lockedRoute.mode === 'DELIVERY_RETURN' ? (
                 <>
-                  Chỉ các kiện giao thất bại (<span className="font-mono text-amber-300">DELIVERY_FAILED</span>) đang trên xe của tài xế{' '}
+                  Chỉ các kiện giao thất bại (<span className="font-mono text-amber-300">DELIVERY_FAILED</span>) hoặc dừng sự cố trên xe của tài xế{' '}
                   <span className="font-bold text-white">{lockedRoute.driverName}</span> mới được phép quét nhận lại hoàn kho.
                 </>
               ) : (
@@ -443,15 +481,16 @@ export const PickupHandoverPanel: React.FC<PickupHandoverPanelProps> = ({
               <div className="space-y-1.5 max-h-48 overflow-y-auto pr-1">
                 {route.requiredOrders.map((order, idx) => {
                   const isDeliveryReturn = route.mode === 'DELIVERY_RETURN';
+                  const isIncidentOrder = isIncidentSkippedStop(order.stopStatus, order.status);
                   const isDone = isDeliveryReturn
-                    ? order.status === 'RETURNED' ||
-                      ((order.status === 'DELIVERY_FAILED' || order.status === 'RETURNING') &&
-                        order.stopStatus === 'DEPARTED')
+                    ? isDeliveryReturnCompletedItem(order)
                     : HANDED_OVER_ORDER_STATUSES.has(order.status);
                   const isReadyToScan = isDeliveryReturn
-                    ? order.stopStatus === 'FAILED' ||
-                      order.status === 'DELIVERY_FAILED' ||
-                      order.status === 'RETURNING'
+                    ? !isDone &&
+                      (order.stopStatus === 'FAILED' ||
+                        isIncidentOrder ||
+                        order.status === 'DELIVERY_FAILED' ||
+                        order.status === 'RETURNING')
                     : order.status === 'PICKED_UP';
                   return (
                     <div
@@ -483,11 +522,15 @@ export const PickupHandoverPanel: React.FC<PickupHandoverPanelProps> = ({
                         <span className="text-[10px] font-bold">
                           {isDone
                             ? isDeliveryReturn
-                              ? 'Đã nhận lại kho'
+                              ? order.status === 'AT_HUB' || order.status === 'READY_FOR_DISPATCH'
+                                ? 'Đã hoàn kho (AT_HUB)'
+                                : 'Đã nhận lại kho'
                               : 'Đã nhập kho'
                             : isReadyToScan
                               ? isDeliveryReturn
-                                ? 'Quét QR nhận hàng hoàn'
+                                ? isIncidentOrder
+                                  ? 'Quét hoàn kho (Sự cố xe)'
+                                  : 'Quét QR nhận hàng hoàn'
                                 : 'Quét QR trên kiện hàng'
                               : isDeliveryReturn
                                 ? `Chưa giao xong (${order.status})`
@@ -514,9 +557,11 @@ export const PickupHandoverPanel: React.FC<PickupHandoverPanelProps> = ({
                         ? order.status === 'CANCELLED'
                           ? 'Đã hủy'
                           : 'Đã giao khách'
-                        : order.stopStatus === 'FAILED' || order.status === 'PICK_FAILED'
-                          ? 'Lấy thất bại'
-                          : 'Đã hủy'}
+                        : isIncidentSkippedStop(order.stopStatus, order.status)
+                          ? 'Dừng sự cố (Trả pool)'
+                          : order.stopStatus === 'FAILED' || order.status === 'PICK_FAILED'
+                            ? 'Lấy thất bại'
+                            : 'Đã hủy'}
                     </span>
                   </div>
                 ))}

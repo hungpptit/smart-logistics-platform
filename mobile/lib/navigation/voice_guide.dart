@@ -22,6 +22,18 @@ class VoiceGuide {
   int _speechSequence = 0;
   Completer<void>? _pendingSpeechCompletion;
   TestSpeakHandler? _testSpeakHandler;
+  DateTime? _lastAutoSpeechAt;
+
+  bool _canSpeakAutoCue({int minIntervalSeconds = 2}) {
+    if (_testSpeakHandler != null) return true;
+    final now = DateTime.now();
+    if (_lastAutoSpeechAt != null &&
+        now.difference(_lastAutoSpeechAt!).inSeconds < minIntervalSeconds) {
+      return false;
+    }
+    _lastAutoSpeechAt = now;
+    return true;
+  }
 
   @visibleForTesting
   void configureForTesting({
@@ -172,7 +184,7 @@ class VoiceGuide {
 
   /// Cảnh báo xe máy đi vào đường cấm (Cao tốc): đọc thông báo xong phát sound cảnh báo khẩn
   Future<void> speakMotorcycleForbidden() async {
-    if (!isEnabled) return;
+    if (!isEnabled || !_canSpeakAutoCue(minIntervalSeconds: 2)) return;
     if (_isVietnamese) {
       await _speak(
         'Tuyến đường phía trước cấm xe máy, vui lòng chú ý.',
@@ -184,6 +196,44 @@ class VoiceGuide {
         trailingSound: NavAlertSoundType.forbiddenAlert,
       );
     }
+  }
+
+  /// Cảnh báo ghi nhận vi phạm giao thông (quá tốc qua camera, vượt đèn đỏ, đường cấm)
+  Future<void> speakViolationRecorded({
+    required String violationType,
+    String? cameraName,
+    int? recordedSpeedKmh,
+    int? speedLimitKmh,
+  }) async {
+    if (!isEnabled || !_canSpeakAutoCue(minIntervalSeconds: 2)) return;
+    final camPart = (cameraName != null && cameraName.isNotEmpty) ? ' tại $cameraName' : '';
+    String msgVi;
+    switch (violationType) {
+      case 'RED_LIGHT':
+        msgVi = 'Cảnh báo vi phạm vượt đèn đỏ$camPart.';
+        break;
+      case 'FORBIDDEN_ROAD':
+        msgVi = 'Cảnh báo vi phạm đi vào đoạn đường cấm.';
+        break;
+      case 'OFF_ROUTE':
+        msgVi = 'Cảnh báo đi lệch khỏi lộ trình giao nhận.';
+        break;
+      case 'SPEED_CAMERA':
+      case 'OVERSPEED':
+      default:
+        final spd = recordedSpeedKmh != null && speedLimitKmh != null
+            ? ' ($recordedSpeedKmh trên $speedLimitKmh ki-lô-mét giờ)'
+            : '';
+        msgVi = 'Phát hiện vi phạm quá tốc độ$camPart$spd.';
+        break;
+    }
+
+    await _speak(
+      _isVietnamese ? msgVi : 'Traffic violation recorded.',
+      trailingSound: violationType == 'FORBIDDEN_ROAD'
+          ? NavAlertSoundType.forbiddenAlert
+          : NavAlertSoundType.cameraAlert,
+    );
   }
 
   /// Mở rộng viết tắt và định dạng câu tiếng Việt
@@ -246,6 +296,7 @@ class VoiceGuide {
         distanceToTurnMeters > nearThreshold &&
         !currentStep.announcedFar) {
       currentStep.announcedFar = true;
+      if (!_canSpeakAutoCue(minIntervalSeconds: 2)) return;
       final distText = roundDistanceToSpokenVietnamese(distanceToTurnMeters);
       final instruction = cleanVietnameseSpeechText(currentStep.instruction);
       final phrase = '$distText, $instruction';
@@ -256,6 +307,7 @@ class VoiceGuide {
     // Milestone 2: Near warning (Turn now)
     if (distanceToTurnMeters <= nearThreshold && !currentStep.announcedNear) {
       currentStep.announcedNear = true;
+      if (!_canSpeakAutoCue(minIntervalSeconds: 2)) return;
       final instruction = cleanVietnameseSpeechText(currentStep.instruction);
 
       // Check if subsequent step is very close (< 50m)

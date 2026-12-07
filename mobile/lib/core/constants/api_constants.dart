@@ -32,6 +32,7 @@ class ApiConstants {
   static String routeDetail(String id) => '${AppConfig.baseUrl}/routes/$id';
   static String routeStart(String id) => '${AppConfig.baseUrl}/routes/$id/start';
   static String routeComplete(String id) => '${AppConfig.baseUrl}/routes/$id/complete';
+  static String routeIncidentStop(String id) => '${AppConfig.baseUrl}/routes/$id/incident-stop';
   static String routeReject(String id) => '${AppConfig.baseUrl}/routes/$id/reject';
   static String get dutyStatus => '${AppConfig.baseUrl}/drivers/duty-status';
 
@@ -58,6 +59,8 @@ class ApiConstants {
   static String get orders => '${AppConfig.baseUrl}/orders';
   static String orderDetail(String id) => '${AppConfig.baseUrl}/orders/$id';
   static String orderByCode(String code) => '${AppConfig.baseUrl}/orders/by-code/$code';
+  static String publicTracking(String code) =>
+      '${AppConfig.baseUrl}/tracking/public/${Uri.encodeComponent(code)}';
   static String cancelOrder(String id) => '${AppConfig.baseUrl}/orders/$id/cancel';
   static String orderStatus(String idOrCode) => '${AppConfig.baseUrl}/orders/$idOrCode/status';
   static String orderProofPhoto(String idOrCode) => '${AppConfig.baseUrl}/orders/$idOrCode/proof-photo';
@@ -76,8 +79,9 @@ class ApiConstants {
   static String get codRemittances => '${AppConfig.baseUrl}/cod/remittances';
   static String codRemittanceDetail(String id) => '${AppConfig.baseUrl}/cod/remittances/$id';
 
-  // Traffic Enforcement Camera Endpoints
+  // Traffic Enforcement Camera & Violation Endpoints
   static String get trafficCameras => '${AppConfig.baseUrl}/cameras';
+  static String get trafficViolations => '${AppConfig.baseUrl}/cameras/violations';
 
   // AI Driver Chat Endpoints
   static String get driverChat => '${AppConfig.baseUrl}/chat/driver';

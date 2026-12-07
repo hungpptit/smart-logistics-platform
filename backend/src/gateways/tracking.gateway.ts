@@ -140,6 +140,19 @@ export class TrackingGateway {
     }
   }
 
+  public emitCamerasUpdated(payload?: { action: string; cameraCode?: string }): void {
+    if (this.io) {
+      this.io.emit('cameras:updated', payload || { action: 'UPDATED' });
+    }
+  }
+
+  public emitDriverViolation(routeId: string, violation: Record<string, any>): void {
+    if (this.io) {
+      this.io.to(`route:${routeId}`).emit('driver:violation_recorded', violation);
+      this.io.to('admin:monitoring').emit('driver:violation_recorded', violation);
+    }
+  }
+
   private setupListeners(): void {
     this.io.on('connection', (socket: Socket) => {
       console.log(`[Socket] Client connected: ${socket.id}`);
@@ -232,8 +245,19 @@ export class TrackingGateway {
         latitude: number;
         longitude: number;
         speedMps?: number;
+        headingDegrees?: number;
+        accuracyMeters?: number;
+        isSimulated?: boolean;
       }) => {
-        const { routeId, latitude, longitude, speedMps } = data;
+        const {
+          routeId,
+          latitude,
+          longitude,
+          speedMps,
+          headingDegrees,
+          accuracyMeters,
+          isSimulated,
+        } = data;
 
         if (!routeId || latitude === undefined || longitude === undefined) {
           console.warn('[Socket] Invalid location update received:', data);
@@ -245,19 +269,24 @@ export class TrackingGateway {
           latitude,
           longitude,
           speedMps: speedMps ?? null,
+          headingDegrees: headingDegrees ?? null,
+          accuracyMeters: accuracyMeters ?? null,
+          isSimulated: Boolean(isSimulated),
           recordedAt: new Date().toISOString()
         };
 
         const jsonStr = JSON.stringify(locationUpdate);
 
         try {
-          // A. Save the latest location in Redis for quick access (HSET or SET)
-          await redis.set(`driver:location:${routeId}`, jsonStr);
+          const ROUTE_GPS_TTL_SECONDS = 6 * 60 * 60; // 6h fallback TTL
+          // A. Save the latest location in Redis with fallback TTL so completed/abandoned routes never linger forever
+          await redis.set(`driver:location:${routeId}`, jsonStr, { EX: ROUTE_GPS_TTL_SECONDS });
 
-          // B. Add route to active routes set and push location update to history list for batch insert
+          // B. Add route to active routes set and push location update to history list
           await Promise.all([
             redis.sAdd('active_routes_location_tracking', routeId),
-            redis.rPush(`driver:location_history:${routeId}`, jsonStr)
+            redis.rPush(`driver:location_history:${routeId}`, jsonStr),
+            redis.expire(`driver:location_history:${routeId}`, ROUTE_GPS_TTL_SECONDS),
           ]);
 
           // C. Broadcast to clients tracking this specific route

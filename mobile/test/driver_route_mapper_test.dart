@@ -1748,5 +1748,181 @@ void main() {
       expect(progAfter.pendingOrderCodes, isEmpty);
       expect(progAfter.allReturned, isTrue);
     });
+
+    test('isIncidentSkippedStop truth-table (matches Backend & Frontend identically)', () {
+      final cases = <({String? stopStatus, String? orderStatus, bool expected})>[
+        (stopStatus: 'SKIPPED', orderStatus: 'READY_FOR_PICKUP', expected: true),
+        (stopStatus: 'SKIPPED', orderStatus: 'PICKUP_ASSIGNED', expected: true),
+        (stopStatus: 'SKIPPED', orderStatus: 'PICKING', expected: true),
+        (stopStatus: 'SKIPPED', orderStatus: 'OUT_FOR_DELIVERY', expected: true),
+        (stopStatus: 'SKIPPED', orderStatus: 'READY_FOR_DISPATCH', expected: true),
+        (stopStatus: 'SKIPPED', orderStatus: 'AT_HUB', expected: true),
+        (stopStatus: 'skipped', orderStatus: 'out_for_delivery', expected: true),
+        (stopStatus: 'SKIPPED', orderStatus: 'CANCELLED', expected: false),
+        (stopStatus: 'SKIPPED', orderStatus: 'cancelled', expected: false),
+        (stopStatus: 'SKIPPED', orderStatus: null, expected: true),
+        (stopStatus: 'PENDING', orderStatus: 'OUT_FOR_DELIVERY', expected: false),
+        (stopStatus: 'ARRIVED', orderStatus: 'PICKUP_ASSIGNED', expected: false),
+        (stopStatus: 'DEPARTED', orderStatus: 'DELIVERED', expected: false),
+        (stopStatus: 'FAILED', orderStatus: 'DELIVERY_FAILED', expected: false),
+        (stopStatus: null, orderStatus: 'READY_FOR_PICKUP', expected: false),
+      ];
+
+      for (final tc in cases) {
+        expect(
+          isIncidentSkippedStop(tc.stopStatus, tc.orderStatus),
+          tc.expected,
+          reason:
+              'Mismatch for stopStatus=${tc.stopStatus}, orderStatus=${tc.orderStatus}',
+        );
+      }
+    });
+
+    test('Case 1 PICKUP incident stop: 5 PICKED_UP + 2 PICK_FAILED + 3 SKIPPED -> maps DỪNG DO SỰ CỐ and requires 5 scans', () {
+      final stopsRaw = <Map<String, dynamic>>[
+        for (int i = 1; i <= 5; i++)
+          {
+            'id': 'st-p-$i',
+            'stopType': 'PICKUP',
+            'sequence': i,
+            'status': 'DEPARTED',
+            'facilityId': null,
+            'orderId': 'ord-p-$i',
+            'order': {'id': 'ord-p-$i', 'orderCode': 'ORD-PU-$i', 'status': 'PICKED_UP'},
+          },
+        for (int i = 1; i <= 2; i++)
+          {
+            'id': 'st-f-$i',
+            'stopType': 'PICKUP',
+            'sequence': 5 + i,
+            'status': 'FAILED',
+            'facilityId': null,
+            'orderId': 'ord-f-$i',
+            'order': {'id': 'ord-f-$i', 'orderCode': 'ORD-PU-FAIL-$i', 'status': 'PICK_FAILED'},
+          },
+        for (int i = 1; i <= 3; i++)
+          {
+            'id': 'st-s-$i',
+            'stopType': 'PICKUP',
+            'sequence': 7 + i,
+            'status': 'SKIPPED',
+            'facilityId': null,
+            'orderId': 'ord-s-$i',
+            'order': {'id': 'ord-s-$i', 'orderCode': 'ORD-PU-SKIP-$i', 'status': 'READY_FOR_PICKUP'},
+          },
+      ];
+
+      final mapped = mapRouteToStops(
+        firstRoute: {'id': 'rt-p-10', 'routeCode': 'RT-PU-10', 'status': 'IN_PROGRESS'},
+        stopsRaw: stopsRaw,
+        isLinehaulDriverProfile: false,
+        isRouteStarted: true,
+        prevLoadedTotesCount: 0,
+      );
+
+      expect(mapped.mappedStops.every(isStopCompletedOrStopped), isTrue);
+      expect(mapped.mappedStops[7]['status'], kIncidentStopDisplayStatus);
+      expect(mapped.mappedStops[7]['isCheckedIn'], isTrue);
+      expect(mapped.mappedStops[7]['isActive'], isFalse);
+
+      final progress = computePickupHandoverProgress(mapped.mappedStops);
+      expect(progress.requiredCount, 5);
+      expect(progress.handedOverCount, 0);
+      expect(progress.pendingOrderCodes, ['ORD-PU-1', 'ORD-PU-2', 'ORD-PU-3', 'ORD-PU-4', 'ORD-PU-5']);
+      expect(progress.allHandedOver, isFalse);
+    });
+
+    test('Case 2 DELIVERY incident stop: 5 DELIVERED + 2 DELIVERY_FAILED + 3 SKIPPED + CANCELLED separation', () {
+      final stopsRaw = <Map<String, dynamic>>[
+        for (int i = 1; i <= 5; i++)
+          {
+            'id': 'st-d-$i',
+            'stopType': 'DELIVERY',
+            'sequence': i,
+            'status': 'DEPARTED',
+            'facilityId': null,
+            'orderId': 'ord-d-$i',
+            'order': {'id': 'ord-d-$i', 'orderCode': 'ORD-DEL-$i', 'status': 'DELIVERED'},
+          },
+        for (int i = 1; i <= 2; i++)
+          {
+            'id': 'st-df-$i',
+            'stopType': 'DELIVERY',
+            'sequence': 5 + i,
+            'status': 'FAILED',
+            'facilityId': null,
+            'orderId': 'ord-df-$i',
+            'order': {'id': 'ord-df-$i', 'orderCode': 'ORD-DEL-FAIL-$i', 'status': 'DELIVERY_FAILED'},
+          },
+        for (int i = 1; i <= 3; i++)
+          {
+            'id': 'st-ds-$i',
+            'stopType': 'DELIVERY',
+            'sequence': 7 + i,
+            'status': 'SKIPPED',
+            'facilityId': null,
+            'orderId': 'ord-ds-$i',
+            'order': {'id': 'ord-ds-$i', 'orderCode': 'ORD-DEL-INC-$i', 'status': 'OUT_FOR_DELIVERY'},
+          },
+        // Customer-cancelled stop (SKIPPED + CANCELLED) must NOT be included in return handover
+        {
+          'id': 'st-dc-1',
+          'stopType': 'DELIVERY',
+          'sequence': 11,
+          'status': 'SKIPPED',
+          'facilityId': null,
+          'orderId': 'ord-dc-1',
+          'order': {'id': 'ord-dc-1', 'orderCode': 'ORD-CUST-CANCEL', 'status': 'CANCELLED'},
+        },
+      ];
+
+      final mapped = mapRouteToStops(
+        firstRoute: {'id': 'rt-d-10', 'routeCode': 'RT-DEL-10', 'status': 'IN_PROGRESS'},
+        stopsRaw: stopsRaw,
+        isLinehaulDriverProfile: false,
+        isRouteStarted: true,
+        prevLoadedTotesCount: 0,
+      );
+
+      expect(mapped.mappedStops.every(isStopCompletedOrStopped), isTrue);
+      expect(mapped.mappedStops[7]['status'], kIncidentStopDisplayStatus);
+      expect(mapped.mappedStops[10]['status'], 'ĐÃ HỦY');
+
+      final progBefore = computeDeliveryReturnProgress(mapped.mappedStops);
+      expect(progBefore.requiredCount, 5);
+      expect(progBefore.returnedCount, 0);
+      expect(progBefore.pendingOrderCodes, [
+        'ORD-DEL-FAIL-1',
+        'ORD-DEL-FAIL-2',
+        'ORD-DEL-INC-1',
+        'ORD-DEL-INC-2',
+        'ORD-DEL-INC-3',
+      ]);
+      expect(progBefore.allReturned, isFalse);
+
+      // Simulate warehouse scanned all 3 incident stops back to AT_HUB (DEPARTED + AT_HUB)
+      final afterIncidentRaw = stopsRaw.map((s) => Map<String, dynamic>.from(s)).toList();
+      for (int i = 7; i <= 9; i++) {
+        afterIncidentRaw[i]['status'] = 'DEPARTED';
+        afterIncidentRaw[i]['order'] = {
+          ...(afterIncidentRaw[i]['order'] as Map<String, dynamic>),
+          'status': 'AT_HUB',
+        };
+      }
+      final mappedMid = mapRouteToStops(
+        firstRoute: {'id': 'rt-d-10', 'routeCode': 'RT-DEL-10', 'status': 'IN_PROGRESS'},
+        stopsRaw: afterIncidentRaw,
+        isLinehaulDriverProfile: false,
+        isRouteStarted: true,
+        prevLoadedTotesCount: 0,
+      );
+      expect(mappedMid.mappedStops[7]['status'], 'ĐÃ HOÀN KHO');
+
+      final progMid = computeDeliveryReturnProgress(mappedMid.mappedStops);
+      expect(progMid.requiredCount, 5);
+      expect(progMid.returnedCount, 3);
+      expect(progMid.pendingOrderCodes, ['ORD-DEL-FAIL-1', 'ORD-DEL-FAIL-2']);
+      expect(progMid.allReturned, isFalse);
+    });
   });
 }

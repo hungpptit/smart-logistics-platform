@@ -13,6 +13,7 @@ import '../../core/utils/delivery_location_guard.dart';
 import '../../core/constants/app_constants.dart';
 import '../../services/alert_sound_service.dart';
 import '../../services/auth_service.dart';
+import '../../services/camera_service.dart';
 import '../../services/driver_chat_service.dart';
 import '../../services/driver_service.dart';
 import '../../services/socket_service.dart';
@@ -39,6 +40,7 @@ import 'widgets/map_preview_card.dart';
 import 'widgets/finish_route_card.dart';
 import 'widgets/stop_card.dart';
 import 'widgets/navigation_screen.dart';
+import 'widgets/report_incident_dialog.dart';
 import '../../navigation/navigation_engine.dart';
 import '../../navigation/route_model.dart';
 import '../../navigation/polyline_codec.dart';
@@ -86,6 +88,7 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
   String _driverEmail = 'driver@velocity.vn';
   String? _activeRouteId;
   String? _activeRouteCode;
+  DriverFacilityInfo? _managingFacility;
   double? _plannedDistanceKm;
   int? _plannedDurationMin;
   String? _lastShownPickupDialogRouteId;
@@ -106,6 +109,12 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
 
   void _handleRoutesUpdatedSocket() {
     if (mounted) _initSocketAndFetchRoutes();
+  }
+
+  void _handleCamerasUpdatedSocket() {
+    if (mounted) {
+      CameraService().loadCameras(forceRefresh: true);
+    }
   }
 
   void _handleChatUnreadSocket(int count) {
@@ -158,6 +167,7 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
     _refreshUnreadChatCount();
     _initLocationService();
     SocketService().onRoutesUpdated(_handleRoutesUpdatedSocket);
+    SocketService().onCamerasUpdated(_handleCamerasUpdatedSocket);
     SocketService().onChatUnreadUpdated(_handleChatUnreadSocket);
     SocketService().onChatNewMessage(_handleChatNewMessageSocket);
     _routeRefreshTimer = Timer.periodic(const Duration(seconds: 15), (_) {
@@ -183,6 +193,7 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
     _serviceStatusSubscription?.cancel();
     _navigationEngine?.dispose();
     SocketService().removeRoutesUpdatedListener(_handleRoutesUpdatedSocket);
+    SocketService().removeCamerasUpdatedListener(_handleCamerasUpdatedSocket);
     SocketService().removeChatUnreadUpdatedListener(_handleChatUnreadSocket);
     SocketService().removeChatNewMessageListener(_handleChatNewMessageSocket);
     SocketService().disconnect();
@@ -216,6 +227,7 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
           setState(() {
             _activeRouteId = null;
             _activeRouteCode = null;
+            _managingFacility = null;
             _plannedDistanceKm = null;
             _plannedDurationMin = null;
             _awaitingHandoverRouteId = null;
@@ -255,6 +267,7 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
           });
         }
 
+        final prevRouteId = _activeRouteId;
         final firstRoute = activeRoutes.firstWhere(
           (r) => (r['status']?.toString() ?? '').toUpperCase() == 'IN_PROGRESS',
           orElse: () => activeRoutes.first,
@@ -264,6 +277,9 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
         _isRouteStarted = (firstStatus == 'IN_PROGRESS');
         _activeRouteId = firstRoute['id']?.toString();
         _activeRouteCode = firstRoute['routeCode']?.toString() ?? _activeRouteId;
+        if (prevRouteId != _activeRouteId) {
+          _roadPolylinePoints.clear();
+        }
         final parsedDistKm = num.tryParse(firstRoute['plannedDistanceKm']?.toString() ?? '')?.toDouble();
         final parsedDurMin = num.tryParse(firstRoute['plannedDurationMin']?.toString() ?? '')?.round();
         if (_activeRouteId != null) {
@@ -346,6 +362,7 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
                 _driverStops.clear();
             _localStopProgressCache.clear();
                 _driverStops.addAll(mappedStops);
+                _managingFacility = result.managingFacility;
                 _plannedDistanceKm = parsedDistKm;
                 _plannedDurationMin = parsedDurMin;
                 _isLinehaulRoute = isLinehaul;
@@ -353,7 +370,6 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
                 _totalPackageCount = totalPkgCount;
                 _loadedTotes = loadedToteCodes;
               });
-              _roadPolylinePoints.clear();
               Future.microtask(() => _updateGoongPolyline(force: true));
 
               // Tự động bật Popup + phát chuông thông báo khi có lộ trình Last-Mile mới (cả LẤY HÀNG và GIAO HÀNG)
@@ -376,6 +392,7 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
         setState(() {
           _activeRouteId = null;
           _activeRouteCode = null;
+          _managingFacility = null;
           _plannedDistanceKm = null;
           _plannedDurationMin = null;
           _driverStops.clear();
@@ -428,6 +445,7 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
 
   void _applyGpsPosition(Position position, {bool moveMap = false}) {
     if (!mounted) return;
+    if (!position.latitude.isFinite || !position.longitude.isFinite) return;
     final LatLng next = LatLng(position.latitude, position.longitude);
     setState(() {
       _currentLocation = next;
@@ -438,9 +456,11 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
       try {
         _mapController.move(next, 14.5);
       } catch (_) {}
-      try {
-        _navMapController.move(next, 15.0);
-      } catch (_) {}
+      if (_isNavigating) {
+        try {
+          _navMapController.move(next, 15.0);
+        } catch (_) {}
+      }
       _updateGoongPolyline(force: true);
     }
   }
@@ -616,22 +636,36 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
       );
       if (startDistance < 300) return;
     }
+    final bool isPickupRoute = !_isLinehaulDriverProfile &&
+        !_isLinehaulRoute &&
+        _driverStops.any((s) => s['stopType'] == 'PICKUP' || s['isPickup'] == true);
+    final LatLng? hubLoc = _managingFacility?.location;
+
     final List<LatLng> stopLatLngs = _driverStops.map((s) {
       final double lat = double.tryParse(s['latitude']?.toString() ?? '') ?? _currentLocation.latitude;
       final double lng = double.tryParse(s['longitude']?.toString() ?? '') ?? _currentLocation.longitude;
       return LatLng(lat, lng);
     }).toList();
-    if (stopLatLngs.isNotEmpty) {
-      try {
-        final fullRoute = await DriverService.fetchFullSequentialRoute(
-          driverLocation: _currentLocation,
-          stopLatLngs: stopLatLngs,
-        ).timeout(const Duration(milliseconds: 1500));
-        if (mounted && fullRoute.isNotEmpty) {
-          setState(() => _roadPolylinePoints = [_currentLocation, ...fullRoute.skip(1)]);
-        }
-      } catch (_) {}
-    }
+
+    if (stopLatLngs.isEmpty) return;
+
+    // Tuyến LẤY HÀNG: Tài xế -> Điểm 1 -> 2 -> 3 -> Kho đích
+    // Tuyến GIAO HÀNG: Kho xuất phát -> Điểm 1 -> 2 -> 3
+    final LatLng startPoint = (!isPickupRoute && hubLoc != null) ? hubLoc : _currentLocation;
+    final List<LatLng> waypoints = [
+      ...stopLatLngs,
+      if (isPickupRoute && hubLoc != null) hubLoc,
+    ];
+
+    try {
+      final fullRoute = await DriverService.fetchFullSequentialRoute(
+        driverLocation: startPoint,
+        stopLatLngs: waypoints,
+      ).timeout(const Duration(seconds: 9));
+      if (mounted && fullRoute.length >= 2) {
+        setState(() => _roadPolylinePoints = fullRoute);
+      }
+    } catch (_) {}
   }
 
   // ------ Duty Status ------
@@ -664,31 +698,9 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
     }
   }
 
-  // ------ Navigation ------
   Future<void> _startNavigation() async {
-    final bool allCompleted = _driverStops.isNotEmpty &&
-        _driverStops.every((s) {
-          final isPickup = s['stopType'] == 'PICKUP' ||
-              s['title']?.toString().contains('lấy') == true ||
-              s['title']?.toString().contains('xuất') == true;
-          if (isPickup) {
-            return s['isCheckedIn'] == true ||
-                s['status'] == 'DA LAY HANG' ||
-                s['status'] == 'ĐÃ LẤY HÀNG' ||
-                s['status'] == 'LẤY THẤT BẠI' ||
-                s['status'] == 'ĐÃ HỦY' ||
-                s['status'] == 'THAT BAI' ||
-                s['status'] == 'COMPLETED';
-          }
-          return s['isCheckedIn'] == true ||
-              s['status'] == 'DA GIAO' ||
-              s['status'] == 'ĐÃ GIAO' ||
-              s['status'] == 'GIAO THẤT BẠI' ||
-              s['status'] == 'THẤT BẠI' ||
-              s['status'] == 'THAT BAI' ||
-              s['status'] == 'ĐÃ HỦY' ||
-              s['status'] == 'COMPLETED';
-        });
+    final bool allCompleted =
+        _driverStops.isNotEmpty && _driverStops.every(isStopCompletedOrStopped);
 
     final bool effectiveRouteStarted = _isRouteStarted ||
         allCompleted ||
@@ -710,14 +722,21 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
       return;
     }
 
-    // Determine target destination stop
+    // Determine target destination stop (fall back to managing facility when returning to hub)
     final incomplete = _driverStops.where((s) => s['isCheckedIn'] != true);
-    final activeStop = incomplete.isNotEmpty ? incomplete.first : (_driverStops.isNotEmpty ? _driverStops.first : null);
+    final activeStop = incomplete.isNotEmpty ? incomplete.first : null;
 
     LatLng dest = _currentLocation;
     if (activeStop != null) {
       final double targetLat = double.tryParse(activeStop['latitude']?.toString() ?? '') ?? _currentLocation.latitude;
       final double targetLng = double.tryParse(activeStop['longitude']?.toString() ?? '') ?? _currentLocation.longitude;
+      dest = LatLng(targetLat, targetLng);
+    } else if (_managingFacility?.location != null) {
+      dest = _managingFacility!.location!;
+    } else if (_driverStops.isNotEmpty) {
+      final firstStop = _driverStops.first;
+      final double targetLat = double.tryParse(firstStop['latitude']?.toString() ?? '') ?? _currentLocation.latitude;
+      final double targetLng = double.tryParse(firstStop['longitude']?.toString() ?? '') ?? _currentLocation.longitude;
       dest = LatLng(targetLat, targetLng);
     }
 
@@ -730,9 +749,9 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
       );
     } catch (_) {}
 
-    // Fallback if Goong API failed or offline: build basic route from polyline points
+    // Fallback if both Goong and OSRM failed or offline: build basic straight leg for active stop
     if (routeModel == null || routeModel.isEmpty) {
-      final pts = _roadPolylinePoints.isNotEmpty ? _roadPolylinePoints : [_currentLocation, dest];
+      final pts = [_currentLocation, dest];
       final cum = PolylineCodec.computeCumulativeDistances(pts);
       routeModel = RouteModel(
         points: pts,
@@ -749,6 +768,43 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
           ),
         ],
       );
+    } else {
+      // Đồng bộ đoạn đầu của đường tổng quan (màu tím) trùng khít với đường dẫn active (màu đỏ)
+      // rồi nối phần đường thật của các điểm dừng kế tiếp + Kho đích để không bị tách đôi hay nối chim bay.
+      final bool isNavPickup = !_isLinehaulDriverProfile &&
+          !_isLinehaulRoute &&
+          _driverStops.any((s) => s['stopType'] == 'PICKUP' || s['isPickup'] == true);
+      final LatLng? hubLoc = _managingFacility?.location;
+      final remainingStops = incomplete.skip(1).map((s) {
+        final double sLat = double.tryParse(s['latitude']?.toString() ?? '') ?? dest.latitude;
+        final double sLng = double.tryParse(s['longitude']?.toString() ?? '') ?? dest.longitude;
+        return LatLng(sLat, sLng);
+      }).toList();
+      final List<LatLng> tailTargets = [
+        ...remainingStops,
+        if (isNavPickup && hubLoc != null && activeStop != null) hubLoc,
+      ];
+      final List<LatLng> activeLegPoints = List<LatLng>.from(routeModel.points);
+      if (tailTargets.isEmpty) {
+        if (mounted) {
+          setState(() => _roadPolylinePoints = activeLegPoints);
+        }
+      } else {
+        DriverService.fetchFullSequentialRoute(
+          driverLocation: dest,
+          stopLatLngs: tailTargets,
+        ).timeout(const Duration(seconds: 9)).then((tailPoints) {
+          if (!mounted || tailPoints.length < 2) return;
+          final bool shareJunction =
+              (activeLegPoints.last.latitude - tailPoints.first.latitude).abs() < 1e-6 &&
+              (activeLegPoints.last.longitude - tailPoints.first.longitude).abs() < 1e-6;
+          final merged = <LatLng>[
+            ...activeLegPoints,
+            ...(shareJunction ? tailPoints.skip(1) : tailPoints),
+          ];
+          setState(() => _roadPolylinePoints = merged);
+        }).catchError((_) {});
+      }
     }
 
     _navigationEngine?.dispose();
@@ -760,6 +816,44 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
         return await DriverService.fetchGoongRouteModel(origin: orig, destination: target);
       },
     );
+
+    _navigationEngine!.onSimulatedPositionEmit = (Position simPos) {
+      if (!mounted) return;
+      final simCoord = LatLng(simPos.latitude, simPos.longitude);
+      setState(() {
+        _currentLocation = simCoord;
+      });
+      if (_activeRouteId != null && _activeRouteId!.isNotEmpty) {
+        SocketService().emitLocation(
+          routeId: _activeRouteId!,
+          latitude: simPos.latitude,
+          longitude: simPos.longitude,
+          speedMps: simPos.speed,
+          headingDegrees: simPos.heading,
+          accuracyMeters: simPos.accuracy,
+          isSimulated: true,
+        );
+      }
+    };
+
+    _navigationEngine!.onViolationDetected = (DriverViolationEvent violation) {
+      final routeId = _activeRouteId;
+      if (routeId == null || routeId.isEmpty) return;
+      DriverService.reportTrafficViolation(
+        routeId: routeId,
+        violationType: violation.violationType,
+        severity: violation.severity,
+        recordedSpeedKmh: violation.recordedSpeedKmh,
+        speedLimitKmh: violation.speedLimitKmh,
+        latitude: violation.location.latitude,
+        longitude: violation.location.longitude,
+        cameraCode: violation.cameraCode,
+        addressText: violation.cameraName,
+        description: violation.description,
+        isSimulated: violation.isSimulated,
+        occurredAt: DateTime.now(),
+      );
+    };
 
     // Kích hoạt động cơ điều hướng, tải camera và phát âm thanh mở đầu
     _navigationEngine!.start();
@@ -784,6 +878,13 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
     if (_isLinehaulDriverProfile) {
       // Đối với tài xế trung chuyển: Bấm vào stop là mở trực tiếp Mã QR Chuyến xe cho kho quét
       _showShipmentQRModal();
+      return;
+    }
+
+    if (isIncidentSkippedStop(
+      stop['stopStatus']?.toString(),
+      stop['orderStatus']?.toString(),
+    )) {
       return;
     }
 
@@ -1302,6 +1403,7 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
       if (result.success) {
         _activeRouteId = null;
         _activeRouteCode = null;
+        _managingFacility = null;
         _awaitingHandoverRouteId = null;
         _driverStops.clear();
         _roadPolylinePoints.clear();
@@ -1418,6 +1520,7 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
             if (success) {
               _activeRouteId = null;
               _activeRouteCode = null;
+              _managingFacility = null;
               _driverStops.clear();
             _localStopProgressCache.clear();
               _roadPolylinePoints.clear();
@@ -1452,43 +1555,96 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
     );
   }
 
+  Future<
+      ({
+        bool success,
+        String? message,
+        bool autoCompleted,
+        int requiredHandoverCount,
+      })> _handleReportIncidentStop(String reason) async {
+    final routeId = _activeRouteId ?? _activeRouteCode;
+    if (routeId == null || routeId.isEmpty) {
+      return (
+        success: false,
+        message: 'Không tìm thấy mã chuyến đi đang hoạt động.',
+        autoCompleted: false,
+        requiredHandoverCount: 0,
+      );
+    }
+
+    setState(() => _isDutyLoading = true);
+    final res = await DriverService.reportIncidentStop(routeId, reason: reason);
+    if (!mounted) return res;
+
+    if (res.success) {
+      if (_isNavigating) {
+        _stopNavigation();
+      }
+      if (res.autoCompleted) {
+        _awaitingHandoverRouteId = _activeRouteId;
+      }
+      _localStopProgressCache.clear();
+      setState(() => _isDutyLoading = false);
+      await _initSocketAndFetchRoutes(force: true);
+
+      if (mounted && !res.autoCompleted) {
+        AppSnackBar.show(
+          context,
+          immediateClear: true,
+          content: Row(
+            children: [
+              const Icon(Icons.qr_code_2, color: Colors.white, size: 22),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  res.message ??
+                      'Đã dừng tuyến sự cố. Vui lòng hiện mã QR chuyến để kho kiểm đếm bàn giao.',
+                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12.5),
+                ),
+              ),
+            ],
+          ),
+          backgroundColor: const Color(0xFFB45309),
+        );
+      }
+    } else {
+      setState(() => _isDutyLoading = false);
+    }
+
+    return res;
+  }
+
   // ------ Build ------
   @override
   Widget build(BuildContext context) {
     // If navigating: show full-screen GPS navigation
     if (_isNavigating && _navigationEngine != null) {
+      final bool isNavPickupRoute = !_isLinehaulDriverProfile &&
+          !_isLinehaulRoute &&
+          _driverStops.any((s) => s['stopType'] == 'PICKUP' || s['isPickup'] == true);
       return NavigationScreen(
         navMapController: _navMapController,
         engine: _navigationEngine!,
         currentLocation: _currentLocation,
         stops: _driverStops,
+        overviewPolylinePoints: _roadPolylinePoints,
+        facility: _managingFacility,
+        isPickupRoute: isNavPickupRoute,
         onStopNavigation: _stopNavigation,
+        onReportIncidentStop: _handleReportIncidentStop,
       );
     }
 
-    final bool allCompleted = _driverStops.isNotEmpty &&
-        _driverStops.every((s) {
-          final isPickup = s['stopType'] == 'PICKUP' ||
-              s['title']?.toString().contains('lấy') == true ||
-              s['title']?.toString().contains('xuất') == true;
-          if (isPickup) {
-            return s['isCheckedIn'] == true ||
-                s['status'] == 'DA LAY HANG' ||
-                s['status'] == 'ĐÃ LẤY HÀNG' ||
-                s['status'] == 'LẤY THẤT BẠI' ||
-                s['status'] == 'ĐÃ HỦY' ||
-                s['status'] == 'THAT BAI' ||
-                s['status'] == 'COMPLETED';
-          }
-          return s['isCheckedIn'] == true ||
-              s['status'] == 'DA GIAO' ||
-              s['status'] == 'ĐÃ GIAO' ||
-              s['status'] == 'GIAO THẤT BẠI' ||
-              s['status'] == 'THẤT BẠI' ||
-              s['status'] == 'THAT BAI' ||
-              s['status'] == 'ĐÃ HỦY' ||
-              s['status'] == 'COMPLETED';
-        });
+    final bool allCompleted =
+        _driverStops.isNotEmpty && _driverStops.every(isStopCompletedOrStopped);
+    final bool hasIncidentStop = _driverStops.any(
+      (s) =>
+          isIncidentSkippedStop(
+            s['stopStatus']?.toString(),
+            s['orderStatus']?.toString(),
+          ) ||
+          s['status'] == kIncidentStopDisplayStatus,
+    );
 
     final bool effectiveRouteStarted = _isRouteStarted ||
         allCompleted ||
@@ -1628,6 +1784,50 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
               ),
               const SizedBox(height: 16.0),
 
+              if (!_isLinehaulDriverProfile &&
+                  !_isLinehaulRoute &&
+                  effectiveRouteStarted &&
+                  !_isRouteFinished &&
+                  !allCompleted &&
+                  (_activeRouteId != null || _activeRouteCode != null)) ...[
+                SizedBox(
+                  width: double.infinity,
+                  child: OutlinedButton.icon(
+                    onPressed: _isDutyLoading
+                        ? null
+                        : () => ReportIncidentDialog.show(
+                              context,
+                              isPickupRoute: isPickupRoute,
+                              onConfirmIncidentStop: _handleReportIncidentStop,
+                            ),
+                    icon: const Icon(
+                      Icons.report_problem_outlined,
+                      size: 18,
+                      color: AppColors.logisticsRed,
+                    ),
+                    label: const Text(
+                      'Báo sự cố & Dừng tuyến bàn giao QR',
+                      style: TextStyle(
+                        fontWeight: FontWeight.w800,
+                        fontSize: 12.5,
+                      ),
+                    ),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: AppColors.logisticsRed,
+                      backgroundColor: Colors.red.shade50,
+                      side: BorderSide(
+                        color: AppColors.logisticsRed.withValues(alpha: 0.35),
+                      ),
+                      padding: const EdgeInsets.symmetric(vertical: 11),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 16.0),
+              ],
+
               // 4. Finish Route Card (visible when all stops done = 100%)
               if (allCompleted)
                 FinishRouteCard(
@@ -1636,6 +1836,7 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
                   onFinish: _handleFinishRouteAndShift,
                   isPickupHandover: isLastMilePickupRoute,
                   isDeliveryReturnHandover: isLastMileDeliveryRoute,
+                  hasIncidentStop: hasIncidentStop,
                   handedOverCount: isLastMileDeliveryRoute
                       ? (deliveryReturnProgress?.returnedCount ?? 0)
                       : (pickupHandoverProgress?.handedOverCount ?? 0),
@@ -1686,6 +1887,8 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
                 isLinehaul: _isLinehaulDriverProfile || _isLinehaulRoute,
                 needsReturnToHub: needsReturnToHub,
                 isDeliveryReturn: isLastMileDeliveryRoute,
+                isPickupRoute: isLastMilePickupRoute,
+                facility: _managingFacility,
               ),
               const SizedBox(height: 24.0),
 

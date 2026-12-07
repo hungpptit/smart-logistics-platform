@@ -18,24 +18,30 @@ export interface StopLocationGroup {
   shortAddress: string;
   stops: RouteStopOrderItem[];
   completedCount: number;
+  isActive: boolean;
   clusterStatus: 'COMPLETED' | 'PARTIAL' | 'PENDING';
 }
 
 export interface RouteLegNode {
-  kind: 'DEPOT' | 'STOP' | 'RETURN';
+  kind: 'DRIVER' | 'DEPOT' | 'STOP' | 'RETURN';
   label: string;
   sublabel?: string;
   pointIndex?: number;
   orderCount?: number;
   isCompleted?: boolean;
+  isActive?: boolean;
+  coords?: [number, number] | null;
 }
 
 export interface RoutePathPlan {
-  depotCoords: [number, number];
+  depotCoords: [number, number] | null;
   depotName: string;
   depotCode: string;
+  depotAddressLine: string;
   endDepotCoords: [number, number] | null;
   endDepotName: string | null;
+  endDepotCode: string | null;
+  endDepotAddressLine: string | null;
   isPurePickup: boolean;
   outboundWaypoints: [number, number][];
   returnWaypoints: [number, number][];
@@ -120,7 +126,9 @@ function getStopCustomerName(stop: any): string | undefined {
 
 export function isRouteStopCompleted(stop: any): boolean {
   const raw = String(stop?.status || '').toUpperCase();
-  if (raw === 'COMPLETED' || raw === 'DEPARTED') return true;
+  if (raw === 'COMPLETED' || raw === 'DEPARTED' || raw === 'FAILED' || raw === 'SKIPPED') {
+    return true;
+  }
   const orderStatus = String(
     stop?.order?.status ||
       stop?.shipment?.shipmentPackages?.[0]?.package?.order?.status ||
@@ -129,6 +137,7 @@ export function isRouteStopCompleted(stop: any): boolean {
   if (stop?.stopType === 'PICKUP') {
     return [
       'PICKED_UP',
+      'PICK_FAILED',
       'ARRIVED_ORIGIN_FACILITY',
       'AT_HUB',
       'READY_FOR_DISPATCH',
@@ -136,9 +145,10 @@ export function isRouteStopCompleted(stop: any): boolean {
       'OUT_FOR_DELIVERY',
       'DELIVERED',
       'COMPLETED',
+      'CANCELLED',
     ].includes(orderStatus);
   }
-  return ['DELIVERED', 'COMPLETED'].includes(orderStatus);
+  return ['DELIVERED', 'DELIVERY_FAILED', 'RETURNING', 'RETURNED', 'COMPLETED', 'CANCELLED'].includes(orderStatus);
 }
 
 export function shortenAddress(address?: string | null, maxLen = 34): string {
@@ -154,7 +164,10 @@ export function shortenAddress(address?: string | null, maxLen = 34): string {
  * so overlapping stops (e.g. 3 orders at 1 address) show "Điểm 1 • 3 đơn"
  * instead of stacking circle "3" over "1" and "2".
  */
-export function groupRouteStopsByLocation(stops: any[] = []): StopLocationGroup[] {
+export function groupRouteStopsByLocation(
+  stops: any[] = [],
+  options: { highlightActive?: boolean } = {}
+): StopLocationGroup[] {
   const sorted = [...stops].sort(
     (a, b) => Number(a?.sequence ?? 0) - Number(b?.sequence ?? 0)
   );
@@ -163,7 +176,7 @@ export function groupRouteStopsByLocation(stops: any[] = []): StopLocationGroup[
   for (const stop of sorted) {
     const lat = Number(stop?.latitude ?? stop?.facility?.address?.latitude);
     const lng = Number(stop?.longitude ?? stop?.facility?.address?.longitude);
-    if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue;
+    if (!Number.isFinite(lat) || !Number.isFinite(lng) || lat === 0 || lng === 0) continue;
 
     const item: RouteStopOrderItem = {
       stopId: String(stop?.id || `${stop?.sequence}-${lat}-${lng}`),
@@ -204,108 +217,256 @@ export function groupRouteStopsByLocation(stops: any[] = []): StopLocationGroup[
         shortAddress: shortenAddress(address),
         stops: [item],
         completedCount: item.isCompleted ? 1 : 0,
+        isActive: false,
         clusterStatus: item.isCompleted ? 'COMPLETED' : 'PENDING',
       });
+    }
+  }
+
+  if (options.highlightActive !== false) {
+    const activeGroup = groups.find((g) => g.clusterStatus !== 'COMPLETED');
+    if (activeGroup) {
+      activeGroup.isActive = true;
     }
   }
 
   return groups;
 }
 
-export function resolveFacilityAddressCoords(
-  facility: any,
-  fallback: [number, number] = [106.7625, 10.8495]
-): [number, number] {
-  const addr =
+export function resolveFacilityAddressObj(facility: any): any | null {
+  return (
     facility?.address ||
     facility?.facilityAddresses?.find((fa: any) => fa?.isPrimary)?.address ||
-    facility?.facilityAddresses?.[0]?.address;
+    facility?.facilityAddresses?.[0]?.address ||
+    null
+  );
+}
+
+export function resolveFacilityAddressCoords(facility: any): [number, number] | null {
+  const addr = resolveFacilityAddressObj(facility);
+  if (!addr) return null;
   const lat = Number(addr?.latitude);
   const lng = Number(addr?.longitude);
-  if (Number.isFinite(lat) && Number.isFinite(lng)) {
+  if (Number.isFinite(lat) && Number.isFinite(lng) && lat !== 0 && lng !== 0) {
     return [lng, lat];
   }
-  return fallback;
+  return null;
+}
+
+export function resolveFacilityAddressLine(facility: any): string {
+  const addr = resolveFacilityAddressObj(facility);
+  return String(addr?.addressLine1 || '').trim();
+}
+
+function resolveManagingFacility(
+  route: any,
+  rawStops: any[],
+  isPurePickup: boolean
+): any | null {
+  const candidates: any[] = [];
+  if (isPurePickup) {
+    for (const s of rawStops) {
+      const orderFac =
+        s?.order?.originFacility ||
+        s?.shipment?.shipmentPackages?.[0]?.package?.order?.originFacility;
+      if (orderFac) candidates.push(orderFac);
+    }
+    if (route?.endFacility) candidates.push(route.endFacility);
+    if (route?.startFacility) candidates.push(route.startFacility);
+  } else {
+    if (route?.startFacility) candidates.push(route.startFacility);
+    for (const s of rawStops) {
+      const orderFac =
+        s?.order?.destinationFacility ||
+        s?.shipment?.shipmentPackages?.[0]?.package?.order?.destinationFacility;
+      if (orderFac) candidates.push(orderFac);
+    }
+    if (route?.endFacility) candidates.push(route.endFacility);
+  }
+
+  const withCoords = candidates.find((fac) => resolveFacilityAddressCoords(fac) !== null);
+  return withCoords || candidates[0] || null;
 }
 
 export function buildRoutePathPlan(
   route: any,
   groupedStops: StopLocationGroup[]
 ): RoutePathPlan {
-  const depotCoords = resolveFacilityAddressCoords(route?.startFacility);
-  const depotName = String(
-    route?.startFacility?.facilityName || 'Bưu cục xuất phát'
-  );
-  const depotCode = String(route?.startFacility?.facilityCode || 'KHO');
-
   const rawStops = Array.isArray(route?.stops) ? route.stops : [];
   const isPurePickup =
     rawStops.length > 0 && rawStops.every((s: any) => s?.stopType === 'PICKUP');
+  const hasFailedDeliveryReturn =
+    !isPurePickup &&
+    rawStops.some(
+      (s: any) =>
+        s?.stopType === 'DELIVERY' &&
+        !s?.facilityId &&
+        (String(s?.status || '').toUpperCase() === 'FAILED' ||
+          String(s?.order?.status || '').toUpperCase() === 'DELIVERY_FAILED')
+    );
+
+  const primaryFacility = resolveManagingFacility(route, rawStops, isPurePickup);
+  const depotCoords = resolveFacilityAddressCoords(primaryFacility);
+  const depotName = String(
+    primaryFacility?.facilityName || (isPurePickup ? 'Bưu cục quản lý' : 'Bưu cục xuất phát')
+  );
+  const depotCode = String(primaryFacility?.facilityCode || '');
+  const depotAddressLine = resolveFacilityAddressLine(primaryFacility);
 
   const endFacility = route?.endFacility;
-  const hasDistinctEndFacility =
+  const endCoords = resolveFacilityAddressCoords(endFacility);
+  const hasDistinctEndFacility = Boolean(
     endFacility &&
-    endFacility.id &&
-    endFacility.id !== route?.startFacility?.id &&
-    endFacility.address;
+      endCoords &&
+      primaryFacility?.id &&
+      endFacility.id &&
+      endFacility.id !== primaryFacility.id
+  );
+
+  const stopWaypoints = groupedStops.map(
+    (g) => [g.longitude, g.latitude] as [number, number]
+  );
+
+  const driverAnchor: [number, number] | null =
+    Array.isArray(route?.driverStartAnchorCoords) &&
+    route.driverStartAnchorCoords.length >= 2 &&
+    Number.isFinite(route.driverStartAnchorCoords[0]) &&
+    Number.isFinite(route.driverStartAnchorCoords[1])
+      ? [route.driverStartAnchorCoords[0], route.driverStartAnchorCoords[1]]
+      : null;
 
   let endDepotCoords: [number, number] | null = null;
   let endDepotName: string | null = null;
+  let endDepotCode: string | null = null;
+  let endDepotAddressLine: string | null = null;
 
-  if (hasDistinctEndFacility) {
-    endDepotCoords = resolveFacilityAddressCoords(endFacility, depotCoords);
-    endDepotName = String(endFacility.facilityName || 'Bưu cục đích');
-  } else if (isPurePickup && groupedStops.length > 0) {
-    endDepotCoords = depotCoords;
-    endDepotName = `Về ${depotName}`;
-  }
-
-  const outboundWaypoints = dedupeConsecutiveCoords([
-    depotCoords,
-    ...groupedStops.map((g) => [g.longitude, g.latitude] as [number, number]),
-  ]);
-
+  let outboundWaypoints: [number, number][] = [];
   let returnWaypoints: [number, number][] = [];
-  if (endDepotCoords && groupedStops.length > 0) {
-    const lastStop = groupedStops[groupedStops.length - 1];
-    const lastCoords: [number, number] = [lastStop.longitude, lastStop.latitude];
-    if (!isSameCoordinate(lastCoords, endDepotCoords)) {
-      returnWaypoints = [lastCoords, endDepotCoords];
+
+  if (isPurePickup) {
+    // Tuyến LẤY HÀNG: Vị trí hiện tại tài xế -> Điểm lấy 1 -> 2 -> 3 -> Kho đích (bưu cục quản lý)
+    outboundWaypoints = dedupeConsecutiveCoords([
+      ...(driverAnchor ? [driverAnchor] : []),
+      ...stopWaypoints,
+    ]);
+    if (depotCoords && stopWaypoints.length > 0) {
+      endDepotCoords = depotCoords;
+      endDepotName = depotName;
+      endDepotCode = depotCode || null;
+      endDepotAddressLine = depotAddressLine || null;
+      const lastStop = stopWaypoints[stopWaypoints.length - 1];
+      if (!isSameCoordinate(lastStop, depotCoords)) {
+        returnWaypoints = [lastStop, depotCoords];
+      }
+    }
+  } else {
+    // Tuyến GIAO HÀNG / TRUNG CHUYỂN: Kho -> Điểm giao 1 -> 2 -> 3
+    outboundWaypoints = dedupeConsecutiveCoords([
+      ...(depotCoords ? [depotCoords] : []),
+      ...stopWaypoints,
+    ]);
+    if (hasDistinctEndFacility && endCoords && stopWaypoints.length > 0) {
+      endDepotCoords = endCoords;
+      endDepotName = String(endFacility.facilityName || 'Bưu cục đích');
+      endDepotCode = String(endFacility.facilityCode || '') || null;
+      endDepotAddressLine = resolveFacilityAddressLine(endFacility) || null;
+      const lastStop = stopWaypoints[stopWaypoints.length - 1];
+      if (!isSameCoordinate(lastStop, endCoords)) {
+        returnWaypoints = [lastStop, endCoords];
+      }
+    } else if (hasFailedDeliveryReturn && depotCoords && stopWaypoints.length > 0) {
+      endDepotCoords = depotCoords;
+      endDepotName = `Hoàn hàng về ${depotName}`;
+      endDepotCode = depotCode || null;
+      endDepotAddressLine = depotAddressLine || null;
+      const lastStop = stopWaypoints[stopWaypoints.length - 1];
+      if (!isSameCoordinate(lastStop, depotCoords)) {
+        returnWaypoints = [lastStop, depotCoords];
+      }
     }
   }
 
-  const legNodes: RouteLegNode[] = [
-    {
-      kind: 'DEPOT',
-      label: depotCode ? `Kho ${depotCode}` : depotName,
-      sublabel: depotName,
-    },
-    ...groupedStops.map((g) => ({
-      kind: 'STOP' as const,
-      pointIndex: g.pointIndex,
-      orderCount: g.stops.length,
-      isCompleted: g.clusterStatus === 'COMPLETED',
-      label:
-        g.stops.length > 1
-          ? `Điểm ${g.pointIndex} (${g.stops.length} đơn)`
-          : `Điểm ${g.pointIndex}`,
-      sublabel: g.shortAddress,
-    })),
-  ];
+  const allStopsCompleted =
+    groupedStops.length > 0 &&
+    groupedStops.every((g) => g.clusterStatus === 'COMPLETED');
 
-  if (endDepotName) {
-    legNodes.push({
-      kind: 'RETURN',
-      label: endDepotName,
-    });
-  }
+  const legNodes: RouteLegNode[] = isPurePickup
+    ? [
+        {
+          kind: 'DRIVER',
+          label: 'Vị trí tài xế',
+          sublabel: driverAnchor ? 'Xuất phát đi lấy hàng' : 'Điểm xuất phát',
+          coords: driverAnchor || stopWaypoints[0] || null,
+          isCompleted: groupedStops.some((g) => g.completedCount > 0),
+          isActive: false,
+        },
+        ...groupedStops.map((g) => ({
+          kind: 'STOP' as const,
+          pointIndex: g.pointIndex,
+          orderCount: g.stops.length,
+          isCompleted: g.clusterStatus === 'COMPLETED',
+          isActive: g.isActive,
+          label:
+            g.stops.length > 1
+              ? `Lấy #${g.pointIndex} (${g.stops.length} đơn)`
+              : `Lấy #${g.pointIndex}`,
+          sublabel: g.shortAddress,
+          coords: [g.longitude, g.latitude] as [number, number],
+        })),
+        {
+          kind: 'RETURN',
+          label: `Kho đích: ${depotCode ? `${depotCode} · ` : ''}${depotName}`,
+          sublabel: depotAddressLine || 'Bàn giao hàng về bưu cục quản lý',
+          coords: depotCoords,
+          isCompleted: String(route?.status || '').toUpperCase() === 'COMPLETED',
+          isActive: allStopsCompleted && String(route?.status || '').toUpperCase() !== 'COMPLETED',
+        },
+      ]
+    : [
+        {
+          kind: 'DEPOT',
+          label: depotCode ? `Kho ${depotCode}` : depotName,
+          sublabel: depotName,
+          coords: depotCoords,
+          isCompleted: groupedStops.some((g) => g.completedCount > 0) || String(route?.status || '').toUpperCase() === 'IN_PROGRESS',
+          isActive: false,
+        },
+        ...groupedStops.map((g) => ({
+          kind: 'STOP' as const,
+          pointIndex: g.pointIndex,
+          orderCount: g.stops.length,
+          isCompleted: g.clusterStatus === 'COMPLETED',
+          isActive: g.isActive,
+          label:
+            g.stops.length > 1
+              ? `Giao #${g.pointIndex} (${g.stops.length} đơn)`
+              : `Giao #${g.pointIndex}`,
+          sublabel: g.shortAddress,
+          coords: [g.longitude, g.latitude] as [number, number],
+        })),
+        ...(endDepotName
+          ? [
+              {
+                kind: 'RETURN' as const,
+                label: endDepotName,
+                sublabel: endDepotAddressLine || undefined,
+                coords: endDepotCoords,
+                isCompleted: String(route?.status || '').toUpperCase() === 'COMPLETED',
+                isActive: allStopsCompleted && String(route?.status || '').toUpperCase() !== 'COMPLETED',
+              },
+            ]
+          : []),
+      ];
 
   return {
     depotCoords,
     depotName,
     depotCode,
+    depotAddressLine,
     endDepotCoords,
     endDepotName,
+    endDepotCode,
+    endDepotAddressLine,
     isPurePickup,
     outboundWaypoints,
     returnWaypoints,

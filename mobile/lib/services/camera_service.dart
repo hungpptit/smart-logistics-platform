@@ -70,9 +70,12 @@ class CameraService {
   }
 
   /// Thuật toán tìm Camera gần nhất (2 tầng tối ưu: Bounding Box O(1) + WGS-84 Distance)
+  /// Hỗ trợ kiểm tra lệch hướng [vehicleBearingDegrees] khi camera có chỉ định chiều đường.
   CameraNearbyResult? findNearbyAlertCamera({
     required LatLng currentPosition,
     double searchRadiusMeters = 500.0,
+    double? vehicleBearingDegrees,
+    double maxBearingDiffDegrees = 105.0,
   }) {
     if (_cameras.isEmpty) return null;
 
@@ -91,6 +94,13 @@ class CameraService {
       if ((cam.latitude - carLat).abs() > deltaDegree ||
           (cam.longitude - carLng).abs() > deltaDegree) {
         continue;
+      }
+
+      if (vehicleBearingDegrees != null && cam.bearing != null) {
+        final diff = ((cam.bearing! - vehicleBearingDegrees + 540) % 360) - 180;
+        if (diff.abs() > maxBearingDiffDegrees) {
+          continue;
+        }
       }
 
       // Tầng 2: Đo khoảng cách trắc địa WGS-84 chính xác đến từng mét
@@ -115,6 +125,63 @@ class CameraService {
     return null;
   }
 
+  /// Tìm các camera nằm dọc gần tuyến đường (sắp xếp theo thứ tự tiến độ trên tuyến).
+  List<({TrafficCamera camera, double routeProgressMeters, double offsetMeters})>
+      findCamerasAlongRoute({
+    required List<LatLng> routePoints,
+    required List<double> cumDist,
+    double corridorMeters = 220.0,
+    String? cameraTypeFilter,
+  }) {
+    if (_cameras.isEmpty || routePoints.isEmpty || cumDist.length != routePoints.length) {
+      return const [];
+    }
+
+    final matches = <({TrafficCamera camera, double routeProgressMeters, double offsetMeters})>[];
+    final step = routePoints.length > 250 ? 2 : 1;
+
+    for (final cam in _cameras) {
+      if (!cam.isActive) continue;
+      if (cameraTypeFilter != null &&
+          cam.cameraType != cameraTypeFilter &&
+          cam.cameraType != 'COMBINED') {
+        continue;
+      }
+
+      double bestDist = double.infinity;
+      double bestProg = 0.0;
+
+      for (int i = 0; i < routePoints.length; i += step) {
+        final pt = routePoints[i];
+        if ((pt.latitude - cam.latitude).abs() > 0.005 ||
+            (pt.longitude - cam.longitude).abs() > 0.005) {
+          continue;
+        }
+        final d = Geolocator.distanceBetween(
+          pt.latitude,
+          pt.longitude,
+          cam.latitude,
+          cam.longitude,
+        );
+        if (d < bestDist) {
+          bestDist = d;
+          bestProg = cumDist[i];
+        }
+      }
+
+      if (bestDist <= corridorMeters) {
+        matches.add((
+          camera: cam,
+          routeProgressMeters: bestProg,
+          offsetMeters: bestDist,
+        ));
+      }
+    }
+
+    matches.sort((a, b) => a.routeProgressMeters.compareTo(b.routeProgressMeters));
+    return matches;
+  }
+
   /// Reset trạng thái đã thông báo cho toàn bộ camera khi bắt đầu cuốc mới
   void resetAnnouncements() {
     for (final cam in _cameras) {
@@ -134,8 +201,14 @@ class CameraService {
       TrafficCamera(code: 'CAM_HCMC_TD_06', name: 'Camera Đường Nguyễn Duy Trinh - Vòng xoay Phú Hữu', address: 'Vòng xoay Phú Hữu, TP. Thủ Đức', latitude: 10.793812, longitude: 106.791245, warningDistance: 350, district: 'Thành phố Thủ Đức'),
       TrafficCamera(code: 'CAM_HCMC_TD_07', name: 'Camera Ngã ba Cát Lái - Đồng Văn Cống', address: 'Đồng Văn Cống, TP. Thủ Đức', latitude: 10.776123, longitude: 106.769845, warningDistance: 400, district: 'Thành phố Thủ Đức'),
       TrafficCamera(code: 'CAM_HCMC_TD_08', name: 'Camera Ngã tư Tây Hòa (RMK)', address: 'Võ Nguyên Giáp giao Tây Hòa, TP. Thủ Đức', latitude: 10.825612, longitude: 106.761245, warningDistance: 350, district: 'Thành phố Thủ Đức'),
-      TrafficCamera(code: 'CAM_HCMC_TD_09', name: 'Camera Nút giao Trạm 2 - Suối Tiên', address: 'Quốc Lộ 1A giao Xa Lộ Hà Nội, TP. Thủ Đức', latitude: 10.865412, longitude: 106.797821, warningDistance: 450, district: 'Thành phố Thủ Đức'),
-      TrafficCamera(code: 'CAM_HCMC_TD_10', name: 'Camera Đường Lê Văn Việt - Đình Phong Phú', address: 'Lê Văn Việt giao Đình Phong Phú, TP. Thủ Đức', latitude: 10.846512, longitude: 106.779812, warningDistance: 300, district: 'Thành phố Thủ Đức'),
+      TrafficCamera(code: 'CAM_HCMC_TD_09', name: 'Camera Nút giao Trạm 2 - Suối Tiên', address: 'Quốc Lộ 1A giao Xa Lộ Hà Nội, TP. Thủ Đức', latitude: 10.86483, longitude: 106.79817, warningDistance: 450, cameraType: 'SPEED', speedLimitKmh: 70, district: 'Thành phố Thủ Đức'),
+      TrafficCamera(code: 'CAM_HCMC_TD_10', name: 'Camera Ngã tư Lê Văn Việt - Đình Phong Phú', address: 'Lê Văn Việt giao Đình Phong Phú, TP. Thủ Đức', latitude: 10.846119, longitude: 106.779875, warningDistance: 300, cameraType: 'RED_LIGHT', speedLimitKmh: 50, district: 'Thành phố Thủ Đức'),
+      TrafficCamera(code: 'CAM_HCMC_TD_11', name: 'Camera Ngã tư Lê Văn Việt - Man Thiện (Khu CNC)', address: 'Lê Văn Việt giao Man Thiện - Lã Xuân Oai, TP. Thủ Đức', latitude: 10.847307, longitude: 106.786971, warningDistance: 350, cameraType: 'COMBINED', speedLimitKmh: 50, district: 'Thành phố Thủ Đức'),
+      TrafficCamera(code: 'CAM_HCMC_TD_14', name: 'Camera Ngã tư Võ Văn Ngân - Đặng Văn Bi', address: 'Võ Văn Ngân giao Đặng Văn Bi, TP. Thủ Đức', latitude: 10.85025, longitude: 106.76249, warningDistance: 300, cameraType: 'RED_LIGHT', speedLimitKmh: 50, district: 'Thành phố Thủ Đức'),
+      TrafficCamera(code: 'CAM_HCMC_TD_17', name: 'Camera Ngã tư Phạm Văn Đồng - Tô Ngọc Vân', address: 'Phạm Văn Đồng giao Tô Ngọc Vân, TP. Thủ Đức', latitude: 10.84912, longitude: 106.7461, warningDistance: 400, cameraType: 'COMBINED', speedLimitKmh: 60, district: 'Thành phố Thủ Đức'),
+      TrafficCamera(code: 'CAM_HCMC_TD_20', name: 'Camera Ngã tư Linh Trung - Quốc lộ 1A', address: 'Quốc lộ 1A giao Đường Linh Trung, TP. Thủ Đức', latitude: 10.861792, longitude: 106.775295, warningDistance: 400, cameraType: 'COMBINED', speedLimitKmh: 60, district: 'Thành phố Thủ Đức'),
+      TrafficCamera(code: 'CAM_HCMC_TD_23', name: 'Camera Ngã tư Đỗ Xuân Hợp - Dương Đình Hội', address: 'Đỗ Xuân Hợp giao Dương Đình Hội, TP. Thủ Đức', latitude: 10.82294, longitude: 106.77119, warningDistance: 350, cameraType: 'RED_LIGHT', speedLimitKmh: 50, district: 'Thành phố Thủ Đức'),
+      TrafficCamera(code: 'CAM_HCMC_TD_26', name: 'Camera Nút giao An Phú (Mai Chí Thọ)', address: 'Nút giao An Phú, TP. Thủ Đức', latitude: 10.793234, longitude: 106.751669, warningDistance: 400, cameraType: 'COMBINED', speedLimitKmh: 60, district: 'Thành phố Thủ Đức'),
       TrafficCamera(code: 'CAM_HCMC_BT_01', name: 'Camera Ngã tư Hàng Xanh', address: 'Điện Biên Phủ giao Xô Viết Nghệ Tĩnh, Q. Bình Thạnh', latitude: 10.801625, longitude: 106.711831, warningDistance: 350, district: 'Bình Thạnh'),
       TrafficCamera(code: 'CAM_HCMC_BT_02', name: 'Camera Chân Cầu Sài Gòn (về Bình Thạnh)', address: 'Điện Biên Phủ, Phường 22, Q. Bình Thạnh', latitude: 10.798512, longitude: 106.721415, warningDistance: 400, district: 'Bình Thạnh'),
       TrafficCamera(code: 'CAM_HCMC_BT_03', name: 'Camera Phạm Văn Đồng - Phan Văn Trị', address: 'Phạm Văn Đồng giao Phan Văn Trị, Q. Bình Thạnh', latitude: 10.820512, longitude: 106.697845, warningDistance: 450, district: 'Bình Thạnh'),

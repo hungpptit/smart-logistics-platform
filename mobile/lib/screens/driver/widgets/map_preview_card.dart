@@ -6,6 +6,7 @@ import 'package:latlong2/latlong.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_typography.dart';
 import '../../../core/theme/app_styles.dart';
+import '../mappers/driver_route_mapper.dart';
 import '../mappers/driver_stop_cluster_helper.dart';
 import 'map_stop_pin.dart';
 
@@ -19,6 +20,8 @@ class MapPreviewCard extends StatelessWidget {
   final bool isLinehaul;
   final bool needsReturnToHub;
   final bool isDeliveryReturn;
+  final bool isPickupRoute;
+  final DriverFacilityInfo? facility;
 
   const MapPreviewCard({
     super.key,
@@ -31,6 +34,8 @@ class MapPreviewCard extends StatelessWidget {
     this.isLinehaul = false,
     this.needsReturnToHub = true,
     this.isDeliveryReturn = false,
+    this.isPickupRoute = false,
+    this.facility,
   });
 
   String _formatMinutes(int minutes) {
@@ -49,12 +54,19 @@ class MapPreviewCard extends StatelessWidget {
     final double avgSpeedKmh = isLinehaulMode ? 60.0 : 25.0;
     final List<DriverStopLocationGroup> groupedStops =
         groupDriverStopsByLocation(stops, fallbackLocation: currentLocation);
-    final DriverStopLocationGroup? nextGroup = groupedStops.isEmpty
-        ? null
-        : groupedStops.firstWhere(
-            (g) => !g.isAllCompleted,
-            orElse: () => groupedStops.first,
-          );
+    final DriverStopLocationGroup? nextGroup = findActiveStopGroup(
+      groupedStops,
+      isRouteStarted: true,
+    );
+    final DriverStopLocationGroup? activeStopGroup = findActiveStopGroup(
+      groupedStops,
+      isRouteStarted: isRouteStarted,
+    );
+    final List<DriverStopLocationGroup> orderedStopGroups =
+        sortStopGroupsForMapPaint(
+      groupedStops,
+      activeGroup: activeStopGroup,
+    );
 
     final bool allCompleted = stops.isNotEmpty &&
         stops.every((s) =>
@@ -70,22 +82,38 @@ class MapPreviewCard extends StatelessWidget {
             s['status'] == 'ĐÃ HỦY' ||
             s['status'] == 'COMPLETED');
 
+    final LatLng? hubLoc = facility?.location;
+    final String hubDisplayName = (facility?.name.isNotEmpty == true)
+        ? facility!.name
+        : 'Bưu cục quản lý';
+
+    final List<LatLng> fallbackWaypoints = isPickupRoute && !isLinehaulMode
+        ? [
+            currentLocation,
+            ...groupedStops.map((g) => g.point),
+            ?hubLoc,
+          ]
+        : [
+            hubLoc ?? currentLocation,
+            ...groupedStops.map((g) => g.point),
+            if (needsReturnToHub) ?hubLoc,
+          ];
+
     double distanceKm = 0.0;
     int estimatedMinutes = 0;
 
     if (stops.isEmpty) {
       distanceKm = 0.0;
       estimatedMinutes = 0;
-    } else if (allCompleted) {
-      final double hubLat = 10.8460;
-      final double hubLng = 106.7860;
+    } else if (allCompleted && hubLoc != null) {
       final double distanceMeters = Geolocator.distanceBetween(
-        currentLocation.latitude, currentLocation.longitude, hubLat, hubLng,
+        currentLocation.latitude, currentLocation.longitude,
+        hubLoc.latitude, hubLoc.longitude,
       );
       distanceKm = distanceMeters / 1000.0;
       estimatedMinutes = (distanceKm / avgSpeedKmh * 60).round();
       if (estimatedMinutes < 2) estimatedMinutes = 2;
-    } else {
+    } else if (!allCompleted) {
       final activeStop = stops.firstWhere(
         (s) => s['isCheckedIn'] != true,
         orElse: () => stops.isNotEmpty ? stops.first : <String, dynamic>{},
@@ -112,67 +140,93 @@ class MapPreviewCard extends StatelessWidget {
         border: Border.all(color: AppColors.surfaceContainer),
       ),
       child: Stack(
-        children: [
-          Positioned.fill(
-            child: FlutterMap(
-              mapController: mapController,
-              options: MapOptions(
-                initialCenter: currentLocation,
-                initialZoom: 13.0,
-              ),
-              children: [
-                TileLayer(
-                  urlTemplate: AppConfig.mapTileUrl,
-                  userAgentPackageName: 'com.velocity.slp.velocity_mobile',
-                  maxZoom: 20.0,
-                  maxNativeZoom: 18,
-                ),
-                PolylineLayer(
-                  polylines: [
-                    Polyline(
-                      points: roadPolylinePoints.isNotEmpty
-                          ? roadPolylinePoints
-                          : [
-                              currentLocation,
-                              ...groupedStops.map((g) => g.point),
-                            ],
-                      strokeWidth: 3.5,
-                      color: AppColors.logisticsRed,
+            children: [
+              Positioned.fill(
+                child: FlutterMap(
+                  mapController: mapController,
+                  options: MapOptions(
+                    initialCenter: currentLocation,
+                    initialZoom: 13.0,
+                  ),
+                  children: [
+                    TileLayer(
+                      urlTemplate: AppConfig.mapTileUrl,
+                      userAgentPackageName: 'com.velocity.slp.velocity_mobile',
+                      maxZoom: 20.0,
+                      maxNativeZoom: 18,
                     ),
-                  ],
-                ),
-                MarkerLayer(
-                  markers: [
-                    ...groupedStops.map((group) {
-                      return Marker(
-                        point: group.point,
-                        width: group.hasMultipleOrders ? 92.0 : 30.0,
-                        height: 30.0,
-                        child: MapStopPin(
-                          label: '${group.pointIndex}',
-                          orderCount: group.orderCount,
-                          isAllCompleted: group.isAllCompleted,
-                          isPartial: group.isPartial,
-                          compact: true,
-                          onTap: () => showDriverStopGroupSheet(context, group),
+                    PolylineLayer(
+                      polylines: [
+                        Polyline(
+                          points: roadPolylinePoints.isNotEmpty
+                              ? roadPolylinePoints
+                              : fallbackWaypoints,
+                          strokeWidth: 3.5,
+                          color: AppColors.logisticsRed,
                         ),
-                      );
-                    }),
-                    Marker(
-                      point: currentLocation,
-                      width: 30.0,
-                      height: 30.0,
-                      child: const Icon(
-                        Icons.my_location,
-                        color: AppColors.logisticsRed,
-                        size: 24.0,
-                      ),
+                      ],
+                    ),
+                    MarkerLayer(
+                      markers: [
+                        if (hubLoc != null)
+                          Marker(
+                            point: hubLoc,
+                            width: 205.0,
+                            height: 36.0,
+                            child: MapHubPin(
+                              code: facility?.code ?? 'KHO',
+                              isPickupHub: isPickupRoute && !isLinehaulMode,
+                              isHighlighted: allCompleted && needsReturnToHub,
+                              compact: true,
+                              onTap: () => showDriverFacilitySheet(
+                                context,
+                                name: hubDisplayName,
+                                code: facility?.code ?? '',
+                                address: facility?.address ?? '',
+                                latitude: hubLoc.latitude,
+                                longitude: hubLoc.longitude,
+                                isPickupHub: isPickupRoute && !isLinehaulMode,
+                              ),
+                            ),
+                          ),
+                        ...orderedStopGroups.map((group) {
+                          final bool isGroupActive =
+                              activeStopGroup != null &&
+                                  group.pointIndex == activeStopGroup.pointIndex;
+                          return Marker(
+                            point: group.point,
+                            width: group.hasMultipleOrders ? 104.0 : 36.0,
+                            height: 36.0,
+                            child: MapStopPin(
+                              label: '${group.pointIndex}',
+                              orderCount: group.orderCount,
+                              isActive: isGroupActive,
+                              isAllCompleted: group.isAllCompleted,
+                              isPartial: group.isPartial,
+                              compact: true,
+                              onTap: () => showDriverStopGroupSheet(
+                                context,
+                                group,
+                                isActiveGroup: isGroupActive,
+                              ),
+                            ),
+                          );
+                        }),
+                        Marker(
+                          point: currentLocation,
+                          width: 30.0,
+                          height: 30.0,
+                          child: const Icon(
+                            Icons.my_location,
+                            color: AppColors.logisticsRed,
+                            size: 24.0,
+                          ),
+                        ),
+                      ],
                     ),
                   ],
                 ),
-              ],
-            ),
-          ),
+              ),
           Positioned.fill(
             child: IgnorePointer(
               child: Container(
@@ -209,7 +263,11 @@ class MapPreviewCard extends StatelessWidget {
                     width: 36.0,
                     height: 36.0,
                     decoration: BoxDecoration(
-                      color: allCompleted ? Colors.green.shade700 : AppColors.logisticsRed,
+                      color: allCompleted
+                          ? MapStopPin.completedGreen
+                          : isRouteStarted
+                              ? MapStopPin.activeBlue
+                              : MapStopPin.upcomingSlate,
                       shape: BoxShape.circle,
                     ),
                     child: Icon(
@@ -243,7 +301,11 @@ class MapPreviewCard extends StatelessWidget {
                           style: AppTypography.labelMd.copyWith(
                             color: stops.isEmpty
                                 ? AppColors.secondary
-                                : (allCompleted ? Colors.green.shade900 : AppColors.logisticsRed),
+                                : (allCompleted
+                                    ? Colors.green.shade900
+                                    : (isRouteStarted
+                                        ? MapStopPin.activeBlue
+                                        : MapStopPin.upcomingSlate)),
                             fontWeight: FontWeight.bold,
                           ),
                         ),
@@ -252,7 +314,9 @@ class MapPreviewCard extends StatelessWidget {
                               ? 'Chờ nhận chuyến từ Bưu cục (0.0 km)'
                               : (allCompleted
                                   ? (needsReturnToHub
-                                      ? 'Bưu cục Tăng Nhơn Phú (${_formatMinutes(estimatedMinutes)} - ${distanceKm.toStringAsFixed(1)} km)'
+                                      ? (hubLoc != null
+                                          ? '$hubDisplayName (${_formatMinutes(estimatedMinutes)} - ${distanceKm.toStringAsFixed(1)} km)'
+                                          : hubDisplayName)
                                       : 'Không có kiện hàng cần quay về bưu cục')
                                   : '${_formatMinutes(estimatedMinutes)} (${distanceKm.toStringAsFixed(1)} km)'),
                           style: AppTypography.bodyMd.copyWith(

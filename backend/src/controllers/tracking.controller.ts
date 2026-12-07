@@ -5,6 +5,34 @@ import { PUBLIC_ORDER_STATUS_MAP, getOrderStatusSubtitle, IGNORED_PUBLIC_TRACKIN
 import { buildOrderRouteChecklist } from '../services/routing/order_route_checklist.service';
 import { maskPhone, coarsenCoordinate } from '../utils/mask.util';
 
+const ROUTE_STATUS_PRIORITY: Record<string, number> = {
+  IN_PROGRESS: 0,
+  ASSIGNED: 1,
+  PLANNED: 2,
+};
+
+export function selectPreferredRouteStop<
+  T extends { status?: string | null; route?: { id: string; status?: string | null } | null }
+>(routeStops: T[] = []): T | null {
+  let best: T | null = null;
+  let bestRank = Number.MAX_SAFE_INTEGER;
+  for (const rs of routeStops) {
+    if (!rs?.route) continue;
+    const status = String(rs.route.status || '').toUpperCase();
+    const stopStatus = String(rs.status || '').toUpperCase();
+    const baseRank = ROUTE_STATUS_PRIORITY[status] ?? 3;
+    // Hạ ưu tiên điểm dừng đã bỏ qua sự cố / thất bại để ưu tiên chuyến mới đang hoạt động
+    const penalty = stopStatus === 'SKIPPED' || stopStatus === 'FAILED' ? 10 : 0;
+    const rank = baseRank + penalty;
+    if (rank < bestRank) {
+      bestRank = rank;
+      best = rs;
+      if (rank === 0) break;
+    }
+  }
+  return best;
+}
+
 export class TrackingController {
   /**
    * Public Order Tracking Lookup Endpoint (No Auth Required)
@@ -156,36 +184,34 @@ export class TrackingController {
       const senderName = order.customer?.fullName || order.customer?.companyName || 'Người gửi';
       const senderPhone = order.customer?.phone || 'N/A';
 
-      // 2. Extract Route ID if assigned
+      // 2. Extract Route ID if assigned (prefer IN_PROGRESS -> ASSIGNED -> PLANNED over COMPLETED)
       let activeRouteId: string | null = null;
+      let activeRouteStatus: string | null = null;
       let driverName: string = 'Shipper';
       let driverPhone: string = '';
       let vehiclePlate: string = 'Xe máy chuyên dụng';
 
-      if (order.routeStops && order.routeStops.length > 0) {
-        for (const rs of order.routeStops) {
-          if (rs.route) {
-            activeRouteId = rs.route.id;
-            const dva = rs.route.driverVehicleAssignment;
-            const driverStaff = dva?.driver;
-            if (driverStaff && driverStaff.fullName) {
-              driverName = driverStaff.fullName;
-              driverPhone = driverStaff.phone || '';
-            } else if (driverStaff && driverStaff.user) {
-              driverName = driverStaff.user.username;
-              driverPhone = driverStaff.phone || '';
-            }
-            if (dva?.vehicle) {
-              vehiclePlate = dva.vehicle.plateNumber || vehiclePlate;
-            }
-            break;
-          }
+      const preferredStop = selectPreferredRouteStop(order.routeStops || []);
+      if (preferredStop?.route) {
+        activeRouteId = preferredStop.route.id;
+        activeRouteStatus = String(preferredStop.route.status || '').toUpperCase();
+        const dva = preferredStop.route.driverVehicleAssignment;
+        const driverStaff = dva?.driver;
+        if (driverStaff && driverStaff.fullName) {
+          driverName = driverStaff.fullName;
+          driverPhone = driverStaff.phone || '';
+        } else if (driverStaff && driverStaff.user) {
+          driverName = driverStaff.user.username;
+          driverPhone = driverStaff.phone || '';
+        }
+        if (dva?.vehicle) {
+          vehiclePlate = dva.vehicle.plateNumber || vehiclePlate;
         }
       }
 
-      // 3. Try reading live GPS location from Redis
+      // 3. Try reading live GPS location from Redis only when route is actively running/assigned
       let liveGps: { latitude: number; longitude: number; recordedAt: string } | null = null;
-      if (activeRouteId) {
+      if (activeRouteId && (activeRouteStatus === 'IN_PROGRESS' || activeRouteStatus === 'ASSIGNED')) {
         try {
           const redisData = await redis.get(`driver:location:${activeRouteId}`);
           if (redisData) {
@@ -294,33 +320,52 @@ export class TrackingController {
           createdAtRaw: te.createdAt.toISOString(),
         }));
 
-      // Coordinates setup
-      const senderLat = Number(order.pickupLatitude) || Number(order.pickupAddress?.latitude) || 10.857;
-      const senderLng = Number(order.pickupLongitude) || Number(order.pickupAddress?.longitude) || 106.774;
-      const receiverLat = Number(order.deliveryLatitude) || Number(order.deliveryAddress?.latitude) || 10.824;
-      const receiverLng = Number(order.deliveryLongitude) || Number(order.deliveryAddress?.longitude) || 106.759;
+      // Coordinates setup (avoid guessing another facility when address coordinates are absent)
+      const toFiniteCoord = (val: unknown): number | null => {
+        if (val === null || val === undefined || val === '') return null;
+        const n = Number(val);
+        return Number.isFinite(n) && n !== 0 ? n : null;
+      };
 
-      const originFacilityLat = Number(order.originFacility?.address?.latitude) || senderLat;
-      const originFacilityLng = Number(order.originFacility?.address?.longitude) || senderLng;
-      const destFacilityLat = Number(order.destinationFacility?.address?.latitude) || receiverLat;
-      const destFacilityLng = Number(order.destinationFacility?.address?.longitude) || receiverLng;
+      const senderLat = toFiniteCoord(order.pickupLatitude) ?? toFiniteCoord(order.pickupAddress?.latitude);
+      const senderLng = toFiniteCoord(order.pickupLongitude) ?? toFiniteCoord(order.pickupAddress?.longitude);
+      const receiverLat = toFiniteCoord(order.deliveryLatitude) ?? toFiniteCoord(order.deliveryAddress?.latitude);
+      const receiverLng = toFiniteCoord(order.deliveryLongitude) ?? toFiniteCoord(order.deliveryAddress?.longitude);
+
+      const originFacilityLat = toFiniteCoord(order.originFacility?.address?.latitude);
+      const originFacilityLng = toFiniteCoord(order.originFacility?.address?.longitude);
+      const destFacilityLat = toFiniteCoord(order.destinationFacility?.address?.latitude);
+      const destFacilityLng = toFiniteCoord(order.destinationFacility?.address?.longitude);
 
       // Determine whether order is in pickup/origin phase or destination/delivery phase
-      const isAtDestinationPhase = ['ARRIVED_DEST_FACILITY', 'AT_DEST_HUB', 'OUT_FOR_DELIVERY', 'DELIVERED', 'COMPLETED'].includes(order.status);
+      const isAtDestinationPhase = [
+        'ARRIVED_DEST_FACILITY',
+        'AT_DEST_HUB',
+        'OUT_FOR_DELIVERY',
+        'DELIVERED',
+        'COMPLETED',
+        'DELIVERY_FAILED',
+        'RETURNING',
+        'RETURNED',
+      ].includes(order.status);
 
-      // Determine current facility object based on package.currentFacility or phase
-      const currentFacilityObj = (order.package as any)?.currentFacility || (isAtDestinationPhase
-        ? (order.destinationFacility || order.originFacility)
-        : (order.originFacility || order.destinationFacility));
+      // Before destination hub arrival, keep originFacility as managing facility so pickup routes never point to destination hub.
+      const currentFacilityObj = isAtDestinationPhase
+        ? ((order.package as any)?.currentFacility || order.destinationFacility || order.originFacility)
+        : (order.originFacility || (order.package as any)?.currentFacility || order.destinationFacility);
 
       const currentFacilityName = currentFacilityObj?.facilityName || (isAtDestinationPhase ? 'Bưu cục phân phối' : 'Bưu cục tiếp nhận');
-      const currentFacilityLat = Number(currentFacilityObj?.address?.latitude) || (isAtDestinationPhase ? destFacilityLat : originFacilityLat);
-      const currentFacilityLng = Number(currentFacilityObj?.address?.longitude) || (isAtDestinationPhase ? destFacilityLng : originFacilityLng);
+      const currentFacilityLat =
+        toFiniteCoord(currentFacilityObj?.address?.latitude) ??
+        (isAtDestinationPhase ? destFacilityLat : originFacilityLat);
+      const currentFacilityLng =
+        toFiniteCoord(currentFacilityObj?.address?.longitude) ??
+        (isAtDestinationPhase ? destFacilityLng : originFacilityLng);
 
       // Determine current driver / motorbike location
       const isPickupPhase = ['PICKING', 'PICKUP_ASSIGNED', 'READY_FOR_PICKUP'].includes(order.status);
-      const currentDriverLat = liveGps?.latitude || (order.status === 'OUT_FOR_DELIVERY' ? destFacilityLat : isPickupPhase ? senderLat : currentFacilityLat);
-      const currentDriverLng = liveGps?.longitude || (order.status === 'OUT_FOR_DELIVERY' ? destFacilityLng : isPickupPhase ? senderLng : currentFacilityLng);
+      const currentDriverLat = liveGps?.latitude ?? (order.status === 'OUT_FOR_DELIVERY' ? destFacilityLat : isPickupPhase ? senderLat : currentFacilityLat);
+      const currentDriverLng = liveGps?.longitude ?? (order.status === 'OUT_FOR_DELIVERY' ? destFacilityLng : isPickupPhase ? senderLng : currentFacilityLng);
 
       const shipmentCode = order.package?.shipmentPackages?.[0]?.shipment?.shipmentCode || null;
 
@@ -356,6 +401,7 @@ export class TrackingController {
       const trackingPayload = {
         code: order.orderCode,
         shipmentCode: shipmentCode,
+        pickupType: order.pickupType,
         status: order.status,
         statusLabel: currentStatusInfo.label,
         eta: order.estimatedDeliveryDate
@@ -368,7 +414,9 @@ export class TrackingController {
         receiverPhone: maskPhone(order.receiverPhone),
         receiverAddress: order.deliveryAddressText || order.deliveryAddress?.addressLine1 || '',
         originFacilityName: order.originFacility?.facilityName || 'Bưu cục tiếp nhận',
+        originFacilityAddress: order.originFacility?.address?.addressLine1 || '',
         destinationFacilityName: order.destinationFacility?.facilityName || 'Bưu cục phân phối',
+        destinationFacilityAddress: order.destinationFacility?.address?.addressLine1 || '',
         currentFacilityName: currentFacilityName,
         driverName,
         driverPhone,
@@ -376,12 +424,36 @@ export class TrackingController {
         routeId: activeRouteId,
         liveGps,
         coordinates: {
-          sender: { lat: coarsenCoordinate(senderLat), lng: coarsenCoordinate(senderLng) },
-          originFacility: { lat: originFacilityLat, lng: originFacilityLng },
-          destFacility: { lat: destFacilityLat, lng: destFacilityLng },
-          currentFacility: { name: currentFacilityName, lat: currentFacilityLat, lng: currentFacilityLng },
-          receiver: { lat: coarsenCoordinate(receiverLat), lng: coarsenCoordinate(receiverLng) },
-          currentDriver: { lat: currentDriverLat, lng: currentDriverLng },
+          sender: senderLat !== null && senderLng !== null
+            ? { lat: coarsenCoordinate(senderLat), lng: coarsenCoordinate(senderLng) }
+            : null,
+          originFacility: originFacilityLat !== null && originFacilityLng !== null
+            ? {
+                name: order.originFacility?.facilityName || 'Bưu cục tiếp nhận',
+                code: order.originFacility?.facilityCode || null,
+                address: order.originFacility?.address?.addressLine1 || '',
+                lat: originFacilityLat,
+                lng: originFacilityLng,
+              }
+            : null,
+          destFacility: destFacilityLat !== null && destFacilityLng !== null
+            ? {
+                name: order.destinationFacility?.facilityName || 'Bưu cục phân phối',
+                code: order.destinationFacility?.facilityCode || null,
+                address: order.destinationFacility?.address?.addressLine1 || '',
+                lat: destFacilityLat,
+                lng: destFacilityLng,
+              }
+            : null,
+          currentFacility: currentFacilityLat !== null && currentFacilityLng !== null
+            ? { name: currentFacilityName, lat: currentFacilityLat, lng: currentFacilityLng }
+            : null,
+          receiver: receiverLat !== null && receiverLng !== null
+            ? { lat: coarsenCoordinate(receiverLat), lng: coarsenCoordinate(receiverLng) }
+            : null,
+          currentDriver: currentDriverLat !== null && currentDriverLng !== null
+            ? { lat: currentDriverLat, lng: currentDriverLng }
+            : null,
         },
         timeline: timelineEvents,
         trackingEvents: formattedTrackingEvents,

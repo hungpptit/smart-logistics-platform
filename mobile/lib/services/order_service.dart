@@ -136,30 +136,132 @@ class OrderService {
     return [];
   }
 
-  /// Tra cứu nhanh thông tin đơn hàng theo mã vận đơn thật
-  static Future<Map<String, dynamic>?> trackOrder(String code) async {
+  /// Tra cứu thông tin công khai kèm GPS live và tọa độ bưu cục
+  static Future<Map<String, dynamic>?> fetchPublicTracking(String code) async {
     try {
-      final token = await AuthService.getToken();
-      if (token == null || token.isEmpty) return null;
-
-      final url = Uri.parse(ApiConstants.orderByCode(code));
-      debugPrint('📦 [OrderService] Đang gửi GET $url');
-
+      final url = Uri.parse(ApiConstants.publicTracking(code.trim()));
       final response = await http.get(
         url,
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': 'Bearer $token',
-        },
-      );
+        headers: const {'Content-Type': 'application/json'},
+      ).timeout(const Duration(seconds: 6));
 
       final body = jsonDecode(response.body);
       if (response.statusCode == 200 && body['success'] == true && body['data'] != null) {
         return Map<String, dynamic>.from(body['data']);
       }
     } catch (e) {
-      debugPrint('❌ [OrderService] Lỗi trackOrder: $e');
+      debugPrint('⚠️ [OrderService] Lỗi fetchPublicTracking: $e');
     }
+    return null;
+  }
+
+  /// Tra cứu nhanh thông tin đơn hàng theo mã vận đơn thật (kết hợp public tracking cho liveGps & bưu cục)
+  static Future<Map<String, dynamic>?> trackOrder(String code) async {
+    final cleanCode = code.trim().toUpperCase();
+    Map<String, dynamic>? privateOrder;
+    Map<String, dynamic>? publicOrder;
+
+    final results = await Future.wait<Map<String, dynamic>?>([
+      () async {
+        try {
+          final token = await AuthService.getToken();
+          if (token == null || token.isEmpty) return null;
+
+          final url = Uri.parse(ApiConstants.orderByCode(cleanCode));
+          debugPrint('📦 [OrderService] Đang gửi GET $url');
+
+          final response = await http.get(
+            url,
+            headers: {
+              'Content-Type': 'application/json',
+              'Authorization': 'Bearer $token',
+            },
+          ).timeout(const Duration(seconds: 6));
+
+          final body = jsonDecode(response.body);
+          if (response.statusCode == 200 && body['success'] == true && body['data'] != null) {
+            return Map<String, dynamic>.from(body['data']);
+          }
+        } catch (e) {
+          debugPrint('❌ [OrderService] Lỗi trackOrder: $e');
+        }
+        return null;
+      }(),
+      fetchPublicTracking(cleanCode),
+    ]);
+
+    privateOrder = results[0];
+    publicOrder = results[1];
+
+    if (privateOrder != null) {
+      if (publicOrder != null) {
+        privateOrder['publicTracking'] = publicOrder;
+        privateOrder['liveGps'] ??= publicOrder['liveGps'];
+        privateOrder['coordinates'] ??= publicOrder['coordinates'];
+        privateOrder['driverName'] ??= publicOrder['driverName'];
+        privateOrder['vehiclePlate'] ??= publicOrder['vehiclePlate'];
+        if ((privateOrder['routeChecklist'] is! List ||
+                (privateOrder['routeChecklist'] as List).isEmpty) &&
+            publicOrder['routeChecklist'] is List) {
+          privateOrder['routeChecklist'] = publicOrder['routeChecklist'];
+        }
+      }
+      return privateOrder;
+    }
+
+    // Fallback cho trường hợp người nhận tra cứu đơn không thuộc customerId của mình
+    if (publicOrder != null) {
+      final coords = publicOrder['coordinates'] is Map
+          ? Map<String, dynamic>.from(publicOrder['coordinates'])
+          : <String, dynamic>{};
+      final senderCoord = coords['sender'] is Map ? Map<String, dynamic>.from(coords['sender']) : null;
+      final receiverCoord = coords['receiver'] is Map ? Map<String, dynamic>.from(coords['receiver']) : null;
+      final originFacCoord = coords['originFacility'] is Map ? Map<String, dynamic>.from(coords['originFacility']) : null;
+      final destFacCoord = coords['destFacility'] is Map ? Map<String, dynamic>.from(coords['destFacility']) : null;
+
+      return {
+        'orderCode': publicOrder['code'] ?? cleanCode,
+        'status': publicOrder['status'] ?? 'CREATED',
+        'pickupType': publicOrder['pickupType'] ?? 'PICKUP',
+        'pickupAddressText': publicOrder['senderAddress'] ?? '',
+        'deliveryAddressText': publicOrder['receiverAddress'] ?? 'Chưa xác định',
+        'pickupLatitude': senderCoord?['lat'],
+        'pickupLongitude': senderCoord?['lng'],
+        'deliveryLatitude': receiverCoord?['lat'],
+        'deliveryLongitude': receiverCoord?['lng'],
+        'originFacility': originFacCoord != null
+            ? {
+                'facilityName': publicOrder['originFacilityName'] ?? originFacCoord['name'],
+                'facilityCode': originFacCoord['code'],
+                'address': {
+                  'addressLine1': publicOrder['originFacilityAddress'] ?? originFacCoord['address'] ?? '',
+                  'latitude': originFacCoord['lat'],
+                  'longitude': originFacCoord['lng'],
+                },
+              }
+            : null,
+        'destinationFacility': destFacCoord != null
+            ? {
+                'facilityName': publicOrder['destinationFacilityName'] ?? destFacCoord['name'],
+                'facilityCode': destFacCoord['code'],
+                'address': {
+                  'addressLine1': publicOrder['destinationFacilityAddress'] ?? destFacCoord['address'] ?? '',
+                  'latitude': destFacCoord['lat'],
+                  'longitude': destFacCoord['lng'],
+                },
+              }
+            : null,
+        'routeChecklist': publicOrder['routeChecklist'] ?? const [],
+        'statusHistory': const [],
+        'publicTimeline': publicOrder['timeline'] ?? const [],
+        'publicTracking': publicOrder,
+        'liveGps': publicOrder['liveGps'],
+        'coordinates': coords,
+        'driverName': publicOrder['driverName'],
+        'vehiclePlate': publicOrder['vehiclePlate'],
+      };
+    }
+
     return null;
   }
 

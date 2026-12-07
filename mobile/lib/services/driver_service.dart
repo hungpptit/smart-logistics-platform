@@ -441,6 +441,72 @@ class DriverService {
     }
   }
 
+  /// Report Driver/Vehicle Incident & Stop Remaining Stops (POST /routes/:id/incident-stop)
+  static Future<
+      ({
+        bool success,
+        String? message,
+        bool autoCompleted,
+        int requiredHandoverCount,
+      })> reportIncidentStop(
+    String routeId, {
+    required String reason,
+  }) async {
+    try {
+      final token = await AuthService.getToken();
+      if (token == null || token.isEmpty) {
+        return (
+          success: false,
+          message: 'Phiên đăng nhập đã hết hạn',
+          autoCompleted: false,
+          requiredHandoverCount: 0,
+        );
+      }
+
+      final url = Uri.parse(ApiConstants.routeIncidentStop(routeId));
+      final response = await http.post(
+        url,
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': 'Bearer $token',
+          'ngrok-skip-browser-warning': 'true',
+        },
+        body: jsonEncode({'reason': reason}),
+      );
+
+      debugPrint('📡 [DriverService] Incident stop ($routeId): ${response.statusCode}');
+      Map<String, dynamic>? body;
+      try {
+        final decoded = jsonDecode(response.body);
+        if (decoded is Map<String, dynamic>) {
+          body = decoded;
+        }
+      } catch (_) {}
+
+      final bool ok = response.statusCode == 200 && body?['success'] == true;
+      final data = body?['data'];
+      final bool autoCompleted =
+          data is Map && data['autoCompleted'] == true;
+      final int requiredCount = data is Map
+          ? (int.tryParse(data['requiredHandoverCount']?.toString() ?? '') ?? 0)
+          : 0;
+      return (
+        success: ok,
+        message: body?['message']?.toString(),
+        autoCompleted: autoCompleted,
+        requiredHandoverCount: requiredCount,
+      );
+    } catch (e) {
+      debugPrint('💥 [DriverService] Lỗi reportIncidentStop: $e');
+      return (
+        success: false,
+        message: 'Không thể kết nối máy chủ để gửi báo cáo sự cố',
+        autoCompleted: false,
+        requiredHandoverCount: 0,
+      );
+    }
+  }
+
   /// Reject Assigned Route with reason (POST /routes/:id/reject)
   static Future<bool> rejectRoute(String routeId, String reason) async {
     try {
@@ -528,8 +594,101 @@ class DriverService {
     return [];
   }
 
+  /// Xây dựng polyline nối tiếp qua nhiều chặng đường thật:
+  /// - Gọi primary theo nhóm nhỏ ([maxConcurrentPrimary]) tránh làm tràn QPS dẫn tới HTTP 429.
+  /// - Dừng gọi primary ngay khi gặp rate-limit (429) và vá đúng các chặng thiếu bằng [fetchFallbackRoute] (OSRM).
+  /// - Nếu mọi chặng primary đều lỗi, gọi [fetchFallbackRoute] 1 lần duy nhất cho toàn chuỗi waypoint.
+  @visibleForTesting
+  static Future<List<LatLng>> buildSequentialRoadRoute({
+    required List<LatLng> waypoints,
+    required Future<({List<LatLng>? points, bool rateLimited})> Function(LatLng origin, LatLng destination)
+        fetchPrimarySegment,
+    required Future<List<LatLng>> Function(List<LatLng> stops) fetchFallbackRoute,
+    int maxConcurrentPrimary = 2,
+  }) async {
+    if (waypoints.length < 2) return List<LatLng>.from(waypoints);
+
+    final int segCount = waypoints.length - 1;
+    final List<List<LatLng>?> primarySegments = List<List<LatLng>?>.filled(segCount, null);
+    bool rateLimited = false;
+    final int batchSize = maxConcurrentPrimary < 1 ? 1 : maxConcurrentPrimary;
+
+    for (int start = 0; start < segCount && !rateLimited; start += batchSize) {
+      final int end = (start + batchSize > segCount) ? segCount : start + batchSize;
+      final futures = <Future<({int idx, List<LatLng>? points, bool rateLimited})>>[];
+      for (int i = start; i < end; i++) {
+        futures.add(() async {
+          final res = await fetchPrimarySegment(waypoints[i], waypoints[i + 1]);
+          return (idx: i, points: res.points, rateLimited: res.rateLimited);
+        }());
+      }
+      final results = await Future.wait(futures);
+      for (final r in results) {
+        if (r.rateLimited) rateLimited = true;
+        if (r.points != null && r.points!.length >= 2) {
+          primarySegments[r.idx] = r.points;
+        }
+      }
+    }
+
+    // Nếu mọi chặng primary đều thất bại (vd. Goong 429 hết quota), lấy trọn tuyến 1 lần qua OSRM
+    if (primarySegments.every((s) => s == null)) {
+      try {
+        final fallbackAll = await fetchFallbackRoute(waypoints);
+        if (fallbackAll.length >= 2) {
+          return fallbackAll;
+        }
+      } catch (e) {
+        debugPrint('⚠️ [Fallback Full Route] Error: $e');
+      }
+      return List<LatLng>.from(waypoints);
+    }
+
+    // Ghép các chặng primary thành công; riêng khoảng trống (chặng bị 429/lỗi) vá bằng OSRM thay vì nối chim bay
+    final List<LatLng> fullPolyline = [];
+    void appendSegment(List<LatLng> seg) {
+      if (seg.isEmpty) return;
+      if (fullPolyline.isNotEmpty) {
+        final last = fullPolyline.last;
+        final first = seg.first;
+        final bool samePoint =
+            (last.latitude - first.latitude).abs() < 1e-6 &&
+            (last.longitude - first.longitude).abs() < 1e-6;
+        fullPolyline.addAll(samePoint ? seg.skip(1) : seg);
+      } else {
+        fullPolyline.addAll(seg);
+      }
+    }
+
+    int idx = 0;
+    while (idx < segCount) {
+      final seg = primarySegments[idx];
+      if (seg != null) {
+        appendSegment(seg);
+        idx++;
+        continue;
+      }
+
+      final int gapStart = idx;
+      while (idx < segCount && primarySegments[idx] == null) {
+        idx++;
+      }
+      final int gapEnd = idx; // inclusive stop index = gapEnd
+      final gapWaypoints = waypoints.sublist(gapStart, gapEnd + 1);
+      List<LatLng> gapPoints = [];
+      try {
+        gapPoints = await fetchFallbackRoute(gapWaypoints);
+      } catch (e) {
+        debugPrint('⚠️ [Fallback Gap Route $gapStart..$gapEnd] Error: $e');
+      }
+      appendSegment(gapPoints.length >= 2 ? gapPoints : gapWaypoints);
+    }
+
+    return fullPolyline.length >= 2 ? fullPolyline : List<LatLng>.from(waypoints);
+  }
+
   /// Fetch complete road polyline starting from driver current location to Stop 1, Stop 2, ... Stop N
-  /// Uses Goong Maps API as primary road navigation engine, with OSRM / straight lines fallback.
+  /// Uses Goong Maps API as primary road navigation engine, with seamless OSRM per-gap / full fallback (no straight-line breaks on 429).
   static Future<List<LatLng>> fetchFullSequentialRoute({
     required LatLng driverLocation,
     required List<LatLng> stopLatLngs,
@@ -537,69 +696,48 @@ class DriverService {
     if (stopLatLngs.isEmpty) return [driverLocation];
 
     final List<LatLng> allWaypoints = [driverLocation, ...stopLatLngs];
-
-    // Attempt 1: Goong Maps Direction API (PRIMARY ENGINE)
-    try {
-      final List<Future<List<LatLng>>> segmentFutures = [];
-      for (int i = 0; i < allWaypoints.length - 1; i++) {
-        segmentFutures.add(_fetchGoongSegment(allWaypoints[i], allWaypoints[i + 1]));
-      }
-
-      final List<List<LatLng>> segments = await Future.wait(segmentFutures);
-      final List<LatLng> fullPolyline = [];
-      for (final seg in segments) {
-        if (seg.isNotEmpty) {
-          if (fullPolyline.isNotEmpty) {
-            fullPolyline.addAll(seg.skip(1));
-          } else {
-            fullPolyline.addAll(seg);
-          }
-        }
-      }
-
-      if (fullPolyline.length >= 2) {
-        debugPrint('🗺️ [Goong API Primary] Successfully fetched ${fullPolyline.length} road polyline points across ${segments.length} segments!');
-        return fullPolyline;
-      }
-    } catch (e) {
-      debugPrint('⚠️ [Goong API Primary] Exception: $e');
-    }
-
-    // Attempt 2: OSRM fallback if Goong API failed
-    try {
-      final osrmPoints = await fetchRouteOSRM(stops: allWaypoints);
-      if (osrmPoints.length >= 2) {
-        debugPrint('🗺️ [OSRM Fallback] Successfully fetched full route with ${osrmPoints.length} points!');
-        return osrmPoints;
-      }
-    } catch (e) {
-      debugPrint('⚠️ [OSRM Fallback] Error: $e');
-    }
-
-    // Attempt 3: Straight lines fallback through all points (Driver -> Stop 1 -> Stop 2 -> ... -> Stop N)
-    return allWaypoints;
+    final result = await buildSequentialRoadRoute(
+      waypoints: allWaypoints,
+      fetchPrimarySegment: _fetchGoongSegmentRaw,
+      fetchFallbackRoute: (stops) => fetchRouteOSRM(stops: stops),
+      maxConcurrentPrimary: 2,
+    );
+    debugPrint('🗺️ [SequentialRoute] Built ${result.length} road polyline points across ${allWaypoints.length - 1} legs');
+    return result;
   }
 
-  /// Helper to fetch Goong Direction API between 2 coordinates (origin -> destination)
-  static Future<List<LatLng>> _fetchGoongSegment(LatLng origin, LatLng destination) async {
+  /// Helper to fetch Goong Direction API between 2 coordinates (returns null on error/429 instead of straight line)
+  static Future<({List<LatLng>? points, bool rateLimited})> _fetchGoongSegmentRaw(
+    LatLng origin,
+    LatLng destination,
+  ) async {
     try {
       final String originStr = '${origin.latitude},${origin.longitude}';
       final String destStr = '${destination.latitude},${destination.longitude}';
-      final String urlStr = 'https://rsapi.goong.io/Direction?origin=$originStr&destination=$destStr&vehicle=bike&api_key=$goongApiKey';
+      final String urlStr =
+          'https://rsapi.goong.io/Direction?origin=$originStr&destination=$destStr&vehicle=bike&api_key=$goongApiKey';
 
-      final response = await http.get(Uri.parse(urlStr)).timeout(const Duration(seconds: 4));
+      final response = await http.get(Uri.parse(urlStr)).timeout(const Duration(milliseconds: 2500));
+      if (response.statusCode == 429) {
+        debugPrint('⚠️ [Goong Segment API] 429 Rate Limit -> chuyển sang OSRM fallback.');
+        return (points: null, rateLimited: true);
+      }
       if (response.statusCode == 200) {
         final body = jsonDecode(response.body);
         if (body['routes'] != null && (body['routes'] as List).isNotEmpty) {
           final String polylineStr = body['routes'][0]['overview_polyline']['points'];
           final decoded = decodePolyline(polylineStr);
-          if (decoded.isNotEmpty) return decoded;
+          if (decoded.length >= 2) {
+            return (points: decoded, rateLimited: false);
+          }
         }
+      } else {
+        debugPrint('⚠️ [Goong Segment API] HTTP ${response.statusCode}');
       }
     } catch (e) {
       debugPrint('⚠️ [Goong Segment API] Error: $e');
     }
-    return [origin, destination];
+    return (points: null, rateLimited: false);
   }
 
   /// Fetch actual road navigation geometry from Goong Maps Direction API
@@ -718,7 +856,121 @@ class DriverService {
     return [];
   }
 
+  /// Parse OSRM Directions (`overview=full&geometries=geojson&steps=true`) thành [RouteModel]
+  /// phục vụ fallback mượt mà khi Goong API hết quota / rate-limit (429).
+  static RouteModel parseOsrmDirections(Map<String, dynamic> json) {
+    if (json['code'] != 'Ok') {
+      return RouteModel(points: [], cumDist: [], steps: []);
+    }
+    final routes = json['routes'] as List?;
+    if (routes == null || routes.isEmpty) {
+      return RouteModel(points: [], cumDist: [], steps: []);
+    }
+
+    final firstRoute = routes[0] as Map<String, dynamic>;
+    final rawCoords = firstRoute['geometry']?['coordinates'] as List?;
+    if (rawCoords == null || rawCoords.length < 2) {
+      return RouteModel(points: [], cumDist: [], steps: []);
+    }
+
+    final points = rawCoords
+        .map<LatLng>((c) => LatLng((c[1] as num).toDouble(), (c[0] as num).toDouble()))
+        .toList();
+    final cumDist = PolylineCodec.computeCumulativeDistances(points);
+
+    final List<NavStep> parsedSteps = [];
+    final legs = firstRoute['legs'] as List?;
+    if (legs != null && legs.isNotEmpty) {
+      final steps = (legs[0] as Map<String, dynamic>)['steps'] as List? ?? const [];
+      double progress = 0.0;
+      for (int i = 0; i < steps.length; i++) {
+        final s = steps[i] as Map<String, dynamic>;
+        final double dist = (s['distance'] as num?)?.toDouble() ?? 0.0;
+        final int dur = (s['duration'] as num?)?.round() ?? 0;
+        final String roadName = (s['name']?.toString() ?? '').trim();
+        final maneuverMap = s['maneuver'] as Map<String, dynamic>? ?? const {};
+        final String type = (maneuverMap['type']?.toString() ?? 'straight').toLowerCase();
+        final String modifier = (maneuverMap['modifier']?.toString() ?? '').toLowerCase();
+        final loc = maneuverMap['location'] as List?;
+        final LatLng stepLoc = (loc != null && loc.length >= 2)
+            ? LatLng((loc[1] as num).toDouble(), (loc[0] as num).toDouble())
+            : (points.isNotEmpty ? points.first : const LatLng(0, 0));
+
+        final String maneuver = _normalizeOsrmManeuver(type, modifier);
+        final String instruction = _formatOsrmVietnameseInstruction(type, modifier, roadName);
+
+        final stepCoords = s['geometry']?['coordinates'] as List?;
+        final LatLng endLoc = (stepCoords != null && stepCoords.isNotEmpty)
+            ? LatLng(
+                ((stepCoords.last as List)[1] as num).toDouble(),
+                ((stepCoords.last as List)[0] as num).toDouble(),
+              )
+            : stepLoc;
+
+        parsedSteps.add(
+          NavStep(
+            index: i,
+            instruction: instruction,
+            maneuver: maneuver,
+            startDist: progress,
+            endDist: progress + dist,
+            startLocation: stepLoc,
+            endLocation: endLoc,
+            distanceText: dist >= 1000
+                ? '${(dist / 1000).toStringAsFixed(1)} km'
+                : '${dist.round()} m',
+            durationSeconds: dur,
+          ),
+        );
+        progress += dist;
+      }
+    }
+
+    if (parsedSteps.isEmpty) {
+      parsedSteps.add(
+        NavStep(
+          index: 0,
+          instruction: 'Đi theo lộ trình đã vạch trên bản đồ',
+          maneuver: 'straight',
+          startDist: 0.0,
+          endDist: cumDist.isNotEmpty ? cumDist.last : 0.0,
+          startLocation: points.first,
+          endLocation: points.last,
+        ),
+      );
+    }
+
+    return RouteModel(
+      points: points,
+      cumDist: cumDist,
+      steps: parsedSteps,
+    );
+  }
+
+  static String _normalizeOsrmManeuver(String type, String modifier) {
+    if (modifier.contains('uturn') || type == 'uturn') return 'uturn-left';
+    if (modifier.contains('left')) return 'turn-left';
+    if (modifier.contains('right')) return 'turn-right';
+    return 'straight';
+  }
+
+  static String _formatOsrmVietnameseInstruction(String type, String modifier, String roadName) {
+    final String streetSuffix = roadName.isNotEmpty ? ' vào $roadName' : '';
+    if (type == 'arrive') return 'Đã đến điểm dừng$streetSuffix';
+    if (type == 'depart') {
+      return roadName.isNotEmpty ? 'Bắt đầu đi theo $roadName' : 'Bắt đầu di chuyển theo lộ trình';
+    }
+    if (modifier.contains('uturn')) return 'Quay đầu xe$streetSuffix';
+    if (modifier.contains('slight left')) return 'Chếch sang trái$streetSuffix';
+    if (modifier.contains('slight right')) return 'Chếch sang phải$streetSuffix';
+    if (modifier.contains('left')) return 'Rẽ trái$streetSuffix';
+    if (modifier.contains('right')) return 'Rẽ phải$streetSuffix';
+    if (type == 'roundabout' || type == 'rotary') return 'Đi qua vòng xoay$streetSuffix';
+    return roadName.isNotEmpty ? 'Đi thẳng theo $roadName' : 'Tiếp tục đi thẳng';
+  }
+
   /// Fetch full RouteModel with coordinates, cumulative distances and structured steps from Goong Maps
+  /// Tự động fallback sang OSRM (kèm steps chỉ đường theo mặt đường thật) nếu Goong trả 429/lỗi.
   static Future<RouteModel?> fetchGoongRouteModel({
     required LatLng origin,
     required LatLng destination,
@@ -731,7 +983,7 @@ class DriverService {
           'https://rsapi.goong.io/Direction?origin=$originStr&destination=$destStr&vehicle=bike&api_key=$goongApiKey';
 
       debugPrint('🗺️ [Goong RouteModel API] Requesting route: $urlStr');
-      final response = await http.get(Uri.parse(urlStr)).timeout(const Duration(seconds: 6));
+      final response = await http.get(Uri.parse(urlStr)).timeout(const Duration(seconds: 4));
       if (response.statusCode == 200) {
         final body = jsonDecode(response.body);
         final route = PolylineCodec.parseGoongDirections(body);
@@ -739,10 +991,80 @@ class DriverService {
           debugPrint('🗺️ [Goong RouteModel] Fetched route: ${route.points.length} points, ${route.steps.length} steps, ${route.totalMeters.toStringAsFixed(0)}m');
           return route;
         }
+      } else {
+        debugPrint('⚠️ [Goong RouteModel API] HTTP ${response.statusCode}, chuyển sang OSRM fallback...');
       }
     } catch (e) {
       debugPrint('⚠️ [Goong RouteModel API] Error: $e');
     }
+
+    // Fallback sang OSRM có kèm steps theo mặt đường thật (tránh vẽ đường chim bay)
+    try {
+      final String coords = '${origin.longitude},${origin.latitude};${destination.longitude},${destination.latitude}';
+      final String osrmUrl =
+          'https://router.project-osrm.org/route/v1/driving/$coords?overview=full&geometries=geojson&steps=true';
+      final response = await http.get(Uri.parse(osrmUrl)).timeout(const Duration(seconds: 6));
+      if (response.statusCode == 200) {
+        final body = jsonDecode(response.body) as Map<String, dynamic>;
+        final osrmRoute = parseOsrmDirections(body);
+        if (osrmRoute.isNotEmpty) {
+          debugPrint('🗺️ [OSRM RouteModel Fallback] Fetched route: ${osrmRoute.points.length} points, ${osrmRoute.steps.length} steps');
+          return osrmRoute;
+        }
+      }
+    } catch (e) {
+      debugPrint('⚠️ [OSRM RouteModel Fallback] Error: $e');
+    }
     return null;
+  }
+
+  /// Gửi báo cáo sự kiện vi phạm giao thông (thật hoặc mô phỏng) lên Backend & Web Monitoring
+  static Future<bool> reportTrafficViolation({
+    required String routeId,
+    required String violationType,
+    String severity = 'WARNING',
+    double? recordedSpeedKmh,
+    int? speedLimitKmh,
+    required double latitude,
+    required double longitude,
+    String? cameraCode,
+    String? addressText,
+    String? description,
+    bool isSimulated = false,
+    DateTime? occurredAt,
+  }) async {
+    try {
+      final token = await AuthService.getToken();
+      if (token == null || token.isEmpty) return false;
+
+      final response = await http
+          .post(
+            Uri.parse(ApiConstants.trafficViolations),
+            headers: {
+              'Content-Type': 'application/json',
+              'Authorization': 'Bearer $token',
+            },
+            body: jsonEncode({
+              'routeId': routeId,
+              'violationType': violationType,
+              'severity': severity,
+              'recordedSpeedKmh': recordedSpeedKmh,
+              'speedLimitKmh': speedLimitKmh,
+              'latitude': latitude,
+              'longitude': longitude,
+              'cameraCode': cameraCode,
+              'addressText': addressText,
+              'description': description,
+              'isSimulated': isSimulated,
+              'occurredAt': (occurredAt ?? DateTime.now()).toIso8601String(),
+            }),
+          )
+          .timeout(const Duration(seconds: 5));
+
+      return response.statusCode == 200 || response.statusCode == 201;
+    } catch (e) {
+      debugPrint('⚠️ [DriverService] reportTrafficViolation error: $e');
+      return false;
+    }
   }
 }
