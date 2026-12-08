@@ -2,7 +2,6 @@ import { extractShortToteCode } from './packing.engine';
 import {
   CandidateVehicleInput,
   DEFAULT_TRUCK_LOAD_CONFIG,
-  STORAGE_TYPE_LABEL_VI,
   StorageType,
   SuggestedSmallerVehicle,
   TruckLoadConfig,
@@ -13,6 +12,7 @@ import {
   TruckVehicleInput,
   ValidateAddToteResult,
 } from './packing.types';
+import { formatWarehouseErrorMessage, WarehouseMessages } from './warehouse-messages';
 
 const EPSILON = 1e-6;
 
@@ -246,12 +246,8 @@ export function evaluateTruckLoad(
 
   // Refrigeration constraint check
   if (frozenTotes.length > 0 && !vehicle.isRefrigerated) {
-    const codes = frozenTotes
-      .map((t) => t.shortCode || extractShortToteCode(t.toteCode))
-      .join(', ');
-    blockingErrors.push(
-      `Không thể xếp sọt Đông lạnh (${codes}) lên xe không có hệ thống làm lạnh.`
-    );
+    const codes = frozenTotes.map((t) => t.shortCode || extractShortToteCode(t.toteCode));
+    blockingErrors.push(WarehouseMessages.truckFrozenNeedsRefrigeratedDispatch(codes));
   }
 
   let status: TruckLoadStatus = 'OK';
@@ -264,20 +260,16 @@ export function evaluateTruckLoad(
   // Volume overflow always blocks if maxVolumeM3 is configured (compare raw ratio with epsilon)
   if (rawVolumeRatio !== null && rawVolumeRatio > 1.0 + EPSILON) {
     isOverloaded = true;
-    blockingErrors.push(
-      `Vượt quá 100% thể tích thùng xe (${round2(totalLoadedVolumeM3)}/${round2(maxVolumeM3!)} m³, đạt ${Math.round(rawVolumeRatio * 100)}%). Không thể thêm sọt.`
-    );
+    blockingErrors.push(WarehouseMessages.truckOvervolumeDispatch());
   }
 
   if (maxWeightKg === null) {
     status = isOverloaded || blockingErrors.length > 0 ? 'OVERLOADED' : 'UNCONFIGURED';
-    warnings.push('Xe chưa khai báo tải trọng');
+    warnings.push(WarehouseMessages.truckWeightUnconfigured());
   } else if (rawWeightRatio! > 1.0 + EPSILON) {
     isOverloaded = true;
     status = 'OVERLOADED';
-    blockingErrors.push(
-      `Vượt quá 100% tải trọng xe (${totalLoadedWeightKg}/${maxWeightKg} kg, đạt ${Math.round(rawWeightRatio! * 100)}%). Không thể thêm sọt.`
-    );
+    blockingErrors.push(WarehouseMessages.truckOverweightDispatch());
   } else if (isOverloaded || blockingErrors.length > 0) {
     status = 'OVERLOADED';
   } else if (rawWeightRatio! < minLoadRatio - EPSILON) {
@@ -285,7 +277,6 @@ export function evaluateTruckLoad(
     status = 'UNDERLOADED';
     const targetWeight = maxWeightKg * minLoadRatio;
     missingWeightToMinKg = round2(Math.max(0, targetWeight - totalLoadedWeightKg));
-    const minPct = Math.round(minLoadRatio * 100);
 
     suggestedSmaller = suggestSmallerVehicle(
       maxWeightKg,
@@ -297,17 +288,17 @@ export function evaluateTruckLoad(
 
     if (rawVolumeRatio !== null && rawVolumeRatio >= bulkyVolumeRatio - EPSILON) {
       isBulkyFullVolume = true;
-      warnings.push(
-        `Hàng cồng kềnh, xe đã đầy thể tích (${Math.round(rawVolumeRatio * 100)}% thể tích, nhưng tải trọng mới đạt ${Math.round(rawWeightRatio! * 100)}%).`
-      );
+      warnings.push(WarehouseMessages.truckBulkyWarning(rawVolumeRatio, rawWeightRatio!));
     }
 
-    const suggestionSuffix = suggestedSmaller
-      ? ` Gợi ý: gom thêm sọt cùng tuyến hoặc đổi sang xe nhỏ hơn ${suggestedSmaller.plateNumber} (${suggestedSmaller.maxWeightKg} kg — đạt ${Math.round(suggestedSmaller.projectedWeightRatio * 100)}% tải).`
-      : ' Gợi ý: gom thêm sọt cùng tuyến hoặc đổi xe nhỏ hơn.';
-
     warnings.push(
-      `Xe chưa đủ ${minPct}% tải trọng – còn thiếu ~${missingWeightToMinKg} kg.${suggestionSuffix}`
+      WarehouseMessages.truckUnderloadWarning({
+        weightRatio: rawWeightRatio!,
+        minLoadRatio,
+        missingWeightKg: missingWeightToMinKg,
+        suggestedPlate: suggestedSmaller?.plateNumber,
+        suggestedMaxWeightKg: suggestedSmaller?.maxWeightKg,
+      })
     );
   } else {
     status = 'OK';
@@ -361,10 +352,12 @@ export function validateAddToteToTruck(
   const shortCode = incomingTote.shortCode || extractShortToteCode(incomingTote.toteCode);
 
   if (incomingTote.storageType === 'FROZEN' && !vehicle.isRefrigerated) {
+    const formatted = formatWarehouseErrorMessage('REFRIGERATION_REQUIRED', { shortCode });
     return {
       allowed: false,
       blockReasonCode: 'REFRIGERATION_REQUIRED',
-      blockMessage: `Không thể nạp sọt ${STORAGE_TYPE_LABEL_VI.FROZEN} [${shortCode}] lên xe không có thùng lạnh.`,
+      blockMessage: formatted.message,
+      blockDetails: formatted.details,
       evaluation,
     };
   }
@@ -374,10 +367,17 @@ export function validateAddToteToTruck(
       ? evaluation.totalLoadedWeightKg / evaluation.vehicleMaxWeightKg
       : null;
   if (rawWeightRatio !== null && rawWeightRatio > 1.0 + EPSILON) {
+    const formatted = formatWarehouseErrorMessage('OVERWEIGHT', {
+      shortCode,
+      projectedWeightKg: evaluation.totalLoadedWeightKg,
+      vehicleMaxWeightKg: evaluation.vehicleMaxWeightKg!,
+      weightRatio: rawWeightRatio,
+    });
     return {
       allowed: false,
       blockReasonCode: 'OVERWEIGHT',
-      blockMessage: `Chặn thêm sọt [${shortCode}]: tổng tải sẽ đạt ${evaluation.totalLoadedWeightKg}/${evaluation.vehicleMaxWeightKg} kg (${Math.round(rawWeightRatio * 100)}%), vượt quá 100% tải trọng xe.`,
+      blockMessage: formatted.message,
+      blockDetails: formatted.details,
       evaluation,
     };
   }
@@ -387,10 +387,17 @@ export function validateAddToteToTruck(
       ? evaluation.totalLoadedVolumeM3 / evaluation.vehicleMaxVolumeM3
       : null;
   if (rawVolumeRatio !== null && rawVolumeRatio > 1.0 + EPSILON) {
+    const formatted = formatWarehouseErrorMessage('OVERVOLUME', {
+      shortCode,
+      projectedVolumeM3: evaluation.totalLoadedVolumeM3,
+      vehicleMaxVolumeM3: evaluation.vehicleMaxVolumeM3!,
+      volumeRatio: rawVolumeRatio,
+    });
     return {
       allowed: false,
       blockReasonCode: 'OVERVOLUME',
-      blockMessage: `Chặn thêm sọt [${shortCode}]: tổng thể tích sẽ đạt ${evaluation.totalLoadedVolumeM3}/${evaluation.vehicleMaxVolumeM3} m³ (${Math.round(rawVolumeRatio * 100)}%), vượt quá 100% sức chứa thùng xe.`,
+      blockMessage: formatted.message,
+      blockDetails: formatted.details,
       evaluation,
     };
   }

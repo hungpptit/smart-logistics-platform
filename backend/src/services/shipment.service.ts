@@ -19,6 +19,7 @@ import {
 } from './warehouse/packing.types';
 import { evaluateTruckLoad, validateAddToteToTruck } from './warehouse/truck-load.engine';
 import { warehouseConfigService, WarehouseRuntimeConfig } from './warehouse/warehouse-config.service';
+import { formatWarehouseErrorMessage, WarehouseMessages } from './warehouse/warehouse-messages';
 
 export interface ShipmentLoadSummary {
   shipmentId: string;
@@ -610,6 +611,7 @@ export class ShipmentService {
     allowed: boolean;
     blockReasonCode?: TruckBlockReasonCode | 'TOTE_ALREADY_LOADED' | 'TOTE_NOT_SEALED';
     blockMessage?: string;
+    blockDetails?: string;
     incomingEff: EffectiveToteLoad;
     incomingToteInput: TruckToteInput;
     evaluation: TruckLoadEvaluation;
@@ -643,10 +645,12 @@ export class ShipmentService {
         runtimeConfig.truckLoadConfig,
         availableVehicles
       );
+      const formatted = formatWarehouseErrorMessage('TOTE_ALREADY_LOADED', { shortCode });
       return {
         allowed: false,
         blockReasonCode: 'TOTE_ALREADY_LOADED',
-        blockMessage: `Sọt Hàng [${shortCode}] đã được xếp lên xe tải trước đó`,
+        blockMessage: formatted.message,
+        blockDetails: formatted.details,
         incomingEff,
         incomingToteInput,
         evaluation: evalCurrent,
@@ -660,10 +664,12 @@ export class ShipmentService {
         runtimeConfig.truckLoadConfig,
         availableVehicles
       );
+      const formatted = formatWarehouseErrorMessage('TOTE_NOT_SEALED', { shortCode });
       return {
         allowed: false,
         blockReasonCode: 'TOTE_NOT_SEALED',
-        blockMessage: `Sọt [${shortCode}] chưa đóng niêm phong. Vui lòng chốt sọt trước khi bốc lên xe tải.`,
+        blockMessage: formatted.message,
+        blockDetails: formatted.details,
         incomingEff,
         incomingToteInput,
         evaluation: evalCurrent,
@@ -679,11 +685,12 @@ export class ShipmentService {
     );
 
     if (!truckCheck.allowed) {
+      const fallback = formatWarehouseErrorMessage('TRUCK_LOAD_BLOCKED', { shortCode });
       return {
         allowed: false,
         blockReasonCode: truckCheck.blockReasonCode,
-        blockMessage:
-          truckCheck.blockMessage || `Không thể nạp sọt [${shortCode}] lên xe tải.`,
+        blockMessage: truckCheck.blockMessage || fallback.message,
+        blockDetails: truckCheck.blockDetails,
         incomingEff,
         incomingToteInput,
         evaluation: truckCheck.evaluation,
@@ -781,7 +788,11 @@ export class ShipmentService {
     });
 
     if (!shipment) {
-      throw new NotFoundException(`Không tìm thấy vận đơn gom ${idOrCode} để cập nhật`);
+      throw new NotFoundException(
+        'Không tìm thấy chuyến xe này. Kiểm tra lại mã vừa quét.',
+        'SHIPMENT_NOT_FOUND',
+        `Mã vừa quét: ${idOrCode}.`
+      );
     }
 
     const runtimeConfig = await warehouseConfigService.getRuntimeConfig();
@@ -812,9 +823,11 @@ export class ShipmentService {
             ? Math.round(preDispatchLoadSummary.evaluation.weightRatio * 100)
             : 0;
         const missingKg = preDispatchLoadSummary.evaluation.missingWeightToMinKg;
-        const warningMsg =
-          preDispatchLoadSummary.evaluation.warnings[0] ||
-          `Xe chưa đủ ${Math.round(runtimeConfig.truckLoadConfig.minLoadRatio * 100)}% tải trọng – còn thiếu ~${missingKg} kg.`;
+        const warningMsg = formatWarehouseErrorMessage('UNDERLOAD_CONFIRM_REQUIRED', {
+          weightRatio: preDispatchLoadSummary.evaluation.weightRatio,
+          minLoadRatio: runtimeConfig.truckLoadConfig.minLoadRatio,
+          missingWeightKg: missingKg,
+        }).message;
 
         const effectiveConfirmUnderload =
           dto.confirmUnderload !== undefined
@@ -1181,9 +1194,10 @@ export class ShipmentService {
 
                 if (!check.allowed) {
                   const reasonCode = check.blockReasonCode || 'TRUCK_LOAD_BLOCKED';
-                  const msg =
-                    check.blockMessage ||
-                    `Bỏ qua tự nạp sọt [${check.incomingEff.shortCode}] tại trạm trung chuyển.`;
+                  const msg = WarehouseMessages.autoLoadSkippedSingle(
+                    check.incomingEff.shortCode,
+                    reasonCode
+                  );
                   autoLoadSkippedTotes.push({
                     toteId: lt.id,
                     toteCode: lt.toteCode,
@@ -1191,7 +1205,6 @@ export class ShipmentService {
                     reasonCode,
                     message: msg,
                   });
-                  autoLoadWarnings.push(msg);
                   continue;
                 }
 
@@ -1211,6 +1224,10 @@ export class ShipmentService {
               }
 
               if (autoLoadSkippedTotes.length > 0) {
+                const groupedWarning = WarehouseMessages.autoLoadSkippedSummary(autoLoadSkippedTotes);
+                if (groupedWarning) {
+                  autoLoadWarnings.push(groupedWarning);
+                }
                 const skipSummary = autoLoadSkippedTotes
                   .map((s) => `${s.shortCode} (${s.reasonCode}: ${s.message})`)
                   .join('; ');
@@ -1390,6 +1407,9 @@ export class ShipmentService {
 
       return {
         ...updatedShipment,
+        ...(dto.status === 'IN_TRANSIT'
+          ? { message: WarehouseMessages.dispatchSuccess(shipment.shipmentCode) }
+          : {}),
         requiresUnderloadConfirm: false as const,
         consolidatedAdded,
         intermediateFacilityName,
@@ -1450,21 +1470,20 @@ export class ShipmentService {
     });
 
     if (!tote) {
-      throw new NotFoundException(`Không tìm thấy Sọt Hàng [${cleanToteCode}] trong CSDL`);
+      const formatted = formatWarehouseErrorMessage('TOTE_NOT_FOUND', { rawCode: cleanToteCode });
+      throw new NotFoundException(formatted.message, 'TOTE_NOT_FOUND', formatted.details);
     }
 
     const shortToteCode = extractShortToteCode(cleanToteCode);
 
     if (tote.status === 'LOADED') {
-      throw new BadRequestException(`Sọt Hàng [${shortToteCode}] đã được xếp lên xe tải trước đó`, [], 'TOTE_ALREADY_LOADED');
+      const formatted = formatWarehouseErrorMessage('TOTE_ALREADY_LOADED', { shortCode: shortToteCode });
+      throw new BadRequestException(formatted.message, [], 'TOTE_ALREADY_LOADED');
     }
 
     if (tote.status !== 'SEALED') {
-      throw new BadRequestException(
-        `Sọt [${shortToteCode}] chưa đóng niêm phong. Vui lòng chốt sọt trước khi bốc lên xe tải.`,
-        [],
-        'TOTE_NOT_SEALED'
-      );
+      const formatted = formatWarehouseErrorMessage('TOTE_NOT_SEALED', { shortCode: shortToteCode });
+      throw new BadRequestException(formatted.message, [], 'TOTE_NOT_SEALED');
     }
 
     const scans = await prisma.warehouseScan.findMany({
@@ -1477,7 +1496,8 @@ export class ShipmentService {
     );
 
     if (packageIds.length === 0) {
-      throw new BadRequestException(`Sọt Hàng [${shortToteCode}] hiện chưa chứa bưu kiện nào`);
+      const formatted = formatWarehouseErrorMessage('TOTE_EMPTY', { shortCode: shortToteCode });
+      throw new BadRequestException(formatted.message, [], 'TOTE_EMPTY');
     }
 
     const packages = await prisma.package.findMany({
@@ -1543,7 +1563,7 @@ export class ShipmentService {
         staff.driverLicenseClass !== 'A1' &&
         staff.driverLicenseClass !== 'A2';
       if (!isLinehaul) {
-        throw new ForbiddenException('Chỉ Tài xế trung chuyển (Linehaul) mới có quyền quét nạp sọt hàng lên xe tải');
+        throw new ForbiddenException('Chỉ tài xế xe tải trung chuyển mới có quyền bốc sọt lên xe.');
       }
     }
 
@@ -1771,10 +1791,14 @@ export class ShipmentService {
           const incomingEff = truckCheck.incomingEff;
 
           if (!truckCheck.allowed) {
+            const fallback = formatWarehouseErrorMessage('TRUCK_LOAD_BLOCKED', {
+              shortCode: shortToteCode,
+            });
             throw new BadRequestException(
-              truckCheck.blockMessage || `Không thể nạp sọt [${shortToteCode}] lên xe tải.`,
+              truckCheck.blockMessage || fallback.message,
               [],
-              truckCheck.blockReasonCode
+              truckCheck.blockReasonCode,
+              truckCheck.blockDetails
             );
           }
 
@@ -1999,12 +2023,7 @@ export class ShipmentService {
       });
 
       const evalRes = truckCheck.evaluation;
-      const pctText =
-        evalRes.weightRatio !== null ? `${Math.round(evalRes.weightRatio * 100)}% tải trọng` : 'chưa khai báo tải xe';
-      const readableMessage =
-        evalRes.warnings.length > 0
-          ? `Đã bốc sọt [${shortToteCode}] lên xe (${pctText}). ${evalRes.warnings[0]}`
-          : `Đã bốc sọt [${shortToteCode}] lên xe tải thành công (${pctText}).`;
+      const readableMessage = WarehouseMessages.loadToteSuccess(shortToteCode, evalRes.weightRatio);
 
       return {
         // Legacy fields preserved

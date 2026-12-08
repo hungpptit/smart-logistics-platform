@@ -65,7 +65,7 @@ export class ShipmentController {
 
       res.status(200).json({
         success: true,
-        message: 'Cập nhật trạng thái vận đơn thành công',
+        message: (result as any)?.message || 'Cập nhật trạng thái chuyến xe thành công.',
         data: result,
       });
     } catch (error) {
@@ -104,14 +104,14 @@ export class ShipmentController {
       const driverUserId = req.user?.id!;
       const { toteCode } = req.body;
       if (!toteCode) {
-        res.status(400).json({ success: false, message: 'Vui lòng cung cấp mã Sọt Hàng (toteCode).' });
+        res.status(400).json({ success: false, message: 'Vui lòng quét hoặc nhập mã sọt.' });
         return;
       }
       const result = await this.shipmentService.loadToteIntoShipment(driverUserId, toteCode);
       getTrackingGateway()?.broadcastRoutesUpdated();
       res.status(200).json({
         success: true,
-        message: result.message || 'Tài xế đã tiếp nhận Sọt Hàng và gán vào Chuyến Xe Tải thành công!',
+        message: result.message || 'Đã bốc sọt lên xe.',
         data: result,
       });
     } catch (error) {

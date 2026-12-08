@@ -372,7 +372,7 @@ async function main() {
     assert.equal(load79Res.loadMetrics.weightRatio, 0.79);
     assert.equal(load79Res.loadMetrics.missingWeightToMinKg, 1);
     assert.equal(load79Res.loadMetrics.isUnderloaded, true);
-    assert.ok(load79Res.warnings.some((w) => w.includes('Xe chưa đủ 80% tải trọng')));
+    assert.ok(load79Res.warnings.some((w) => w.includes('79%') && w.includes('80%')));
     assert.equal(load79Res.suggestedSmallerVehicle?.vehicleId, smallerIdleTruck.id);
 
     // Check GET load-summary
@@ -653,6 +653,10 @@ async function main() {
     const skippedReasons = new Set(midDispatch.autoLoadSkippedTotes.map((s: any) => s.reasonCode));
     assert.ok(skippedReasons.has('REFRIGERATION_REQUIRED'));
     assert.ok(skippedReasons.has('OVERWEIGHT'));
+    assert.ok(
+      midDispatch.warnings.some((w: string) => w.includes('2 sọt không được nạp thêm:') && !w.includes('OVERWEIGHT') && !w.includes('REFRIGERATION_REQUIRED')),
+      `Kỳ vọng gom 2 sọt bỏ qua thành 1 dòng thân thiện, nhận: ${JSON.stringify(midDispatch.warnings)}`
+    );
 
     const [frozAfterMid, okAfterMid, overAfterMid] = await Promise.all([
       prisma.toteBag.findUniqueOrThrow({ where: { id: hubBFrozen.id } }),

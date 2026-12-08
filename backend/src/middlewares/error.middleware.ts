@@ -6,19 +6,26 @@ export class HttpException extends Error {
   public status: number;
   public errors?: any[];
   public errorCode?: string;
+  public details?: string;
 
-  constructor(status: number, message: string, errors?: any[], errorCode?: string) {
+  constructor(status: number, message: string, errors?: any[], errorCode?: string, details?: string) {
     super(message);
     this.status = status;
     this.errors = errors;
     this.errorCode = errorCode;
+    this.details = details;
     Object.setPrototypeOf(this, new.target.prototype);
   }
 }
 
 export class BadRequestException extends HttpException {
-  constructor(message: string = 'Yêu cầu không hợp lệ', errors?: any[], errorCode?: string) {
-    super(400, message, errors, errorCode);
+  constructor(
+    message: string = 'Yêu cầu không hợp lệ',
+    errors?: any[],
+    errorCode?: string,
+    details?: string
+  ) {
+    super(400, message, errors, errorCode, details);
   }
 }
 
@@ -38,8 +45,12 @@ export class ForbiddenException extends HttpException {
 }
 
 export class NotFoundException extends HttpException {
-  constructor(message: string = 'Không tìm thấy tài nguyên yêu cầu', errorCode?: string) {
-    super(404, message, undefined, errorCode);
+  constructor(
+    message: string = 'Không tìm thấy tài nguyên yêu cầu',
+    errorCode?: string,
+    details?: string
+  ) {
+    super(404, message, undefined, errorCode, details);
   }
 }
 
@@ -94,6 +105,7 @@ export const errorMiddleware = (
       success: false,
       message: error.message || 'Yêu cầu không hợp lệ',
       ...(error.errorCode ? { errorCode: error.errorCode } : {}),
+      ...(error.details ? { details: error.details } : {}),
       data: null,
       errors: error.errors || [],
     });

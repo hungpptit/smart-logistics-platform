@@ -127,7 +127,7 @@ test('single-type order creates 1 crate lazily and returns clear Vietnamese inst
   assert.equal(res.assignments[0].storageType, 'NORMAL');
   assert.equal(res.assignments[0].shortCode, 'TH-001');
   assert.equal(res.assignments[0].crateCode, 'FAC_HCM-ZONE-W-LOCAL-TH-001');
-  assert.equal(res.assignments[0].instruction, 'Bỏ vào sọt TH-001');
+  assert.equal(res.assignments[0].instruction, 'Bỏ vào sọt TH-001.');
 });
 
 test('mixed batch splits into 3 separate crate types DL, DV, TH without mixing', () => {

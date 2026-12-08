@@ -19,6 +19,7 @@ import {
   resolveStorageType,
 } from './warehouse/packing.engine';
 import { STORAGE_TYPE_LABEL_VI, StorageType } from './warehouse/packing.types';
+import { formatWarehouseErrorMessage, WarehouseMessages } from './warehouse/warehouse-messages';
 import { warehouseConfigService } from './warehouse/warehouse-config.service';
 import { matchFacilityZoneByAdminHierarchy } from './warehouse/zone-matcher.util';
 import { buildOrderRouteChecklist } from './routing/order_route_checklist.service';
@@ -3269,15 +3270,19 @@ export class OrderService {
     });
 
     if (!order) {
+      const notFoundMsg = formatWarehouseErrorMessage('NOT_FOUND', {
+        rawCode: cleanCode || orderCode,
+      });
       if (targetFacilityId && dbClient === prisma) {
         await cratePackingService.recordPackingException({
           rawCode: cleanCode || orderCode,
           facilityId: targetFacilityId,
           reasonCode: 'NOT_FOUND',
-          message: `Không tìm thấy đơn hàng / bưu kiện với mã [${cleanCode || orderCode}]. Đã ghi nhận vào danh sách ngoại lệ.`,
+          message: notFoundMsg.message,
+          details: notFoundMsg.details,
         });
       }
-      throw new NotFoundException(`Không tìm thấy đơn hàng với mã [${orderCode}]`);
+      throw new NotFoundException(notFoundMsg.message, 'NOT_FOUND', notFoundMsg.details);
     }
 
     if (!targetFacilityId) {
@@ -3456,8 +3461,9 @@ export class OrderService {
               freshOrder.status === OrderStatus.RETURNED ||
               freshOrder.status === OrderStatus.CANCELLED
             ) {
+              const statusLabel = freshOrder.status === OrderStatus.CANCELLED ? 'đã hủy' : 'đã hoàn trả';
               throw new BadRequestException(
-                `Đơn hàng [${freshOrder.orderCode}] đang ở trạng thái [${freshOrder.status}], không thể phân loại vào phân khu kho đi giao.`
+                `Đơn hàng ${freshOrder.orderCode} ${statusLabel}, không thể phân loại vào kho.`
               );
             }
 
@@ -3479,7 +3485,7 @@ export class OrderService {
                 resolvedZone.zoneCode === 'ZONE-W-PROVINCE-DISPATCH')
             ) {
               throw new BadRequestException(
-                `Đơn hàng [${freshOrder.orderCode}] đang chuyển hoàn (RETURNING), không thể phân loại vào khu vực xuất đi giao (${(providedZone || resolvedZone).zoneName}).`
+                `Đơn hàng ${freshOrder.orderCode} đang chuyển hoàn, không thể phân loại vào khu xuất đi giao.`
               );
             }
 
@@ -3689,11 +3695,13 @@ export class OrderService {
         isException: true as const,
         orderCode: order.orderCode,
         message: txOutcome.exception.message,
+        details: txOutcome.exception.details,
         exception: {
           id: savedException.id,
           rawCode: savedException.rawCode,
           reasonCode: savedException.reasonCode,
           message: savedException.message,
+          details: txOutcome.exception.details,
           facilityId: savedException.facilityId,
           orderId: savedException.orderId,
           packageId: savedException.packageId,
@@ -3822,7 +3830,7 @@ export class OrderService {
           type: 'ORDER',
           status: 'SUCCESS',
           scannedAt: new Date(s.scannedAt).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }),
-          message: `Bỏ vào sọt ${shortCode}`,
+          message: WarehouseMessages.sortInstruction(shortCode),
           zoneCode,
           zoneName,
           toteCode,
@@ -3849,11 +3857,18 @@ export class OrderService {
     });
 
     if (!existing) {
-      throw new NotFoundException(`Không tìm thấy Sọt Hàng [${cleanCode}] để chốt niêm phong.`);
+      const notFoundMsg = formatWarehouseErrorMessage('TOTE_NOT_FOUND', { rawCode: cleanCode });
+      throw new NotFoundException(notFoundMsg.message, 'TOTE_NOT_FOUND', notFoundMsg.details);
     }
 
+    const shortCode = extractShortToteCode(existing.toteCode);
+
     if (existing.status === 'LOADED') {
-      throw new BadRequestException(`Sọt Hàng [${cleanCode}] đã lên xe tải, không thể niêm phong lại.`);
+      throw new BadRequestException(
+        WarehouseMessages.crateSealedAlreadyLoaded(shortCode),
+        [],
+        'TOTE_ALREADY_LOADED'
+      );
     }
 
     const sealedTote = await prisma.toteBag.update({
@@ -3866,7 +3881,8 @@ export class OrderService {
 
     return {
       sealedTote,
-      shortCode: extractShortToteCode(sealedTote.toteCode),
+      shortCode,
+      message: WarehouseMessages.crateManualSealed(shortCode),
       nextToteCode: null,
     };
   }
@@ -4057,7 +4073,8 @@ export class OrderService {
     ]);
 
     if (!toteObj) {
-      throw new NotFoundException(`Không tìm thấy túi hàng (tote) ${cleanCode}`);
+      const notFoundMsg = formatWarehouseErrorMessage('TOTE_NOT_FOUND', { rawCode: cleanCode });
+      throw new NotFoundException(notFoundMsg.message, 'TOTE_NOT_FOUND', notFoundMsg.details);
     }
 
     const scans = await prisma.warehouseScan.findMany({

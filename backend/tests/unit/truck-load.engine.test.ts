@@ -73,7 +73,7 @@ test('79% truck load triggers underload warning with missing kg and smaller vehi
   assert.equal(evalRes.blockingErrors.length, 0);
   assert.equal(evalRes.suggestedSmallerVehicle?.vehicleId, 'v-850');
   assert.ok(
-    evalRes.warnings.some((w) => w.includes('Xe chưa đủ 80% tải trọng') && w.includes('10 kg')),
+    evalRes.warnings.some((w) => w.includes('79%') && w.includes('80%') && w.includes('10 kg')),
     `Expected underload warning with missing kg, got: ${JSON.stringify(evalRes.warnings)}`
   );
   assert.ok(
@@ -173,7 +173,7 @@ test('volume >= 95% with weight < 80% triggers dedicated bulky cargo warning', (
   assert.equal(evalRes.status, 'UNDERLOADED');
   assert.equal(evalRes.isBulkyFullVolume, true);
   assert.ok(
-    evalRes.warnings.some((w) => w.includes('Hàng cồng kềnh, xe đã đầy thể tích')),
+    evalRes.warnings.some((w) => w.includes('Hàng cồng kềnh') && w.includes('96%')),
     `Expected bulky cargo warning, got: ${JSON.stringify(evalRes.warnings)}`
   );
 });
@@ -255,7 +255,7 @@ test('vehicle with null maxWeight skips weight ratio check and returns warning',
   assert.equal(check.evaluation.status, 'UNCONFIGURED');
   assert.equal(check.evaluation.weightRatio, null);
   assert.ok(
-    check.evaluation.warnings.some((w) => w.includes('Xe chưa khai báo tải trọng')),
+    check.evaluation.warnings.some((w) => w.includes('chưa có thông số tải trọng')),
     `Expected missing maxWeight warning, got: ${JSON.stringify(check.evaluation.warnings)}`
   );
 });
@@ -286,7 +286,7 @@ test('floating-point boundary: exactly 80.00% is OK, 79.99% triggers underload w
   assert.equal(load7999.status, 'UNDERLOADED');
   assert.equal(load7999.isUnderloaded, true);
   assert.equal(load7999.missingWeightToMinKg, 1);
-  assert.ok(load7999.warnings.some((w) => w.includes('Xe chưa đủ 80% tải trọng')));
+  assert.ok(load7999.warnings.some((w) => w.includes('80%') && w.includes('1 kg')));
 
   // Exactly 80.00% with classic IEEE-754 float sum (0.1 + 0.2 + 79.7 = 80.00000000000001 / 100)
   const vehicle100: TruckVehicleInput = {

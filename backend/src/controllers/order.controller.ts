@@ -3,6 +3,7 @@ import { OrderService } from '../services/order.service';
 import { PricingService } from '../services/pricing/pricing.service';
 import { CloudinaryService } from '../services/cloudinary.service';
 import { cratePackingService } from '../services/warehouse/crate-packing.service';
+import { WarehouseMessages } from '../services/warehouse/warehouse-messages';
 import { RequestWithUser } from '../middlewares/auth.middleware';
 import { prisma } from '../config/prisma';
 import {
@@ -275,7 +276,7 @@ export class OrderController {
       const { zoneId, toteCode, facilityId, expectedRouteId, expectedRouteCode } = req.body || {};
       const userId = req.user?.id!;
       if (!code) {
-        res.status(400).json({ success: false, message: 'Thiếu mã bưu kiện (code).' });
+        res.status(400).json({ success: false, message: 'Vui lòng quét hoặc nhập mã bưu kiện.' });
         return;
       }
       const result = await this.orderService.assignPackageToZone(
@@ -292,6 +293,7 @@ export class OrderController {
           success: false,
           errorCode: 'PACKING_EXCEPTION',
           message: result.message,
+          ...(result.details ? { details: result.details } : {}),
           data: result,
         });
         return;
@@ -299,7 +301,7 @@ export class OrderController {
 
       res.status(200).json({
         success: true,
-        message: result.instruction || 'Phân loại bưu kiện vào sọt kho thành công',
+        message: result.instruction || WarehouseMessages.sortInstruction(result.shortCode),
         data: result,
       });
     } catch (error) {
@@ -332,7 +334,7 @@ export class OrderController {
       const result = await cratePackingService.resolvePackingException(req.params.id);
       res.status(200).json({
         success: true,
-        message: 'Đã đánh dấu xử lý ngoại lệ thành công',
+        message: 'Đã đánh dấu ngoại lệ đã xử lý.',
         data: result,
       });
     } catch (error) {
@@ -418,7 +420,7 @@ export class OrderController {
       const result = await this.orderService.sealToteBag(toteCode);
       res.status(200).json({
         success: true,
-        message: 'Chốt niêm phong Sọt Hàng thành công',
+        message: result.message || WarehouseMessages.crateManualSealed(result.shortCode),
         data: result,
       });
     } catch (error) {

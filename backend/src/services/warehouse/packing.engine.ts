@@ -18,6 +18,7 @@ import {
   StorageResolutionPackageInput,
   StorageType,
 } from './packing.types';
+import { formatWarehouseErrorMessage, WarehouseMessages } from './warehouse-messages';
 
 const EPSILON = 1e-6;
 
@@ -416,13 +417,15 @@ export function packItems(
   for (const raw of items) {
     const weightKg = raw.weightKg;
     if (weightKg === null || weightKg === undefined || !Number.isFinite(weightKg) || weightKg <= 0) {
+      const formatted = formatWarehouseErrorMessage('MISSING_WEIGHT', { rawCode: raw.code });
       exceptions.push({
         rawCode: raw.code,
         itemId: raw.itemId,
         orderId: raw.orderId ?? null,
         facilityId: raw.facilityId,
         reasonCode: 'MISSING_WEIGHT',
-        message: `Kiện [${raw.code}] thiếu hoặc sai cân nặng hợp lệ (> 0 kg). Đã đưa vào danh sách ngoại lệ.`,
+        message: formatted.message,
+        details: formatted.details,
       });
       continue;
     }
@@ -433,13 +436,15 @@ export function packItems(
       widthCm === null || widthCm === undefined || !Number.isFinite(widthCm) || widthCm <= 0 ||
       heightCm === null || heightCm === undefined || !Number.isFinite(heightCm) || heightCm <= 0
     ) {
+      const formatted = formatWarehouseErrorMessage('MISSING_DIMENSIONS', { rawCode: raw.code });
       exceptions.push({
         rawCode: raw.code,
         itemId: raw.itemId,
         orderId: raw.orderId ?? null,
         facilityId: raw.facilityId,
         reasonCode: 'MISSING_DIMENSIONS',
-        message: `Kiện [${raw.code}] thiếu kích thước hợp lệ (D×R×C > 0 cm). Đã đưa vào danh sách ngoại lệ.`,
+        message: formatted.message,
+        details: formatted.details,
       });
       continue;
     }
@@ -540,13 +545,19 @@ export function packItems(
       const fillRatio = fillRatios[item.storageType];
 
       if (item.weightKg > crateSpec.maxWeightKg + EPSILON) {
+        const formatted = formatWarehouseErrorMessage('OVERWEIGHT', {
+          rawCode: item.raw.code,
+          weightKg: round2(item.weightKg),
+          maxWeightKg: crateSpec.maxWeightKg,
+        });
         exceptions.push({
           rawCode: item.raw.code,
           itemId: item.raw.itemId,
           orderId: item.raw.orderId ?? null,
           facilityId: item.raw.facilityId,
           reasonCode: 'OVERWEIGHT',
-          message: `Kiện [${item.raw.code}] nặng ${round2(item.weightKg)} kg, vượt tải tối đa của sọt chuẩn (${crateSpec.maxWeightKg} kg).`,
+          message: formatted.message,
+          details: formatted.details,
         });
         continue;
       }
@@ -568,14 +579,25 @@ export function packItems(
         fillRatio;
 
       if (!rotatedForNew || item.volumeCm3 > newMaxUsableVol + EPSILON) {
-        const uprightNote = item.keepUpright ? ' (giữ thẳng đứng - 2 hướng xoay)' : ' (đã thử 6 hướng xoay)';
+        const formatted = formatWarehouseErrorMessage('OVERSIZED', {
+          rawCode: item.raw.code,
+          storageType: item.storageType,
+          lengthCm: item.lengthCm,
+          widthCm: item.widthCm,
+          heightCm: item.heightCm,
+          innerLengthCm: crateSpec.innerLengthCm,
+          innerWidthCm: crateSpec.innerWidthCm,
+          innerHeightCm: crateSpec.innerHeightCm,
+          keepUpright: item.keepUpright,
+        });
         exceptions.push({
           rawCode: item.raw.code,
           itemId: item.raw.itemId,
           orderId: item.raw.orderId ?? null,
           facilityId: item.raw.facilityId,
           reasonCode: 'OVERSIZED',
-          message: `Kiện [${item.raw.code}] kích thước ${item.lengthCm}×${item.widthCm}×${item.heightCm} cm không lọt lòng sọt ${STORAGE_TYPE_LABEL_VI[item.storageType]} chuẩn (${crateSpec.innerLengthCm}×${crateSpec.innerWidthCm}×${crateSpec.innerHeightCm} cm, lấp đầy tối đa ${Math.round(fillRatio * 100)}%)${uprightNote}.`,
+          message: formatted.message,
+          details: formatted.details,
         });
         continue;
       }
@@ -680,7 +702,7 @@ export function packItems(
       crateMaxUsableVolumeCm3: round2(maxUsableVol),
       crateWeightRatio: weightRatio,
       crateFillRatio: fillRatioActual,
-      instruction: `Bỏ vào sọt ${bestCrate.shortCode}`,
+      instruction: WarehouseMessages.sortInstruction(bestCrate.shortCode),
     });
   }
 

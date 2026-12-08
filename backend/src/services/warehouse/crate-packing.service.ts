@@ -23,6 +23,7 @@ import {
   StorageType,
 } from './packing.types';
 import { warehouseConfigService, WarehouseRuntimeConfig } from './warehouse-config.service';
+import { formatWarehouseErrorMessage, WarehouseMessages } from './warehouse-messages';
 
 export const DEPARTED_FROM_OPEN_TOTE_ORDER_STATUSES: ReadonlySet<OrderStatus> = new Set([
   OrderStatus.OUT_FOR_DELIVERY,
@@ -209,7 +210,7 @@ export function computeFrozenCrateStatus(
   const isFrozenOverdue = isOpenFrozen && openMinutes >= maxOpenMinutes;
   const shortCode = extractShortToteCode(tote.toteCode);
   const frozenWarning = isFrozenOverdue
-    ? `Cảnh báo sọt Đông lạnh [${shortCode}] đã mở ${openMinutes} phút (vượt ngưỡng ${maxOpenMinutes} phút). Vui lòng chốt niêm phong sớm!`
+    ? WarehouseMessages.frozenCrateOverdue(shortCode, openMinutes)
     : null;
 
   return {
@@ -526,9 +527,11 @@ export class CratePackingService {
       if (!oldTote) continue;
       if (oldTote.status === ToteStatus.SEALED || oldTote.status === ToteStatus.LOADED) {
         const shortOld = extractShortToteCode(oldTote.toteCode);
-        const statusVi = oldTote.status === ToteStatus.SEALED ? 'đã đóng niêm phong' : 'đã lên xe tải';
         throw new BadRequestException(
-          `Kiện [${order.orderCode}] đang nằm trong sọt [${shortOld}] (${statusVi}), không thể chuyển sang sọt khác.`
+          WarehouseMessages.packageLockedInCrate(
+            shortOld,
+            oldTote.status === ToteStatus.LOADED ? 'LOADED' : 'SEALED'
+          )
         );
       }
     }
@@ -602,7 +605,7 @@ export class CratePackingService {
         placementOrder: sameBucketScan.placementOrder ?? 1,
         placeOnTop,
         rotatedDims: (sameBucketScan.rotatedDims as DimensionsCm | null) ?? null,
-        instruction: `Kiện đã ở sọt ${shortCode}`,
+        instruction: WarehouseMessages.alreadyInCrate(shortCode),
         crateLoad: {
           currentWeightKg: recalc.actualWeightKg,
           maxWeightKg: maxW,
@@ -750,13 +753,15 @@ export class CratePackingService {
 
     // 6. Exception path: DO NOT change Package.currentZoneId or Order.status!
     if (packResult.exceptions.length > 0 || packResult.assignments.length === 0) {
+      const fallback = formatWarehouseErrorMessage('PACKING_EXCEPTION', { rawCode: order.orderCode });
       const exc = packResult.exceptions[0] || {
         rawCode: order.orderCode,
         itemId: pkg.id,
         orderId: order.id,
         facilityId,
         reasonCode: 'OVERSIZED' as const,
-        message: `Kiện [${order.orderCode}] không thể xếp vào sọt chuẩn.`,
+        message: fallback.message,
+        details: fallback.details,
       };
       return {
         isException: true,
@@ -938,9 +943,7 @@ export class CratePackingService {
 
     const warnings: string[] = [];
     if (assignment.crateAutoSealed) {
-      warnings.push(
-        `Sọt [${persistedShortCode}] đã đạt ngưỡng tự động đóng (${Math.round(runtimeConfig.autoSealRatio * 100)}%) và đã tự chuyển sang trạng thái Đã đóng (SEALED).`
-      );
+      warnings.push(WarehouseMessages.crateAutoSealed(persistedShortCode));
     }
     const frozenAlert = computeFrozenCrateStatus(
       {
@@ -971,7 +974,7 @@ export class CratePackingService {
       placementOrder: assignment.placementOrder,
       placeOnTop: assignment.placeOnTop,
       rotatedDims: assignment.rotatedDims,
-      instruction: `Bỏ vào sọt ${persistedShortCode}`,
+      instruction: WarehouseMessages.sortInstruction(persistedShortCode),
       crateLoad: {
         currentWeightKg: assignment.crateWeightKg,
         maxWeightKg: persistedMaxWeightKg,

@@ -220,7 +220,7 @@ async function main() {
     assert.equal(resNorm.zoneCode, 'ZONE-W-LOCAL');
     assert.equal(resNorm.storageType, 'NORMAL');
     assert.equal(resNorm.shortCode, 'TH-001');
-    assert.equal(resNorm.instruction, 'Bỏ vào sọt TH-001');
+    assert.equal(resNorm.instruction, 'Bỏ vào sọt TH-001.');
     assert.ok(resNorm.toteCode.endsWith('-ZONE-W-LOCAL-TH-001'), `Got toteCode=${resNorm.toteCode}`);
     assert.equal(resNorm.crateLoad.currentWeightKg, 5);
     console.log('✅ [2] Backwards compatibility & backend authoritative zone/crate selection verified.');
@@ -416,7 +416,7 @@ async function main() {
     assert.equal(resNormDup.isException, false);
     assert.equal(resNormDup.alreadyInCrate, true);
     assert.equal(resNormDup.toteId, resNorm.toteId);
-    assert.equal(resNormDup.instruction, `Kiện đã ở sọt ${resNorm.shortCode}`);
+    assert.equal(resNormDup.instruction, `Kiện này đã nằm trong sọt ${resNorm.shortCode}.`);
     assert.equal(resNormDup.placementOrder, scanNormBefore.placementOrder);
     const resNormAfter = await prisma.toteBag.findUniqueOrThrow({ where: { id: resNorm.toteId } });
     assert.equal(

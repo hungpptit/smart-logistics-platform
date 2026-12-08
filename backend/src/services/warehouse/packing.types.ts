@@ -147,6 +147,7 @@ export interface PackingExceptionRecord {
   facilityId: string;
   reasonCode: PackingExceptionReasonCode;
   message: string;
+  details?: string;
 }
 
 export interface PackingAssignment {
@@ -308,5 +309,6 @@ export interface ValidateAddToteResult {
   allowed: boolean;
   blockReasonCode?: TruckBlockReasonCode;
   blockMessage?: string;
+  blockDetails?: string;
   evaluation: TruckLoadEvaluation;
 }
