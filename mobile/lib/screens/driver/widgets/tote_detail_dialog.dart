@@ -6,23 +6,27 @@ import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_styles.dart';
 import '../../../core/theme/app_typography.dart';
 import '../../../services/auth_service.dart';
+import '../../../services/driver_service.dart';
 
-/// Dialog displaying list of totes in a shipment, drill-down to packages inside each tote,
-/// and full order details view with soft crimson brand theme.
+/// Dialog displaying list of totes in a shipment, current truck load summary,
+/// drill-down to packages inside each tote, and full order details view.
 class ToteDetailDialog extends StatefulWidget {
   final List<String> loadedTotes;
   final int totalPackageCount;
+  final String? shipmentIdOrCode;
 
   const ToteDetailDialog({
     super.key,
     required this.loadedTotes,
     this.totalPackageCount = 0,
+    this.shipmentIdOrCode,
   });
 
   static void show(
     BuildContext context, {
     required List<String> loadedTotes,
     int totalPackageCount = 0,
+    String? shipmentIdOrCode,
   }) {
     showDialog(
       context: context,
@@ -30,6 +34,7 @@ class ToteDetailDialog extends StatefulWidget {
       builder: (ctx) => ToteDetailDialog(
         loadedTotes: loadedTotes,
         totalPackageCount: totalPackageCount,
+        shipmentIdOrCode: shipmentIdOrCode,
       ),
     );
   }
@@ -49,6 +54,26 @@ class _ToteDetailDialogState extends State<ToteDetailDialog> {
   bool _isLoadingPackages = false;
   List<Map<String, dynamic>> _totePackages = [];
   String? _errorMessage;
+  Map<String, dynamic>? _loadSummary;
+  bool _isLoadingSummary = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _fetchTruckLoadSummary();
+  }
+
+  Future<void> _fetchTruckLoadSummary() async {
+    final targetId = widget.shipmentIdOrCode?.trim();
+    if (targetId == null || targetId.isEmpty) return;
+    setState(() => _isLoadingSummary = true);
+    final summary = await DriverService.fetchShipmentLoadSummary(targetId);
+    if (!mounted) return;
+    setState(() {
+      _loadSummary = summary;
+      _isLoadingSummary = false;
+    });
+  }
 
   Future<void> _fetchTotePackages(String toteCode) async {
     setState(() {
@@ -191,6 +216,9 @@ class _ToteDetailDialogState extends State<ToteDetailDialog> {
               ),
             ),
 
+            // Truck Load Summary Strip (from GET /shipments/:id/load-summary)
+            if (isViewingTotesList) _buildTruckLoadSummaryBanner(),
+
             // Content Body
             Expanded(
               child: isViewingPackageDetail
@@ -234,6 +262,85 @@ class _ToteDetailDialogState extends State<ToteDetailDialog> {
     );
   }
 
+  Widget _buildTruckLoadSummaryBanner() {
+    if (_isLoadingSummary) {
+      return const Padding(
+        padding: EdgeInsets.fromLTRB(16, 12, 16, 0),
+        child: LinearProgressIndicator(minHeight: 3, color: primaryCrimson),
+      );
+    }
+    final eval = _loadSummary?['evaluation'];
+    if (eval is! Map) return const SizedBox.shrink();
+
+    final num? weightRatio = eval['weightRatio'] as num?;
+    final num? volumeRatio = eval['volumeRatio'] as num?;
+    final num loadedKg = (eval['totalLoadedWeightKg'] as num?) ?? 0;
+    final num? maxKg = eval['vehicleMaxWeightKg'] as num?;
+    final num minRatio = (eval['minLoadRatio'] as num?) ?? 0.8;
+    final int? weightPct = weightRatio != null ? (weightRatio * 100).round() : null;
+    final int? volumePct = volumeRatio != null ? (volumeRatio * 100).round() : null;
+    final bool isUnder = weightPct != null && weightPct < (minRatio * 100).round();
+    final Color barColor = weightPct == null
+        ? Colors.blueGrey
+        : (isUnder || weightPct > 100)
+            ? const Color(0xFFDC2626)
+            : const Color(0xFF16A34A);
+
+    return Container(
+      margin: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: const Color(0xFFF8FAFC),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: const Color(0xFFCBD5E1)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(
+                weightPct != null ? 'Tải xe hiện tại: $weightPct%' : 'Tải xe hiện tại',
+                style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: barColor),
+              ),
+              Text(
+                maxKg != null
+                    ? '${loadedKg.toStringAsFixed(1)} / ${maxKg.toStringAsFixed(0)} kg'
+                    : '${loadedKg.toStringAsFixed(1)} kg',
+                style: const TextStyle(
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.bold,
+                  fontFamily: 'monospace',
+                  color: AppColors.deepOnyx,
+                ),
+              ),
+            ],
+          ),
+          if (weightPct != null) ...[
+            const SizedBox(height: 6),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(4),
+              child: LinearProgressIndicator(
+                value: (weightPct / 100.0).clamp(0.0, 1.0),
+                minHeight: 7,
+                backgroundColor: const Color(0xFFE2E8F0),
+                valueColor: AlwaysStoppedAnimation<Color>(barColor),
+              ),
+            ),
+          ],
+          if (volumePct != null) ...[
+            const SizedBox(height: 4),
+            Text(
+              'Thể tích sọt trên xe: $volumePct%',
+              style: const TextStyle(fontSize: 10.5, color: AppColors.secondary),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
   Widget _buildTotesListView() {
     if (widget.loadedTotes.isEmpty) {
       return Center(
@@ -263,7 +370,7 @@ class _ToteDetailDialogState extends State<ToteDetailDialog> {
     return ListView.separated(
       padding: const EdgeInsets.all(16.0),
       itemCount: widget.loadedTotes.length,
-      separatorBuilder: (_, __) => const SizedBox(height: 10),
+      separatorBuilder: (_, _) => const SizedBox(height: 10),
       itemBuilder: (ctx, index) {
         final toteCode = widget.loadedTotes[index];
         return InkWell(
@@ -345,7 +452,7 @@ class _ToteDetailDialogState extends State<ToteDetailDialog> {
     if (_totePackages.isEmpty) {
       return const Center(
         child: Padding(
-          padding: const EdgeInsets.all(24.0),
+          padding: EdgeInsets.all(24.0),
           child: Text('Thùng hàng này hiện chưa chứa bưu kiện nào.', style: TextStyle(color: AppColors.secondary, fontSize: 13)),
         ),
       );
@@ -354,7 +461,7 @@ class _ToteDetailDialogState extends State<ToteDetailDialog> {
     return ListView.separated(
       padding: const EdgeInsets.all(16.0),
       itemCount: _totePackages.length,
-      separatorBuilder: (_, __) => const SizedBox(height: 10),
+      separatorBuilder: (_, _) => const SizedBox(height: 10),
       itemBuilder: (ctx, index) {
         final pkg = _totePackages[index];
         final orderCode = pkg['orderCode'] ?? pkg['packageCode'] ?? 'N/A';
