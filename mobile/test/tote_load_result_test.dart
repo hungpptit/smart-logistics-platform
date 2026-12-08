@@ -3,11 +3,11 @@ import 'package:velocity_mobile/services/driver_service.dart';
 
 void main() {
   group('ToteLoadResult parsing', () {
-    test('extracts success fields, loadMetrics, warnings, and loadingOrder', () {
+    test('extracts success fields, shortCode fallback, loadMetrics, warnings, and loadingOrder', () {
       const result = ToteLoadResult(
         success: true,
         statusCode: 200,
-        message: 'Đã bốc sọt [DL-001] lên xe (79% tải trọng).',
+        message: 'Đã bốc sọt DL-001 lên xe (79% tải).',
         data: {
           'toteCode': 'HCM-TD-ZONE-W-PROVINCE-DISPATCH-DL-001',
           'shortCode': 'DL-001',
@@ -21,7 +21,7 @@ void main() {
             'vehicleMaxWeightKg': 100,
             'minLoadRatio': 0.8,
           },
-          'warnings': ['Xe chưa đủ 80% tải trọng – còn thiếu ~1 kg.'],
+          'warnings': ['Xe mới đạt 79% tải (cần tối thiểu 80%). Nên gom thêm khoảng 1 kg hàng hoặc đổi xe nhỏ hơn.'],
           'suggestedLoadingOrder': [
             {
               'loadSequence': 1,
@@ -40,19 +40,22 @@ void main() {
       expect(result.loadMetrics?['weightRatio'], 0.79);
       expect(result.warnings.length, 1);
       expect(result.suggestedLoadingOrder.first['positionHint'], 'Xếp khu vực giữa / khoang lạnh');
+      expect(ToteLoadResult.extractShortCode('FAC-TD-ZONE-W-PROVINCE-DISPATCH-TH-003'), 'TH-003');
     });
 
-    test('preserves server errorCode and Vietnamese message on blocked load', () {
+    test('preserves server errorCode, clean message, and optional details on blocked load', () {
       const err = ToteLoadResult(
         success: false,
         statusCode: 400,
-        errorCode: 'REFRIGERATION_REQUIRED',
-        message: 'Không thể nạp sọt Đông lạnh [DL-001] lên xe không có thùng lạnh.',
+        errorCode: 'OVERWEIGHT',
+        message: 'Xe đã đủ tải. Không thể bốc thêm sọt TH-002.',
+        details: 'Nếu thêm sọt TH-002, tổng tải đạt 36/35 kg (103%).',
       );
 
       expect(err.success, isFalse);
-      expect(err.errorCode, 'REFRIGERATION_REQUIRED');
-      expect(err.message, contains('không có thùng lạnh'));
+      expect(err.errorCode, 'OVERWEIGHT');
+      expect(err.message, 'Xe đã đủ tải. Không thể bốc thêm sọt TH-002.');
+      expect(err.details, contains('36/35 kg'));
       expect(err.isNetworkOrTimeout, isFalse);
     });
   });

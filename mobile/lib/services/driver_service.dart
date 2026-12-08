@@ -10,25 +10,41 @@ import '../navigation/route_model.dart';
 import 'auth_service.dart';
 
 /// Structured response for POST /shipments/load-tote preserving server Vietnamese messages,
-/// error codes (HTTP 400/409/422), load metrics, warnings, and loading order hints.
+/// error codes (HTTP 400/409/422), optional details, load metrics, warnings, and loading order hints.
 class ToteLoadResult {
   final bool success;
   final int? statusCode;
   final String? errorCode;
   final String message;
+  final String? details;
   final bool isNetworkOrTimeout;
   final Map<String, dynamic>? data;
 
   const ToteLoadResult({
     required this.success,
     required this.message,
+    this.details,
     this.statusCode,
     this.errorCode,
     this.isNetworkOrTimeout = false,
     this.data,
   });
 
-  String get shortCode => data?['shortCode']?.toString() ?? data?['toteCode']?.toString() ?? '';
+  static String extractShortCode(String rawCode) {
+    final clean = rawCode.trim();
+    final match = RegExp(r'-(DL|DV|TH)-(\d{3,})$', caseSensitive: false).firstMatch(clean);
+    if (match != null) {
+      return '${match.group(1)!.toUpperCase()}-${match.group(2)!}';
+    }
+    return clean;
+  }
+
+  String get shortCode {
+    final fromServer = data?['shortCode']?.toString().trim() ?? '';
+    if (fromServer.isNotEmpty) return fromServer;
+    final raw = data?['toteCode']?.toString().trim() ?? '';
+    return raw.isNotEmpty ? extractShortCode(raw) : '';
+  }
   String get toteCode => data?['toteCode']?.toString() ?? '';
   String get storageType => (data?['storageType']?.toString() ?? 'NORMAL').toUpperCase();
   String get storageTypeLabel => data?['storageTypeLabel']?.toString() ?? 'Thường';
@@ -596,7 +612,7 @@ class DriverService {
           success: false,
           statusCode: 401,
           errorCode: 'UNAUTHORIZED',
-          message: 'Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại trước khi quét sọt.',
+          message: 'Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.',
         );
       }
 
@@ -627,6 +643,8 @@ class DriverService {
 
       final serverMessage = body?['message']?.toString().trim();
       final serverErrorCode = body?['errorCode']?.toString().trim();
+      final serverDetails = body?['details']?.toString().trim();
+      final shortFallback = ToteLoadResult.extractShortCode(toteCode);
 
       if (response.statusCode == 200 && body?['success'] == true) {
         final rawData = body?['data'];
@@ -636,12 +654,13 @@ class DriverService {
           statusCode: response.statusCode,
           message: (serverMessage != null && serverMessage.isNotEmpty)
               ? serverMessage
-              : 'Đã bốc sọt [$toteCode] lên xe tải thành công.',
+              : 'Đã bốc sọt $shortFallback lên xe.',
+          details: (serverDetails != null && serverDetails.isNotEmpty) ? serverDetails : null,
           data: dataMap,
         );
       }
 
-      // Preserve exact HTTP 400/409/422 server Vietnamese message & errorCode
+      // Preserve exact HTTP 400/409/422 server Vietnamese message, details & errorCode (errorCode stays in logs/model only)
       return ToteLoadResult(
         success: false,
         statusCode: response.statusCode,
@@ -650,7 +669,8 @@ class DriverService {
             : 'HTTP_${response.statusCode}',
         message: (serverMessage != null && serverMessage.isNotEmpty)
             ? serverMessage
-            : 'Không thể nạp sọt [$toteCode] lên xe tải (HTTP ${response.statusCode}).',
+            : 'Đã có lỗi xảy ra. Vui lòng thử lại hoặc báo quản lý kho.',
+        details: (serverDetails != null && serverDetails.isNotEmpty) ? serverDetails : null,
         data: body?['data'] is Map ? Map<String, dynamic>.from(body!['data']) : null,
       );
     } on TimeoutException {
@@ -659,7 +679,7 @@ class DriverService {
         success: false,
         errorCode: 'TIMEOUT',
         isNetworkOrTimeout: true,
-        message: 'Kết nối máy chủ quá thời gian chờ (timeout). Vui lòng kiểm tra sóng mạng và thử lại.',
+        message: 'Không kết nối được máy chủ. Kiểm tra mạng và thử lại.',
       );
     } on SocketException {
       debugPrint('📵 [DriverService] SocketException loadToteIntoShipment ($toteCode)');
@@ -667,7 +687,7 @@ class DriverService {
         success: false,
         errorCode: 'NETWORK_ERROR',
         isNetworkOrTimeout: true,
-        message: 'Mất kết nối mạng hoặc không thể liên hệ máy chủ. Vui lòng kiểm tra mạng và thử lại.',
+        message: 'Không kết nối được máy chủ. Kiểm tra mạng và thử lại.',
       );
     } on http.ClientException {
       debugPrint('📵 [DriverService] ClientException loadToteIntoShipment ($toteCode)');
@@ -675,14 +695,14 @@ class DriverService {
         success: false,
         errorCode: 'NETWORK_ERROR',
         isNetworkOrTimeout: true,
-        message: 'Không thể kết nối tới máy chủ. Vui lòng thử lại sau giây lát.',
+        message: 'Không kết nối được máy chủ. Kiểm tra mạng và thử lại.',
       );
     } catch (e) {
       debugPrint('💥 [DriverService] Lỗi loadToteIntoShipment: $e');
       return const ToteLoadResult(
         success: false,
         errorCode: 'CLIENT_ERROR',
-        message: 'Đã xảy ra lỗi khi xử lý phản hồi nạp sọt. Vui lòng thử lại.',
+        message: 'Đã có lỗi xảy ra. Vui lòng thử lại hoặc báo quản lý kho.',
       );
     }
   }

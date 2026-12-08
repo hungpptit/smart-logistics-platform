@@ -107,14 +107,15 @@ class _ToteDetailDialogState extends State<ToteDetailDialog> {
           return;
         }
       }
+      final shortCode = ToteLoadResult.extractShortCode(toteCode);
       setState(() {
-        _errorMessage = 'Không thể tải danh sách bưu kiện của Thùng [$toteCode]';
+        _errorMessage = 'Không tải được danh sách đơn trong sọt $shortCode. Vui lòng thử lại.';
         _isLoadingPackages = false;
       });
     } catch (e) {
       debugPrint('💥 Error fetching tote packages: $e');
       setState(() {
-        _errorMessage = 'Lỗi kết nối máy chủ khi lấy dữ liệu Thùng [$toteCode]';
+        _errorMessage = 'Không kết nối được máy chủ. Kiểm tra mạng và thử lại.';
         _isLoadingPackages = false;
       });
     }
@@ -141,15 +142,16 @@ class _ToteDetailDialogState extends State<ToteDetailDialog> {
     final bool isViewingPackagesList = _selectedToteCode != null && !isViewingPackageDetail;
     final bool isViewingTotesList = _selectedToteCode == null;
 
-    String headerTitle = 'Danh Sách Thùng Hàng Trên Chuyến (${widget.loadedTotes.length} thùng)';
-    String headerSubtitle = 'Tổng bưu kiện: ${widget.totalPackageCount} kiện hàng';
+    String headerTitle = 'Danh sách sọt trên xe (${widget.loadedTotes.length} sọt)';
+    String headerSubtitle = 'Tổng số kiện: ${widget.totalPackageCount} kiện';
 
     if (isViewingPackageDetail) {
-      headerTitle = 'Chi Tiết Đơn Hàng';
+      headerTitle = 'Chi tiết đơn hàng';
       headerSubtitle = 'Mã đơn: ${_selectedPackage!['orderCode'] ?? _selectedPackage!['packageCode'] ?? ''}';
     } else if (isViewingPackagesList) {
-      headerTitle = 'Danh Sách Đơn Trong Thùng';
-      headerSubtitle = 'Mã Thùng: $_selectedToteCode';
+      final shortSelected = ToteLoadResult.extractShortCode(_selectedToteCode ?? '');
+      headerTitle = 'Đơn hàng trong sọt $shortSelected';
+      headerSubtitle = '${_totePackages.length} kiện hàng';
     }
 
     return Dialog(
@@ -306,8 +308,8 @@ class _ToteDetailDialogState extends State<ToteDetailDialog> {
               ),
               Text(
                 maxKg != null
-                    ? '${loadedKg.toStringAsFixed(1)} / ${maxKg.toStringAsFixed(0)} kg'
-                    : '${loadedKg.toStringAsFixed(1)} kg',
+                    ? '${loadedKg.round()} / ${maxKg.round()} kg'
+                    : '${loadedKg.round()} kg',
                 style: const TextStyle(
                   fontSize: 11.5,
                   fontWeight: FontWeight.bold,
@@ -373,6 +375,7 @@ class _ToteDetailDialogState extends State<ToteDetailDialog> {
       separatorBuilder: (_, _) => const SizedBox(height: 10),
       itemBuilder: (ctx, index) {
         final toteCode = widget.loadedTotes[index];
+        final shortCode = ToteLoadResult.extractShortCode(toteCode);
         return InkWell(
           onTap: () => _fetchTotePackages(toteCode),
           borderRadius: BorderRadius.circular(12),
@@ -400,9 +403,9 @@ class _ToteDetailDialogState extends State<ToteDetailDialog> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        toteCode,
+                        'Sọt $shortCode',
                         style: const TextStyle(
-                          fontSize: 12.5,
+                          fontSize: 14,
                           fontWeight: FontWeight.bold,
                           color: AppColors.deepOnyx,
                           fontFamily: 'monospace',
@@ -411,7 +414,7 @@ class _ToteDetailDialogState extends State<ToteDetailDialog> {
                       ),
                       const SizedBox(height: 2),
                       const Text(
-                        'Nhấn để xem các đơn hàng trong Thùng này ›',
+                        'Nhấn để xem các đơn hàng trong sọt ›',
                         style: TextStyle(fontSize: 11, color: accentCrimson, fontWeight: FontWeight.w600),
                       ),
                     ],
