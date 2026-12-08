@@ -402,6 +402,11 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
       setReceiverWardCode('');
       setDescription('');
       setDeclaredValue('');
+      setIsFragile(false);
+      setTemperatureRequirement('');
+      setStorageType('NORMAL');
+      setStorageTypeManual(false);
+      setKeepUpright(false);
       setPickupDateOption(initDate);
       setPickupShiftOption(initShift);
     }
@@ -505,8 +510,29 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
   const [height, setHeight] = useState<number>(10);
   const [isFragile, setIsFragile] = useState(false);
   const [temperatureRequirement, setTemperatureRequirement] = useState('');
+  const [storageType, setStorageType] = useState<'NORMAL' | 'FRAGILE' | 'FROZEN'>('NORMAL');
+  const [storageTypeManual, setStorageTypeManual] = useState(false);
+  const [keepUpright, setKeepUpright] = useState(false);
   const [description, setDescription] = useState('');
   const [declaredValue, setDeclaredValue] = useState<number | ''>('');
+
+  // Auto-suggest storageType (priority: FROZEN > FRAGILE > NORMAL) from serviceCode, temperatureRequirement, isFragile
+  const suggestedStorageType: 'NORMAL' | 'FRAGILE' | 'FROZEN' =
+    serviceCode.toUpperCase() === 'COLD_CHAIN' || temperatureRequirement.trim().length > 0
+      ? 'FROZEN'
+      : isFragile
+        ? 'FRAGILE'
+        : 'NORMAL';
+
+  useEffect(() => {
+    if (serviceCode.toUpperCase() === 'COLD_CHAIN' || temperatureRequirement.trim().length > 0) {
+      setStorageType('FROZEN');
+      return;
+    }
+    if (!storageTypeManual) {
+      setStorageType(suggestedStorageType);
+    }
+  }, [serviceCode, temperatureRequirement, isFragile, storageTypeManual, suggestedStorageType]);
 
   // Express Real-time Goong Matrix ETA States
   const [expressEta, setExpressEta] = useState<string>('');
@@ -715,6 +741,10 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
         errs.height = true;
         msgs.height = 'Chiều cao phải lớn hơn 0 cm!';
       }
+      if (!['NORMAL', 'FRAGILE', 'FROZEN'].includes(storageType)) {
+        errs.storageType = true;
+        msgs.storageType = 'Vui lòng chọn loại bảo quản hàng hóa!';
+      }
     }
 
     return { isValid: Object.keys(errs).length === 0, errs, msgs };
@@ -847,6 +877,8 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
           width: Number(width),
           height: Number(height),
           isFragile,
+          storageType,
+          keepUpright,
           temperatureRequirement: sanitizedTempReq || undefined,
           description: sanitizedDescription || undefined,
           declaredValue: declaredValue !== '' ? Number(declaredValue) : undefined,
@@ -1614,6 +1646,73 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
                   * Trọng lượng quy đổi thể tích: <span className="font-bold text-gray-700 font-mono">{((length * width * height) / 5000).toFixed(2)} kg</span> (áp dụng nếu lớn hơn trọng lượng thực tế). Công thức chuẩn: (Dài x Rộng x Cao) / 5000.
                 </div>
 
+                {/* Mandatory Storage Type Selector (NORMAL / FRAGILE / FROZEN) */}
+                <div className="flex flex-col gap-1.5 pt-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="font-bold text-gray-600 uppercase text-[9px] tracking-wider">
+                      Loại bảo quản / Phân loại sọt <span className="text-red-500">*</span>
+                    </label>
+                    <span className="text-[10px] text-gray-500">
+                      Gợi ý tự động:{' '}
+                      <strong className="text-gray-800">
+                        {suggestedStorageType === 'FROZEN'
+                          ? 'Đông lạnh (DL)'
+                          : suggestedStorageType === 'FRAGILE'
+                            ? 'Dễ vỡ (DV)'
+                            : 'Thường (TH)'}
+                      </strong>
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-3 gap-2">
+                    {(
+                      [
+                        {
+                          value: 'NORMAL' as const,
+                          label: 'Thường (TH)',
+                          sub: 'Hàng khô tiêu chuẩn',
+                          activeCls: 'border-slate-700 bg-slate-100 text-slate-900 ring-2 ring-slate-400/40',
+                        },
+                        {
+                          value: 'FRAGILE' as const,
+                          label: 'Dễ vỡ (DV)',
+                          sub: 'Xếp nhẹ, chống chèn ép',
+                          activeCls: 'border-orange-500 bg-orange-50 text-orange-900 ring-2 ring-orange-400/40',
+                        },
+                        {
+                          value: 'FROZEN' as const,
+                          label: 'Đông lạnh (DL)',
+                          sub: 'Hàng mát / cần nhiệt độ',
+                          activeCls: 'border-sky-600 bg-sky-50 text-sky-900 ring-2 ring-sky-400/40',
+                        },
+                      ] as const
+                    ).map((opt) => {
+                      const active = storageType === opt.value;
+                      return (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          onClick={() => {
+                            setStorageType(opt.value);
+                            setStorageTypeManual(true);
+                            if (opt.value === 'FRAGILE' && !isFragile) {
+                              setIsFragile(true);
+                            }
+                            if (errors.storageType) setErrors((prev) => ({ ...prev, storageType: false }));
+                          }}
+                          className={`p-2.5 rounded-lg border text-left transition cursor-pointer ${
+                            active
+                              ? opt.activeCls
+                              : 'border-[#e2e8f0] bg-white hover:bg-gray-50 text-gray-700'
+                          }`}
+                        >
+                          <div className="font-extrabold text-[11px]">{opt.label}</div>
+                          <div className="text-[9px] text-gray-500 mt-0.5 leading-tight">{opt.sub}</div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
                 <div className="flex flex-col gap-1">
                   <label className="font-bold text-gray-500 uppercase text-[9px] tracking-wider">Yêu cầu nhiệt độ (nếu có)</label>
                   <input
@@ -1625,17 +1724,38 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
                   />
                 </div>
 
-                <div className="flex items-center gap-2 pt-2">
-                  <input
-                    type="checkbox"
-                    id="isFragileOrderCheckbox"
-                    checked={isFragile}
-                    onChange={(e) => setIsFragile(e.target.checked)}
-                    className="w-4 h-4 text-[#bc0100] border-gray-300 rounded focus:ring-[#bc0100] cursor-pointer"
-                  />
-                  <label htmlFor="isFragileOrderCheckbox" className="font-bold text-red-600 uppercase tracking-widest cursor-pointer select-none text-[10px]">
-                    Hàng dễ vỡ / Cần nhẹ tay
-                  </label>
+                <div className="flex flex-wrap items-center gap-x-6 gap-y-2 pt-2">
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="checkbox"
+                      id="isFragileOrderCheckbox"
+                      checked={isFragile}
+                      onChange={(e) => {
+                        const checked = e.target.checked;
+                        setIsFragile(checked);
+                        if (!storageTypeManual && storageType !== 'FROZEN') {
+                          setStorageType(checked ? 'FRAGILE' : 'NORMAL');
+                        }
+                      }}
+                      className="w-4 h-4 text-[#bc0100] border-gray-300 rounded focus:ring-[#bc0100] cursor-pointer"
+                    />
+                    <label htmlFor="isFragileOrderCheckbox" className="font-bold text-red-600 uppercase tracking-widest cursor-pointer select-none text-[10px]">
+                      Hàng dễ vỡ / Cần nhẹ tay
+                    </label>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="checkbox"
+                      id="keepUprightOrderCheckbox"
+                      checked={keepUpright}
+                      onChange={(e) => setKeepUpright(e.target.checked)}
+                      className="w-4 h-4 text-sky-600 border-gray-300 rounded focus:ring-sky-600 cursor-pointer"
+                    />
+                    <label htmlFor="keepUprightOrderCheckbox" className="font-bold text-sky-700 uppercase tracking-wider cursor-pointer select-none text-[10px]">
+                      Giữ thẳng đứng khi xếp sọt (không lật nghiêng)
+                    </label>
+                  </div>
                 </div>
               </div>
             </div>
