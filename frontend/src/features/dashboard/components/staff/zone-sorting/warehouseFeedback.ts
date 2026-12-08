@@ -95,12 +95,23 @@ export function formatOpenDuration(openedAtIso?: string | null, nowMs: number = 
 }
 
 export const PACKING_EXCEPTION_REASON_LABELS: Record<string, string> = {
-  NOT_FOUND: 'Không tìm thấy mã',
+  NOT_FOUND: 'Không tìm thấy đơn',
   MISSING_WEIGHT: 'Thiếu cân nặng',
   MISSING_DIMENSIONS: 'Thiếu kích thước',
-  OVERSIZED: 'Quá khổ kích thước sọt',
-  OVERWEIGHT: 'Quá tải trọng sọt',
+  OVERSIZED: 'Quá khổ sọt',
+  OVERWEIGHT: 'Quá tải sọt',
 };
+
+export function getPackingExceptionReasonLabel(reasonCode?: string | null): string {
+  const key = String(reasonCode || '').trim().toUpperCase();
+  return PACKING_EXCEPTION_REASON_LABELS[key] || 'Ngoại lệ đóng gói';
+}
+
+export const WAREHOUSE_CONNECTION_ERROR_MSG =
+  'Không kết nối được máy chủ. Kiểm tra mạng và thử lại.';
+
+export const WAREHOUSE_UNKNOWN_ERROR_MSG =
+  'Đã có lỗi xảy ra. Vui lòng thử lại hoặc báo quản lý kho.';
 
 let sharedAudioCtx: AudioContext | null = null;
 let audioUnlocked = false;

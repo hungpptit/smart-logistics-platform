@@ -1,7 +1,10 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { AlertTriangle, CheckCircle2, Filter, RefreshCw, Clock, Hash } from 'lucide-react';
 import { CONFIG } from '../../../../../config';
-import { PACKING_EXCEPTION_REASON_LABELS } from './warehouseFeedback';
+import {
+  getPackingExceptionReasonLabel,
+  WAREHOUSE_CONNECTION_ERROR_MSG,
+} from './warehouseFeedback';
 
 export interface PackingExceptionItem {
   id: string;
@@ -53,10 +56,10 @@ export const PackingExceptionsPanel: React.FC<PackingExceptionsPanelProps> = ({
         const unresolved = json.data.filter((item: PackingExceptionItem) => !item.resolved).length;
         onUnresolvedCountChange?.(unresolved);
       } else {
-        setErrorMsg(json.message || 'Không thể tải danh sách ngoại lệ đóng gói.');
+        setErrorMsg(json.message || 'Không tải được danh sách ngoại lệ. Vui lòng thử lại.');
       }
     } catch {
-      setErrorMsg('Lỗi kết nối máy chủ khi tải danh sách ngoại lệ.');
+      setErrorMsg(WAREHOUSE_CONNECTION_ERROR_MSG);
     } finally {
       setLoading(false);
     }
@@ -80,12 +83,12 @@ export const PackingExceptionsPanel: React.FC<PackingExceptionsPanelProps> = ({
       });
       const json = await res.json().catch(() => ({}));
       if (!res.ok || !json.success) {
-        setErrorMsg(json.message || 'Không thể đánh dấu đã xử lý ngoại lệ.');
+        setErrorMsg(json.message || 'Chưa đánh dấu xử lý được. Vui lòng thử lại.');
         return;
       }
       await fetchExceptions();
     } catch {
-      setErrorMsg('Lỗi kết nối máy chủ khi cập nhật ngoại lệ.');
+      setErrorMsg(WAREHOUSE_CONNECTION_ERROR_MSG);
     } finally {
       setResolvingId(null);
     }
@@ -213,7 +216,7 @@ export const PackingExceptionsPanel: React.FC<PackingExceptionsPanelProps> = ({
       ) : (
         <div className="space-y-2.5 max-h-[340px] overflow-y-auto pr-1">
           {filteredList.map((exc) => {
-            const reasonVi = PACKING_EXCEPTION_REASON_LABELS[exc.reasonCode] || exc.reasonCode;
+            const reasonVi = getPackingExceptionReasonLabel(exc.reasonCode);
             return (
               <div
                 key={exc.id}
@@ -263,7 +266,7 @@ export const PackingExceptionsPanel: React.FC<PackingExceptionsPanelProps> = ({
                     ) : (
                       <CheckCircle2 size={14} />
                     )}
-                    Đã xử lý
+                    Đánh dấu đã xử lý
                   </button>
                 )}
               </div>

@@ -18,9 +18,16 @@ import {
   ShieldAlert,
   Search,
   X,
+  ChevronDown,
+  ChevronRight,
 } from 'lucide-react';
 import { CONFIG } from '../../../../config';
-import { normalizeStorageType, STORAGE_TYPE_THEME } from './zone-sorting/warehouseFeedback';
+import {
+  normalizeStorageType,
+  STORAGE_TYPE_THEME,
+  WAREHOUSE_CONNECTION_ERROR_MSG,
+  WAREHOUSE_UNKNOWN_ERROR_MSG,
+} from './zone-sorting/warehouseFeedback';
 
 interface ScanHistoryItem {
   id: string;
@@ -103,12 +110,21 @@ interface ShipmentLoadSummaryData {
 }
 
 const BLOCK_ERROR_TITLES: Record<string, string> = {
-  TRUCK_LOAD_BLOCKED: 'Chặn xuất xe do vi phạm an toàn tải trọng / khoang lạnh',
-  REFRIGERATION_REQUIRED: 'Yêu cầu xe đông lạnh',
-  OVERWEIGHT: 'Vượt quá 100% tải trọng xe',
-  OVERVOLUME: 'Vượt quá 100% thể tích thùng xe',
-  TOTE_NOT_SEALED: 'Sọt hàng chưa đóng niêm phong',
-  TOTE_ALREADY_LOADED: 'Sọt hàng đã được bốc lên xe trước đó',
+  TRUCK_LOAD_BLOCKED: 'Chưa thể xuất bến',
+  REFRIGERATION_REQUIRED: 'Cần xe đông lạnh',
+  OVERWEIGHT: 'Xe đã đủ tải',
+  OVERVOLUME: 'Thùng xe đã hết chỗ',
+  TOTE_NOT_SEALED: 'Sọt đang mở',
+  TOTE_ALREADY_LOADED: 'Sọt đã bốc lên xe',
+};
+
+const SHIPMENT_STATUS_LABELS: Record<string, string> = {
+  CREATED: 'Mới tạo',
+  ASSIGNED: 'Chờ xuất bến',
+  IN_TRANSIT: 'Đang vận chuyển',
+  AT_HUB: 'Đã về kho',
+  DELIVERED: 'Hoàn thành',
+  CANCELLED: 'Đã hủy',
 };
 
 export const ToteScanTab: React.FC = () => {
@@ -117,8 +133,11 @@ export const ToteScanTab: React.FC = () => {
   const [activeTab, setActiveTab] = useState<'AT_HUB' | 'ARRIVED_DEST_FACILITY' | 'IN_TRANSIT'>('IN_TRANSIT');
   const [error, setError] = useState<string | null>(null);
   const [errorCode, setErrorCode] = useState<string | null>(null);
+  const [errorDetails, setErrorDetails] = useState<string | null>(null);
+  const [showErrorDetails, setShowErrorDetails] = useState(false);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const [dispatchWarnings, setDispatchWarnings] = useState<string[]>([]);
+  const [showDispatchWarnings, setShowDispatchWarnings] = useState(false);
   const [lastScannedResult, setLastScannedResult] = useState<any | null>(null);
   const [scanHistory, setScanHistory] = useState<ScanHistoryItem[]>([]);
 
@@ -162,7 +181,8 @@ export const ToteScanTab: React.FC = () => {
         videoRef.current.play().catch(() => {});
       }
     } catch {
-      setError('Không thể truy cập camera máy tính/điện thoại. Vui lòng cấp quyền truy cập camera!');
+      setError('Không mở được camera. Vui lòng cấp quyền camera và thử lại.');
+      setErrorDetails(null);
       stopCamera();
     }
   };
@@ -227,12 +247,15 @@ export const ToteScanTab: React.FC = () => {
         return json.data as ShipmentLoadSummaryData;
       }
       if (!res.ok) {
-        setError(json.message || `Không tìm thấy thông tin tải trọng cho chuyến [${clean}].`);
+        setError(json.message || 'Không tìm thấy thông tin tải trọng của chuyến xe này.');
         setErrorCode(json.errorCode || null);
+        setErrorDetails(json.details || null);
+        setShowErrorDetails(false);
       }
       return null;
     } catch {
-      setError('Lỗi kết nối khi tra cứu tải trọng xe.');
+      setError(WAREHOUSE_CONNECTION_ERROR_MSG);
+      setErrorDetails(null);
       return null;
     } finally {
       setLoadSummaryLoading(false);
@@ -248,8 +271,9 @@ export const ToteScanTab: React.FC = () => {
     async (codeToSubmit: string, confirmUnderloadOverride?: boolean) => {
       const cleanCode = codeToSubmit.trim();
       if (!cleanCode) {
-        setError('Vui lòng nhập hoặc quét mã Chuyến xe / Mã Sọt hàng / Mã đơn hàng');
+        setError('Vui lòng quét hoặc nhập mã chuyến xe hoặc mã sọt.');
         setErrorCode(null);
+        setErrorDetails(null);
         return;
       }
 
@@ -267,8 +291,11 @@ export const ToteScanTab: React.FC = () => {
       setLoading(true);
       setError(null);
       setErrorCode(null);
+      setErrorDetails(null);
+      setShowErrorDetails(false);
       setSuccessMsg(null);
       setDispatchWarnings([]);
+      setShowDispatchWarnings(false);
 
       try {
         const token = localStorage.getItem('token');
@@ -287,19 +314,19 @@ export const ToteScanTab: React.FC = () => {
             headers,
             body: JSON.stringify({
               status: targetStatus,
-              reason: `Nhân viên quét mã bưu kiện xác nhận nhập kho thành công (${targetStatus})`,
+              reason: `Nhân viên quét mã bưu kiện xác nhận nhập kho (${targetStatus})`,
             }),
           });
 
           const res = await response.json().catch(() => ({}));
 
           if (response.ok && res.success) {
-            setSuccessMsg(`Đã cập nhật đơn hàng [${cleanCode}] sang trạng thái ĐÃ LƯU KHO BƯU CỤC!`);
+            setSuccessMsg(`Đã nhập kho đơn ${cleanCode}.`);
             setLastScannedResult({
               code: cleanCode,
               type: 'ORDER',
               status: targetStatus,
-              statusLabel: 'ĐÃ LƯU KHO BƯU CỤC',
+              statusLabel: 'Đã lưu kho',
               details: res.data,
             });
             setScanHistory((prev) => [
@@ -310,7 +337,7 @@ export const ToteScanTab: React.FC = () => {
                 status: targetStatus,
                 orderCount: 1,
                 scannedAt: new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }),
-                message: `Cập nhật đơn ${cleanCode} sang ĐÃ LƯU KHO BƯU CỤC`,
+                message: `Đã nhập kho đơn ${cleanCode}`,
               },
               ...prev.filter((i) => i.code !== cleanCode),
             ]);
@@ -318,7 +345,8 @@ export const ToteScanTab: React.FC = () => {
             fetchScanHistory();
           } else {
             setErrorCode(res.errorCode || null);
-            setError(res.message || 'Cập nhật trạng thái đơn hàng không thành công');
+            setError(res.message || WAREHOUSE_UNKNOWN_ERROR_MSG);
+            setErrorDetails(res.details || null);
           }
           return;
         }
@@ -327,7 +355,7 @@ export const ToteScanTab: React.FC = () => {
         // Web Kho ALWAYS sends explicit `confirmUnderload` when dispatching IN_TRANSIT (false first, true after user confirms 409 modal)
         const requestBody: Record<string, any> = {
           status: targetShipmentStatus,
-          notes: `Nhân viên kho quét Chuyến/Thùng ${cleanCode} xác nhận ${activeTab === 'IN_TRANSIT' ? 'xuất kho' : 'nhập kho'}`,
+          notes: `Nhân viên kho quét ${cleanCode} xác nhận ${activeTab === 'IN_TRANSIT' ? 'xuất bến' : 'nhập kho'}`,
         };
         if (targetShipmentStatus === 'IN_TRANSIT') {
           requestBody.confirmUnderload = confirmUnderloadOverride === true;
@@ -351,11 +379,11 @@ export const ToteScanTab: React.FC = () => {
             setLoadSummary(summaryData);
             setPendingUnderloadConfirm({
               code: cleanCode,
-              message: res.message || 'Xe chưa đủ 80% tải trọng.',
+              message: res.message || 'Xe chưa đủ tải trọng tối thiểu. Bạn vẫn muốn xuất bến?',
               loadSummary: summaryData,
             });
           } else {
-            setError(res.message || 'Xe chưa đủ tải trọng tối thiểu, cần xác nhận trước khi xuất xe.');
+            setError(res.message || 'Xe chưa đủ tải trọng tối thiểu. Cần xác nhận trước khi xuất bến.');
             setErrorCode('UNDERLOAD_CONFIRM_REQUIRED');
           }
           return;
@@ -369,19 +397,21 @@ export const ToteScanTab: React.FC = () => {
             fetchShipmentLoadSummary(res.data?.id || cleanCode);
           }
 
+          const shipCode = res.data?.shipmentCode || cleanCode;
           const warningsList: string[] = Array.isArray(res.data?.warnings) ? res.data.warnings : [];
           setDispatchWarnings(warningsList);
+          setShowDispatchWarnings(false);
 
           setSuccessMsg(
             activeTab === 'IN_TRANSIT'
-              ? `Đã xác nhận XUẤT BẾN chuyến [${res.data?.shipmentCode || cleanCode}] thành công!`
-              : `Đã xác nhận NHẬP KHO chuyến [${res.data?.shipmentCode || cleanCode}] thành công!`
+              ? res.message || `Đã xuất bến chuyến ${shipCode}.`
+              : `Đã nhập kho chuyến ${shipCode}.`
           );
           setLastScannedResult({
-            code: res.data?.shipmentCode || cleanCode,
+            code: shipCode,
             type: 'SHIPMENT',
             status: targetShipmentStatus,
-            statusLabel: activeTab === 'IN_TRANSIT' ? 'ĐANG TRUNG CHUYỂN GIỮA KHO' : 'ĐÃ LƯU KHO BƯU CỤC',
+            statusLabel: activeTab === 'IN_TRANSIT' ? 'Đang vận chuyển' : 'Đã về kho',
             details: res.data,
           });
 
@@ -394,25 +424,27 @@ export const ToteScanTab: React.FC = () => {
           setScanHistory((prev) => [
             {
               id: Date.now().toString(),
-              code: res.data?.shipmentCode || cleanCode,
+              code: shipCode,
               type: 'THÙNG HÀNG',
               status: targetShipmentStatus,
               orderCount: pkgCount,
               scannedAt: new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }),
-              message: `Xác nhận ${activeTab === 'IN_TRANSIT' ? 'Xuất kho' : 'Nhập kho'} chuyến ${res.data?.shipmentCode || cleanCode}`,
+              message: activeTab === 'IN_TRANSIT' ? `Đã xuất bến chuyến ${shipCode}` : `Đã nhập kho chuyến ${shipCode}`,
             },
-            ...prev.filter((i) => i.code !== (res.data?.shipmentCode || cleanCode)),
+            ...prev.filter((i) => i.code !== shipCode),
           ]);
           setScanCode('');
         } else {
           setErrorCode(res.errorCode || null);
-          setError(res.message || 'Cập nhật trạng thái chuyến xe không thành công');
+          setError(res.message || WAREHOUSE_UNKNOWN_ERROR_MSG);
+          setErrorDetails(res.details || null);
           // Refresh load summary so staff sees exact blocking reason visually
           fetchShipmentLoadSummary(cleanCode);
         }
-      } catch (err: any) {
+      } catch {
         setErrorCode(null);
-        setError(err?.message || 'Lỗi kết nối khi cập nhật trạng thái chuyến xe / sọt hàng');
+        setErrorDetails(null);
+        setError(WAREHOUSE_CONNECTION_ERROR_MSG);
       } finally {
         setLoading(false);
       }
@@ -516,14 +548,14 @@ export const ToteScanTab: React.FC = () => {
 
   return (
     <div className="space-y-6">
-      {/* Underload Confirmation Modal (HTTP 409 UNDERLOAD_CONFIRM_REQUIRED) */}
+      {/* Underload Confirmation Modal */}
       {pendingUnderloadConfirm && (
         <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4 animate-fade-in">
           <div className="bg-white w-full max-w-lg rounded-2xl shadow-2xl border border-amber-300 overflow-hidden">
-            <div className="bg-amber-500 p-4 text-slate-950 flex items-center justify-between">
-              <div className="flex items-center gap-2 font-black text-sm uppercase tracking-wide">
+            <div className="bg-amber-400 p-4 text-slate-950 flex items-center justify-between">
+              <div className="flex items-center gap-2 font-black text-sm tracking-wide">
                 <AlertTriangle size={20} />
-                Xác nhận xuất xe chưa đủ tải trọng
+                Xe chưa đủ tải
               </div>
               <button
                 type="button"
@@ -538,45 +570,44 @@ export const ToteScanTab: React.FC = () => {
               {(() => {
                 const ev = pendingUnderloadConfirm.loadSummary.evaluation;
                 const pct = ev.weightRatio !== null ? Math.round(ev.weightRatio * 100) : 0;
+                const targetPct = Math.round(ev.minLoadRatio * 100);
+                const missingKg = Math.max(1, Math.ceil(ev.missingWeightToMinKg || 0));
                 return (
                   <>
-                    <div className="p-4 bg-red-50 border border-red-200 rounded-xl space-y-1.5">
-                      <p className="text-sm font-black text-red-800">
-                        Xe mới đạt {pct}% tải, thiếu ~{ev.missingWeightToMinKg} kg. Vẫn xuất xe?
-                      </p>
-                      <p className="text-xs text-red-700 leading-relaxed">
-                        {pendingUnderloadConfirm.message}
+                    <div className="p-4 bg-amber-50 border border-amber-200 rounded-xl">
+                      <p className="text-sm font-bold text-amber-950 leading-relaxed">
+                        Xe mới đạt {pct}% tải, còn thiếu khoảng {missingKg} kg để đạt {targetPct}%. Bạn vẫn muốn xuất bến?
                       </p>
                     </div>
 
                     <div className="grid grid-cols-2 gap-3 text-xs">
                       <div className="p-3 bg-slate-50 rounded-xl border border-slate-200">
-                        <span className="text-[10px] font-bold text-slate-400 uppercase block">Tải hiện tại</span>
+                        <span className="text-[10px] font-bold text-slate-500 uppercase block">Tải hiện tại</span>
                         <strong className="font-mono text-sm text-slate-900">
-                          {ev.totalLoadedWeightKg} / {ev.vehicleMaxWeightKg ?? '—'} kg ({pct}%)
+                          {Math.round(ev.totalLoadedWeightKg)} /{' '}
+                          {ev.vehicleMaxWeightKg !== null ? Math.round(ev.vehicleMaxWeightKg) : '—'} kg ({pct}%)
                         </strong>
                       </div>
                       <div className="p-3 bg-slate-50 rounded-xl border border-slate-200">
-                        <span className="text-[10px] font-bold text-slate-400 uppercase block">Thể tích phủ bì</span>
+                        <span className="text-[10px] font-bold text-slate-500 uppercase block">Thể tích thùng xe</span>
                         <strong className="font-mono text-sm text-slate-900">
-                          {ev.totalLoadedVolumeM3} / {ev.vehicleMaxVolumeM3 ?? '—'} m³
-                          {ev.volumeRatio !== null ? ` (${Math.round(ev.volumeRatio * 100)}%)` : ''}
+                          {ev.volumeRatio !== null ? `${Math.round(ev.volumeRatio * 100)}%` : '—'}
                         </strong>
                       </div>
                     </div>
 
                     {ev.isBulkyFullVolume && (
-                      <div className="p-3 bg-amber-50 border border-amber-300 rounded-xl text-xs font-bold text-amber-900 flex items-center gap-2">
+                      <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-xs font-semibold text-amber-900 flex items-center gap-2">
                         <Box size={16} className="text-amber-600 shrink-0" />
-                        <span>Hàng cồng kềnh — xe đã đầy thể tích dù tải trọng chưa đạt {Math.round(ev.minLoadRatio * 100)}%.</span>
+                        <span>Hàng cồng kềnh, thùng xe đã gần đầy dù tải trọng chưa đạt {targetPct}%.</span>
                       </div>
                     )}
 
                     {ev.suggestedSmallerVehicle && (
                       <div className="p-3 bg-sky-50 border border-sky-200 rounded-xl text-xs text-sky-900 space-y-0.5">
-                        <div className="font-extrabold">Gợi ý đổi sang xe nhỏ hơn đang rảnh tại kho:</div>
+                        <div className="font-bold">Gợi ý đổi sang xe nhỏ hơn đang rảnh:</div>
                         <div className="font-mono font-bold">
-                          {ev.suggestedSmallerVehicle.plateNumber} ({ev.suggestedSmallerVehicle.maxWeightKg} kg — đạt{' '}
+                          {ev.suggestedSmallerVehicle.plateNumber} ({Math.round(ev.suggestedSmallerVehicle.maxWeightKg)} kg — đạt{' '}
                           {Math.round(ev.suggestedSmallerVehicle.projectedWeightRatio * 100)}% tải)
                         </div>
                       </div>
@@ -591,7 +622,7 @@ export const ToteScanTab: React.FC = () => {
                   onClick={() => setPendingUnderloadConfirm(null)}
                   className="px-4 py-2.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 font-bold text-xs cursor-pointer"
                 >
-                  Hủy — Gom thêm sọt
+                  Hủy
                 </button>
                 <button
                   type="button"
@@ -600,7 +631,7 @@ export const ToteScanTab: React.FC = () => {
                   className="px-5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 font-black text-xs shadow cursor-pointer flex items-center justify-center gap-1.5"
                 >
                   <Truck size={15} />
-                  Xác nhận vẫn xuất xe
+                  Vẫn xuất bến
                 </button>
               </div>
             </div>
@@ -696,7 +727,7 @@ export const ToteScanTab: React.FC = () => {
                 }`}
               >
                 <Truck size={14} />
-                Xuất Kho Trung Chuyển (In Transit)
+                Xuất kho trung chuyển
               </button>
               <button
                 type="button"
@@ -708,7 +739,7 @@ export const ToteScanTab: React.FC = () => {
                 }`}
               >
                 <Building2 size={14} />
-                Nhập Kho Gốc (Origin Hub)
+                Nhập kho gốc
               </button>
               <button
                 type="button"
@@ -720,14 +751,14 @@ export const ToteScanTab: React.FC = () => {
                 }`}
               >
                 <Layers size={14} />
-                Nhập Kho Đích (Destination Hub)
+                Nhập kho đích
               </button>
             </div>
 
             {/* Input Form */}
             <form onSubmit={handleScanSubmit} className="space-y-3">
               <label className="block text-xs font-bold text-slate-700 uppercase">
-                Quét Barcode / Nhập Mã Chuyến Xe Trung Chuyển (`SHP-...` / `RT-...` / Mã Sọt):
+                Quét hoặc nhập mã chuyến xe / mã sọt:
               </label>
               <div className="flex flex-col sm:flex-row gap-2.5">
                 <div className="relative flex-1">
@@ -767,25 +798,37 @@ export const ToteScanTab: React.FC = () => {
 
             {/* Hard Blocking / Error Alert */}
             {error && (
-              <div className="p-4 bg-red-50 border-2 border-red-300 rounded-xl text-red-800 text-xs space-y-1 shadow-xs">
-                <div className="flex items-center gap-2 font-black uppercase tracking-wide text-red-700">
+              <div className="p-4 bg-red-50 border-2 border-red-300 rounded-xl text-red-800 text-xs space-y-1.5 shadow-xs">
+                <div className="flex items-center gap-2 font-black tracking-wide text-red-700">
                   <ShieldAlert size={18} className="shrink-0" />
                   <span>
                     {errorCode && BLOCK_ERROR_TITLES[errorCode]
                       ? BLOCK_ERROR_TITLES[errorCode]
-                      : 'Không thể thực hiện thao tác'}
+                      : 'Chưa thể thực hiện'}
                   </span>
-                  {errorCode && (
-                    <span className="ml-auto font-mono text-[10px] px-2 py-0.5 rounded bg-red-200/80 text-red-900">
-                      {errorCode}
-                    </span>
-                  )}
                 </div>
                 <p className="font-semibold leading-relaxed">{error}</p>
+                {errorDetails && (
+                  <div className="pt-1">
+                    <button
+                      type="button"
+                      onClick={() => setShowErrorDetails((v) => !v)}
+                      className="inline-flex items-center gap-1 text-[11px] font-bold text-red-700 hover:text-red-900 cursor-pointer"
+                    >
+                      {showErrorDetails ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                      Xem chi tiết
+                    </button>
+                    {showErrorDetails && (
+                      <p className="mt-1.5 text-[11px] text-red-700 bg-white/80 p-2.5 rounded-lg border border-red-200 leading-relaxed">
+                        {errorDetails}
+                      </p>
+                    )}
+                  </div>
+                )}
               </div>
             )}
 
-            {/* Success & Dispatch Warnings */}
+            {/* Success & Collapsible Dispatch Warnings */}
             {successMsg && (
               <div className="p-4 bg-emerald-50 border border-emerald-200 rounded-xl text-emerald-800 text-xs font-semibold space-y-2 shadow-xs">
                 <div className="flex items-center gap-2">
@@ -793,13 +836,25 @@ export const ToteScanTab: React.FC = () => {
                   <span>{successMsg}</span>
                 </div>
                 {dispatchWarnings.length > 0 && (
-                  <div className="p-2.5 bg-amber-50 border border-amber-200 rounded-lg text-amber-900 space-y-1">
-                    {dispatchWarnings.map((w, i) => (
-                      <div key={i} className="flex items-start gap-1.5">
-                        <AlertTriangle size={13} className="text-amber-600 shrink-0 mt-0.5" />
-                        <span>{w}</span>
+                  <div className="pl-6">
+                    <button
+                      type="button"
+                      onClick={() => setShowDispatchWarnings((v) => !v)}
+                      className="inline-flex items-center gap-1 text-[11px] font-bold text-amber-800 hover:text-amber-950 cursor-pointer"
+                    >
+                      {showDispatchWarnings ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                      Xem chi tiết ({dispatchWarnings.length} lưu ý)
+                    </button>
+                    {showDispatchWarnings && (
+                      <div className="mt-1.5 p-2.5 bg-amber-50 border border-amber-200 rounded-lg text-amber-900 space-y-1">
+                        {dispatchWarnings.map((w, i) => (
+                          <div key={i} className="flex items-start gap-1.5">
+                            <AlertTriangle size={13} className="text-amber-600 shrink-0 mt-0.5" />
+                            <span>{w}</span>
+                          </div>
+                        ))}
                       </div>
-                    ))}
+                    )}
                   </div>
                 )}
               </div>
@@ -842,7 +897,8 @@ export const ToteScanTab: React.FC = () => {
                         )}
                       </div>
                       <p className="text-[11px] text-slate-400 mt-0.5">
-                        {loadSummary.toteCount} sọt trên xe · Trạng thái chuyến: {loadSummary.status}
+                        {loadSummary.toteCount} sọt trên xe ·{' '}
+                        {SHIPMENT_STATUS_LABELS[loadSummary.status] || 'Đang xử lý'}
                       </p>
                     </div>
                   </div>
@@ -892,16 +948,17 @@ export const ToteScanTab: React.FC = () => {
                     </div>
                     <div className="flex flex-wrap items-center justify-between text-[11px] text-slate-400 font-mono">
                       <span>
-                        {evalData.totalLoadedWeightKg} / {evalData.vehicleMaxWeightKg ?? '—'} kg
+                        {Math.round(evalData.totalLoadedWeightKg)} /{' '}
+                        {evalData.vehicleMaxWeightKg !== null ? Math.round(evalData.vehicleMaxWeightKg) : '—'} kg
                         <span className="text-slate-500">
                           {' '}
-                          ({evalData.totalGoodsWeightKg} hàng + {evalData.totalTareWeightKg} vỏ)
+                          ({Math.round(evalData.totalGoodsWeightKg)} hàng + {Math.round(evalData.totalTareWeightKg)} vỏ)
                         </span>
                       </span>
                     </div>
                     {evalData.isUnderloaded && evalData.missingWeightToMinKg > 0 && (
-                      <div className="text-xs font-extrabold text-red-300 bg-red-950/70 border border-red-500/40 px-2.5 py-1.5 rounded-lg">
-                        Còn thiếu ~{evalData.missingWeightToMinKg} kg để đạt ngưỡng {minLoadPct}%
+                      <div className="text-xs font-bold text-amber-200 bg-amber-950/70 border border-amber-500/40 px-2.5 py-1.5 rounded-lg">
+                        Còn thiếu khoảng {Math.max(1, Math.ceil(evalData.missingWeightToMinKg))} kg để đạt {minLoadPct}%
                       </div>
                     )}
                   </div>
@@ -945,9 +1002,9 @@ export const ToteScanTab: React.FC = () => {
                       {evalData.totalLoadedVolumeM3} / {evalData.vehicleMaxVolumeM3 ?? '—'} m³
                     </div>
                     {evalData.isBulkyFullVolume && (
-                      <div className="text-xs font-extrabold text-amber-200 bg-amber-950/80 border border-amber-500/50 px-2.5 py-1.5 rounded-lg flex items-center gap-1.5">
+                      <div className="text-xs font-bold text-amber-200 bg-amber-950/80 border border-amber-500/50 px-2.5 py-1.5 rounded-lg flex items-center gap-1.5">
                         <AlertTriangle size={13} className="text-amber-400 shrink-0" />
-                        Hàng cồng kềnh — xe đã đầy thể tích!
+                        Hàng cồng kềnh, thùng xe đã gần đầy.
                       </div>
                     )}
                   </div>

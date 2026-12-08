@@ -333,8 +333,8 @@ export const ZoneToteExplorer: React.FC<ZoneToteExplorerProps> = ({
                                     {shortCode}
                                   </span>
                                   {isLegacy && (
-                                    <span className="text-[9px] font-extrabold bg-slate-700 text-slate-200 border border-slate-500 px-1.5 py-0.5 rounded uppercase">
-                                      Legacy
+                                    <span className="text-[9px] font-extrabold bg-slate-700 text-slate-200 border border-slate-500 px-1.5 py-0.5 rounded">
+                                      Sọt cũ
                                     </span>
                                   )}
                                 </div>

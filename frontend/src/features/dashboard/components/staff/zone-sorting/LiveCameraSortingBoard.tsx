@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Camera,
   Sparkles,
@@ -7,6 +7,8 @@ import {
   ArrowUp,
   AlertTriangle,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Info,
 } from 'lucide-react';
 import type { FacilityZoneItem } from './ZoneToteExplorer';
@@ -42,6 +44,7 @@ export interface ScanResultDisplay {
   } | null;
   errorTitle?: string;
   errorMessage?: string;
+  errorDetails?: string;
   reasonCode?: string;
 }
 
@@ -60,28 +63,46 @@ export const ScanResultCard: React.FC<{
   onSealTote?: (zoneCode: string, explicitToteCode?: string) => void;
   compact?: boolean;
 }> = ({ scanResult, onSealTote, compact = false }) => {
+  const [showDetails, setShowDetails] = useState(false);
+
+  useEffect(() => {
+    setShowDetails(false);
+  }, [scanResult.code, scanResult.feedbackKind, scanResult.toteCode]);
+
   if (scanResult.feedbackKind === 'exception' || scanResult.feedbackKind === 'error') {
     const isException = scanResult.feedbackKind === 'exception';
     return (
       <div
         className={`rounded-2xl border-2 p-5 text-center space-y-3 shadow-xl ${
           isException
-            ? 'bg-orange-950/90 border-orange-500 text-orange-100'
+            ? 'bg-amber-950/90 border-amber-400 text-amber-100'
             : 'bg-red-950/90 border-red-500 text-red-100'
         }`}
       >
-        <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-black/40 border border-white/20 text-xs font-black uppercase tracking-wider">
+        <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-black/40 border border-white/20 text-xs font-black tracking-wide">
           <AlertTriangle size={15} />
-          {isException ? 'NGOẠI LỆ ĐÓNG GÓI (HTTP 422)' : 'LỖI QUÉT MÃ / KẾT NỐI'}
+          {isException ? 'Cần xử lý ngoại lệ' : 'Không quét được mã'}
         </div>
         <div className="font-mono text-2xl font-black tracking-tight">{scanResult.code}</div>
         <p className="text-sm font-bold leading-relaxed bg-black/35 p-3 rounded-xl border border-white/10">
-          {scanResult.errorMessage || 'Không thể xử lý kiện hàng này.'}
+          {scanResult.errorMessage || 'Đã có lỗi xảy ra. Vui lòng thử lại hoặc báo quản lý kho.'}
         </p>
-        {isException && (
-          <p className="text-[11px] text-orange-200/90">
-            Đã tự động ghi nhận vào danh sách <strong>Ngoại lệ đóng gói</strong> phía dưới để xử lý thủ công.
-          </p>
+        {scanResult.errorDetails && (
+          <div className="text-left">
+            <button
+              type="button"
+              onClick={() => setShowDetails((v) => !v)}
+              className="inline-flex items-center gap-1 text-[11px] font-bold text-white/80 hover:text-white cursor-pointer"
+            >
+              {showDetails ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+              Xem chi tiết
+            </button>
+            {showDetails && (
+              <p className="mt-1.5 text-[11px] text-white/85 bg-black/30 p-2.5 rounded-lg border border-white/10 leading-relaxed">
+                {scanResult.errorDetails}
+              </p>
+            )}
+          </div>
         )}
       </div>
     );
@@ -161,21 +182,33 @@ export const ScanResultCard: React.FC<{
 
         {/* Auto-sealed Banner */}
         {scanResult.crateAutoSealed && (
-          <div className="p-3 rounded-xl bg-amber-500 text-slate-950 font-black text-xs flex items-center justify-center gap-2 shadow-lg">
-            <Lock size={15} />
-            <span>Sọt {shortCode} đã đầy — đã tự động đóng!</span>
+          <div className="p-2.5 rounded-xl bg-amber-500 text-slate-950 font-black text-xs flex items-center justify-center gap-2 shadow-lg">
+            <Lock size={14} />
+            <span>Sọt {shortCode} đã đầy và được đóng tự động.</span>
           </div>
         )}
 
-        {/* Warnings */}
+        {/* Secondary Warnings (collapsed by default) */}
         {Array.isArray(scanResult.warnings) && scanResult.warnings.length > 0 && (
-          <div className="p-2.5 rounded-xl bg-amber-950/80 border border-amber-400/60 text-amber-200 text-xs font-bold space-y-1 text-left">
-            {scanResult.warnings.map((w, i) => (
-              <div key={i} className="flex items-start gap-1.5">
-                <AlertTriangle size={14} className="text-amber-400 shrink-0 mt-0.5" />
-                <span>{w}</span>
+          <div className="text-left">
+            <button
+              type="button"
+              onClick={() => setShowDetails((v) => !v)}
+              className="inline-flex items-center gap-1 text-[11px] font-bold text-amber-300 hover:text-amber-200 cursor-pointer"
+            >
+              {showDetails ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+              Xem chi tiết ({scanResult.warnings.length} lưu ý)
+            </button>
+            {showDetails && (
+              <div className="mt-1.5 p-2.5 rounded-xl bg-amber-950/80 border border-amber-400/60 text-amber-200 text-xs font-semibold space-y-1">
+                {scanResult.warnings.map((w, i) => (
+                  <div key={i} className="flex items-start gap-1.5">
+                    <AlertTriangle size={14} className="text-amber-400 shrink-0 mt-0.5" />
+                    <span>{w}</span>
+                  </div>
+                ))}
               </div>
-            ))}
+            )}
           </div>
         )}
       </div>

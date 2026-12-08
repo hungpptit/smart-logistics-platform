@@ -121,7 +121,7 @@ export const TotePackageDetailModal: React.FC<TotePackageDetailModalProps> = ({
                 )}
                 {isLegacy && (
                   <span className="text-[10px] font-extrabold bg-slate-700 text-slate-200 border border-slate-500 px-2 py-0.5 rounded">
-                    SỌT CŨ (LEGACY)
+                    Sọt cũ
                   </span>
                 )}
               </div>
@@ -152,7 +152,7 @@ export const TotePackageDetailModal: React.FC<TotePackageDetailModalProps> = ({
                 <Clock size={16} className="text-red-600 shrink-0" />
                 <span>
                   {selectedToteModal?.frozenWarning ||
-                    `Sọt Đông lạnh [${shortCode}] đã mở ${duration.label} (vượt ngưỡng ${selectedToteModal?.maxOpenMinutes || 15} phút). Vui lòng đóng sọt ngay!`}
+                    `Sọt ${shortCode} đã mở ${duration.minutes} phút. Nên đóng sọt và đưa vào kho lạnh.`}
                 </span>
               </div>
             )}

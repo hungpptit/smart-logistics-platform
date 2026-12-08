@@ -13,6 +13,8 @@ import {
   X,
   AlertTriangle,
   Volume2,
+  ChevronDown,
+  ChevronRight,
 } from 'lucide-react';
 import { CONFIG } from '../../../../config';
 import { ZoneToteExplorer, type FacilityZoneItem } from './zone-sorting/ZoneToteExplorer';
@@ -34,6 +36,8 @@ import {
   extractShortToteCode,
   unlockScanAudio,
   isScanAudioUnlocked,
+  WAREHOUSE_CONNECTION_ERROR_MSG,
+  WAREHOUSE_UNKNOWN_ERROR_MSG,
 } from './zone-sorting/warehouseFeedback';
 
 interface FrozenToastItem {
@@ -50,7 +54,11 @@ export const ZoneSortingTab: React.FC = () => {
   const [scanCode, setScanCode] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [errorDetails, setErrorDetails] = useState<string | null>(null);
+  const [showErrorDetails, setShowErrorDetails] = useState(false);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
+  const [successWarnings, setSuccessWarnings] = useState<string[]>([]);
+  const [showSuccessDetails, setShowSuccessDetails] = useState(false);
   const [lastScanResult, setLastScanResult] = useState<ScanResultDisplay | null>(null);
 
   // State for Zone Explorer & Tote Popup Modal
@@ -120,12 +128,17 @@ export const ZoneSortingTab: React.FC = () => {
     lockedHandoverRouteIdRef.current = nextId;
     if (route) {
       setError(null);
+      setErrorDetails(null);
+      setSuccessWarnings([]);
+      setShowSuccessDetails(false);
       setSuccessMsg(
-        `Đã khóa đối soát riêng cho chuyến [${route.routeCode}] — Tài xế ${route.driverName} (${route.handedOverOrders.length}/${route.requiredOrders.length} kiện). Quét từng kiện hàng để kiểm đếm!`
+        `Đang đối soát chuyến ${route.routeCode} — Tài xế ${route.driverName} (${route.handedOverOrders.length}/${route.requiredOrders.length} kiện).`
       );
     } else {
       setError(null);
+      setErrorDetails(null);
       setSuccessMsg(null);
+      setSuccessWarnings([]);
     }
   };
 
@@ -172,9 +185,11 @@ export const ZoneSortingTab: React.FC = () => {
 
   const handleSealTote = async (_zoneCode: string, explicitToteCode?: string) => {
     if (!explicitToteCode) {
-      setError('Không xác định được mã sọt để đóng niêm phong.');
+      setError('Không xác định được sọt cần đóng.');
+      setErrorDetails(null);
       return;
     }
+    const shortFallback = extractShortToteCode(explicitToteCode);
     try {
       const token = localStorage.getItem('token');
       const res = await fetch(`${CONFIG.API_BASE_URL}/orders/seal-tote`, {
@@ -189,12 +204,15 @@ export const ZoneSortingTab: React.FC = () => {
       if (!res.ok || !data.success) {
         playScanTone('error');
         setSuccessMsg(null);
-        setError(data.message || `Không thể đóng sọt [${explicitToteCode}].`);
+        setSuccessWarnings([]);
+        setError(data.message || `Chưa đóng được sọt ${shortFallback}. Vui lòng thử lại.`);
+        setErrorDetails(data.details || null);
+        setShowErrorDetails(false);
         return;
       }
 
       playScanTone('success');
-      const displayCode = data.data?.shortCode || extractShortToteCode(explicitToteCode);
+      const displayCode = data.data?.shortCode || shortFallback;
       setSelectedToteModal((prev: any) =>
         prev && prev.toteCode === explicitToteCode ? { ...prev, status: 'SEALED' } : prev
       );
@@ -205,13 +223,15 @@ export const ZoneSortingTab: React.FC = () => {
       );
       setFrozenToasts((prev) => prev.filter((t) => t.toteCode !== explicitToteCode));
       setError(null);
-      setSuccessMsg(
-        `Đã đóng sọt [${displayCode}] thành công! Sọt mới sẽ được tạo tự động khi có kiện tiếp theo.`
-      );
+      setErrorDetails(null);
+      setSuccessWarnings([]);
+      setShowSuccessDetails(false);
+      setSuccessMsg(data.message || `Đã đóng sọt ${displayCode}.`);
       fetchZoneTotes();
-    } catch (err: any) {
+    } catch {
       playScanTone('error');
-      setError(err?.message || `Lỗi kết nối khi đóng sọt [${explicitToteCode}].`);
+      setError(WAREHOUSE_CONNECTION_ERROR_MSG);
+      setErrorDetails(null);
     }
   };
 
@@ -227,10 +247,12 @@ export const ZoneSortingTab: React.FC = () => {
       if (data.success && data.data) {
         setSelectedToteModal(data.data);
       } else {
-        setError(data.message || `Không thể tải chi tiết sọt [${toteCode}].`);
+        setError(data.message || 'Không tải được chi tiết sọt. Vui lòng thử lại.');
+        setErrorDetails(data.details || null);
       }
     } catch {
-      setError(`Lỗi kết nối khi tải chi tiết sọt [${toteCode}].`);
+      setError(WAREHOUSE_CONNECTION_ERROR_MSG);
+      setErrorDetails(null);
     } finally {
       setToteModalLoading(false);
     }
@@ -265,7 +287,8 @@ export const ZoneSortingTab: React.FC = () => {
         videoRef.current.play().catch(() => {});
       }
     } catch {
-      setError('Không thể truy cập camera máy tính/điện thoại. Vui lòng kiểm tra quyền camera!');
+      setError('Không mở được camera. Vui lòng cấp quyền camera và thử lại.');
+      setErrorDetails(null);
       stopCamera();
     }
   };
@@ -415,9 +438,9 @@ export const ZoneSortingTab: React.FC = () => {
           ) {
             playScanTone('error');
             setSuccessMsg(null);
-            setError(
-              `Cảnh báo sai bưu cục! Chuyến [${matched.routeCode}] của tài xế ${matched.driverName} KHÔNG thuộc bưu cục hiện tại.`
-            );
+            setSuccessWarnings([]);
+            setError(`Chuyến ${matched.routeCode} không thuộc bưu cục này.`);
+            setErrorDetails(null);
             return;
           }
           playScanTone('success');
@@ -429,12 +452,13 @@ export const ZoneSortingTab: React.FC = () => {
       }
       playScanTone('error');
       setSuccessMsg(null);
-      setError(
-        `Không tìm thấy chuyến lấy hàng / hoàn kho [${upperRouteCode}] đang ở trạng thái bàn giao (IN_PROGRESS) tại bưu cục.`
-      );
-    } catch (err: any) {
+      setSuccessWarnings([]);
+      setError(`Không tìm thấy chuyến ${upperRouteCode} đang bàn giao tại bưu cục.`);
+      setErrorDetails(null);
+    } catch {
       playScanTone('error');
-      setError(err?.message || `Lỗi khi tra cứu chuyến [${upperRouteCode}]`);
+      setError(WAREHOUSE_CONNECTION_ERROR_MSG);
+      setErrorDetails(null);
     }
   }, []);
 
@@ -446,7 +470,8 @@ export const ZoneSortingTab: React.FC = () => {
     async (rawCode: string, fromCamera: boolean = false) => {
       const cleanCode = rawCode.trim();
       if (!cleanCode) {
-        setError('Vui lòng nhập hoặc quét mã Bưu kiện / Mã đơn hàng');
+        setError('Vui lòng quét hoặc nhập mã bưu kiện.');
+        setErrorDetails(null);
         return;
       }
       if (cleanCode.toUpperCase().startsWith('RT-')) {
@@ -461,7 +486,11 @@ export const ZoneSortingTab: React.FC = () => {
 
       if (!fromCamera) setLoading(true);
       setError(null);
+      setErrorDetails(null);
+      setShowErrorDetails(false);
       setSuccessMsg(null);
+      setSuccessWarnings([]);
+      setShowSuccessDetails(false);
 
       try {
         const token = localStorage.getItem('token');
@@ -486,12 +515,21 @@ export const ZoneSortingTab: React.FC = () => {
           const isPackingException = response.status === 422 || res.errorCode === 'PACKING_EXCEPTION';
           playScanTone(isPackingException ? 'exception' : 'error');
 
-          const errMsg = res.message || `Không thể phân loại bưu kiện [${cleanCode}]`;
+          const errMsg = res.message || WAREHOUSE_UNKNOWN_ERROR_MSG;
+          const detailsText =
+            typeof res.details === 'string' && res.details.trim()
+              ? res.details.trim()
+              : typeof res.data?.details === 'string' && res.data.details.trim()
+                ? res.data.details.trim()
+                : null;
           setError(errMsg);
+          setErrorDetails(detailsText);
+          setShowErrorDetails(false);
           setLastScanResult({
             code: cleanCode,
             feedbackKind: isPackingException ? 'exception' : 'error',
             errorMessage: errMsg,
+            errorDetails: detailsText || undefined,
             reasonCode: res.data?.reasonCode || res.errorCode,
           });
           if (isPackingException) {
@@ -505,7 +543,7 @@ export const ZoneSortingTab: React.FC = () => {
         const actualZoneName = data.zoneName || '';
         const actualToteCode = data.toteCode || '';
         const actualShortCode = data.shortCode || extractShortToteCode(actualToteCode);
-        const actualInstruction = data.instruction || `Bỏ vào sọt ${actualShortCode}`;
+        const actualInstruction = data.instruction || `Bỏ vào sọt ${actualShortCode}.`;
         const isAlready = Boolean(data.alreadyInCrate);
         const warnings: string[] = Array.isArray(data.warnings) ? data.warnings : [];
 
@@ -535,23 +573,22 @@ export const ZoneSortingTab: React.FC = () => {
         }
 
         const handoverInfo = data.pickupHandover;
-        const warningSuffix = warnings.length > 0 ? ` ⚠️ ${warnings.join(' | ')}` : '';
+        setSuccessWarnings(warnings);
+        setShowSuccessDetails(false);
         if (handoverInfo?.routeCompleted) {
           setLockedHandoverRouteId(null);
           lockedHandoverRouteIdRef.current = null;
           setSuccessMsg(
-            `${actualInstruction} (${actualZoneCode}) và HOÀN TẤT BÀN GIAO đủ ${handoverInfo.handedOverCount}/${handoverInfo.requiredCount} kiện chuyến [${handoverInfo.routeCode}]!${warningSuffix}`
+            `${actualInstruction} Đã nhận đủ ${handoverInfo.handedOverCount}/${handoverInfo.requiredCount} kiện của chuyến ${handoverInfo.routeCode}.`
           );
         } else if (handoverInfo) {
           setSuccessMsg(
-            `${actualInstruction} (${actualZoneCode}) — Tiến độ chuyến [${handoverInfo.routeCode}]: ${handoverInfo.handedOverCount}/${handoverInfo.requiredCount} kiện.${warningSuffix}`
+            `${actualInstruction} Chuyến ${handoverInfo.routeCode}: đã nhận ${handoverInfo.handedOverCount}/${handoverInfo.requiredCount} kiện.`
           );
         } else if (data.crateAutoSealed) {
-          setSuccessMsg(
-            `${actualInstruction} — Sọt ${actualShortCode} đã đầy và tự động đóng!${warningSuffix}`
-          );
+          setSuccessMsg(`${actualInstruction} Sọt ${actualShortCode} đã đầy và được đóng tự động.`);
         } else {
-          setSuccessMsg(`${actualInstruction} (${actualZoneCode}).${warningSuffix}`);
+          setSuccessMsg(actualInstruction);
         }
 
         if (!fromCamera) {
@@ -561,14 +598,14 @@ export const ZoneSortingTab: React.FC = () => {
         fetchSortingHistory();
         fetchZoneTotes();
         setPickupRefreshKey((k) => k + 1);
-      } catch (err: any) {
+      } catch {
         playScanTone('error');
-        const msg = err?.message || `Lỗi kết nối máy chủ khi quét mã [${cleanCode}]`;
-        setError(msg);
+        setError(WAREHOUSE_CONNECTION_ERROR_MSG);
+        setErrorDetails(null);
         setLastScanResult({
           code: cleanCode,
           feedbackKind: 'error',
-          errorMessage: msg,
+          errorMessage: WAREHOUSE_CONNECTION_ERROR_MSG,
         });
       } finally {
         if (!fromCamera) setLoading(false);
@@ -661,8 +698,8 @@ export const ZoneSortingTab: React.FC = () => {
             >
               <Snowflake size={20} className="text-sky-300 shrink-0 mt-0.5" />
               <div className="flex-1 text-xs space-y-1">
-                <div className="font-black text-red-200 uppercase tracking-wide">
-                  Cảnh báo sọt Đông lạnh quá hạn mở ({toast.shortCode})
+                <div className="font-black text-red-200 tracking-wide">
+                  Sọt đông lạnh {toast.shortCode} mở quá lâu
                 </div>
                 <p className="text-white/95 leading-snug">{toast.message}</p>
                 <div className="flex items-center gap-2 pt-1">
@@ -671,7 +708,7 @@ export const ZoneSortingTab: React.FC = () => {
                     onClick={() => handleOpenToteDetailModal(toast.toteCode)}
                     className="px-2.5 py-1 bg-amber-400 hover:bg-amber-300 text-slate-950 font-black rounded-lg text-[11px] cursor-pointer"
                   >
-                    Xem & Đóng sọt
+                    Đóng sọt ngay
                   </button>
                   <button
                     type="button"
@@ -788,26 +825,83 @@ export const ZoneSortingTab: React.FC = () => {
 
       {/* Alert Banners */}
       {error && (
-        <div className="p-4 bg-red-50 border border-red-200 rounded-xl text-red-700 text-xs font-semibold flex items-center justify-between shadow-sm animate-fade-in">
-          <div className="flex items-center gap-2">
-            <AlertCircle size={16} className="text-red-500 shrink-0" />
-            <span>{error}</span>
+        <div className="p-4 bg-red-50 border border-red-200 rounded-xl text-red-800 text-xs space-y-2 shadow-sm animate-fade-in">
+          <div className="flex items-start justify-between gap-2">
+            <div className="flex items-start gap-2 font-semibold">
+              <AlertCircle size={16} className="text-red-500 shrink-0 mt-0.5" />
+              <span>{error}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setError(null);
+                setErrorDetails(null);
+              }}
+              className="text-red-400 hover:text-red-600 font-bold cursor-pointer shrink-0"
+            >
+              ✕
+            </button>
           </div>
-          <button type="button" onClick={() => setError(null)} className="text-red-400 hover:text-red-600 font-bold cursor-pointer">
-            ✕
-          </button>
+          {errorDetails && (
+            <div className="pl-6">
+              <button
+                type="button"
+                onClick={() => setShowErrorDetails((v) => !v)}
+                className="inline-flex items-center gap-1 text-[11px] font-bold text-red-600 hover:text-red-800 cursor-pointer"
+              >
+                {showErrorDetails ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                Xem chi tiết
+              </button>
+              {showErrorDetails && (
+                <p className="mt-1.5 text-[11px] text-red-700 bg-white/80 p-2.5 rounded-lg border border-red-200 leading-relaxed">
+                  {errorDetails}
+                </p>
+              )}
+            </div>
+          )}
         </div>
       )}
 
       {successMsg && (
-        <div className="p-4 bg-emerald-50 border border-emerald-200 rounded-xl text-emerald-800 text-xs font-semibold flex items-center justify-between shadow-sm animate-fade-in">
-          <div className="flex items-center gap-2">
-            <CheckCircle2 size={16} className="text-emerald-600 shrink-0" />
-            <span>{successMsg}</span>
+        <div className="p-4 bg-emerald-50 border border-emerald-200 rounded-xl text-emerald-800 text-xs space-y-2 shadow-sm animate-fade-in">
+          <div className="flex items-start justify-between gap-2">
+            <div className="flex items-start gap-2 font-semibold">
+              <CheckCircle2 size={16} className="text-emerald-600 shrink-0 mt-0.5" />
+              <span>{successMsg}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setSuccessMsg(null);
+                setSuccessWarnings([]);
+              }}
+              className="text-emerald-500 hover:text-emerald-700 font-bold cursor-pointer shrink-0"
+            >
+              ✕
+            </button>
           </div>
-          <button type="button" onClick={() => setSuccessMsg(null)} className="text-emerald-500 hover:text-emerald-700 font-bold cursor-pointer">
-            ✕
-          </button>
+          {successWarnings.length > 0 && (
+            <div className="pl-6">
+              <button
+                type="button"
+                onClick={() => setShowSuccessDetails((v) => !v)}
+                className="inline-flex items-center gap-1 text-[11px] font-bold text-amber-700 hover:text-amber-900 cursor-pointer"
+              >
+                {showSuccessDetails ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                Xem chi tiết ({successWarnings.length} lưu ý)
+              </button>
+              {showSuccessDetails && (
+                <div className="mt-1.5 p-2.5 bg-amber-50 border border-amber-200 rounded-lg text-amber-900 space-y-1">
+                  {successWarnings.map((w, i) => (
+                    <div key={i} className="flex items-start gap-1.5">
+                      <AlertTriangle size={13} className="text-amber-600 shrink-0 mt-0.5" />
+                      <span>{w}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
         </div>
       )}
 
