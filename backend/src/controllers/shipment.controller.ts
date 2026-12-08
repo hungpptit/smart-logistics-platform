@@ -52,9 +52,33 @@ export class ShipmentController {
     try {
       const userId = req.user?.id!;
       const result = await this.shipmentService.updateShipmentStatus(req.params.id, userId, req.body);
+
+      if (result && 'requiresUnderloadConfirm' in result && result.requiresUnderloadConfirm) {
+        res.status(409).json({
+          success: false,
+          errorCode: 'UNDERLOAD_CONFIRM_REQUIRED',
+          message: result.message,
+          data: result.loadSummary,
+        });
+        return;
+      }
+
       res.status(200).json({
         success: true,
         message: 'Cập nhật trạng thái vận đơn thành công',
+        data: result,
+      });
+    } catch (error) {
+      next(error);
+    }
+  };
+
+  public getLoadSummary = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const result = await this.shipmentService.getShipmentLoadSummary(req.params.id);
+      res.status(200).json({
+        success: true,
+        message: 'Lấy thông tin tải trọng và thứ tự xếp xe thành công',
         data: result,
       });
     } catch (error) {
@@ -87,7 +111,7 @@ export class ShipmentController {
       getTrackingGateway()?.broadcastRoutesUpdated();
       res.status(200).json({
         success: true,
-        message: 'Tài xế đã tiếp nhận Sọt Hàng và gán vào Chuyến Xe Tải thành công!',
+        message: result.message || 'Tài xế đã tiếp nhận Sọt Hàng và gán vào Chuyến Xe Tải thành công!',
         data: result,
       });
     } catch (error) {
