@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_styles.dart';
@@ -136,7 +137,9 @@ class _QrScannerDialogState extends State<QrScannerDialog> {
 
     final upperScanned = scannedValue.toUpperCase();
     final bool isOrderOrPackage = upperScanned.startsWith('ORD-') || upperScanned.startsWith('PKG-');
-    final bool isToteCode = upperScanned.startsWith('TOTE-') ||
+    final bool isStandardCrateCode = RegExp(r'-(DL|DV|TH)-\d{3,}$').hasMatch(upperScanned);
+    final bool isToteCode = isStandardCrateCode ||
+        upperScanned.startsWith('TOTE-') ||
         upperScanned.startsWith('TOT-') ||
         upperScanned.startsWith('ST-') ||
         upperScanned.startsWith('TB-') ||
@@ -173,73 +176,33 @@ class _QrScannerDialogState extends State<QrScannerDialog> {
 
       if (!mounted) return;
 
-      if (result != null) {
-        final routeId = result['routeId']?.toString() ?? '';
-        final routeCode = result['routeCode']?.toString() ?? '';
+      if (result.success) {
+        HapticFeedback.lightImpact();
 
-        if (routeId.isNotEmpty) {
-          widget.onRouteCodeUpdated(routeId);
-        } else if (routeCode.isNotEmpty) {
-          widget.onRouteCodeUpdated(routeCode);
+        if (result.routeId.isNotEmpty) {
+          widget.onRouteCodeUpdated(result.routeId);
+        } else if (result.routeCode.isNotEmpty) {
+          widget.onRouteCodeUpdated(result.routeCode);
         }
 
         widget.onRefreshRoutes();
 
-        Navigator.pop(context);
+        final navigator = Navigator.of(context);
+        final parentContext = navigator.context;
+        navigator.pop();
 
-        final bool consolidatedAdded = result['consolidatedAdded'] == true;
-        final String intermediateHubName = result['intermediateFacilityName']?.toString() ?? '';
-
-        showDialog(
-          context: context,
-          builder: (ctx) => AlertDialog(
-            backgroundColor: AppColors.pureWhite,
-            shape: RoundedRectangleBorder(borderRadius: AppStyles.roundedXl),
-            title: Row(
-              children: [
-                Icon(
-                  consolidatedAdded ? Icons.bolt : Icons.check_circle,
-                  color: consolidatedAdded ? const Color(0xFFB91C1C) : Colors.green,
-                  size: 28,
-                ),
-                const SizedBox(width: 8.0),
-                Expanded(
-                  child: Text(
-                    consolidatedAdded ? 'Tối Ưu Lộ Trình Tự Động!' : 'Nạp Thùng Hàng Thành Công',
-                    style: TextStyle(
-                      fontWeight: FontWeight.bold,
-                      fontSize: 15,
-                      color: consolidatedAdded ? const Color(0xFFB91C1C) : AppColors.deepOnyx,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-            content: Text(
-              consolidatedAdded
-                  ? 'Tải trọng xe hiện tại < 80% sức chứa.\n\n'
-                    'Hệ thống đã tự động điều phối thêm chặng dừng tại [$intermediateHubName] để ghé bốc thêm thùng hàng tiện đường!'
-                  : 'Thùng hàng [$scannedValue] đã được xác nhận bốc lên xe thành công.',
-              style: const TextStyle(fontSize: 13, height: 1.4),
-            ),
-            actions: [
-              ElevatedButton(
-                onPressed: () => Navigator.pop(ctx),
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: consolidatedAdded ? const Color(0xFFB91C1C) : AppColors.logisticsRed,
-                  foregroundColor: AppColors.pureWhite,
-                ),
-                child: const Text('Đã Hiểu'),
-              ),
-            ],
-          ),
-        );
+        if (parentContext.mounted) {
+          _showToteLoadSuccessDialog(parentContext, scannedValue, result);
+        }
       } else {
+        HapticFeedback.heavyImpact();
         setState(() {
           _isProcessing = false;
           _isMatched = false;
-          _errorMessage = 'Không tìm thấy Sọt Hàng [$scannedValue] trong CSDL hoặc sọt chưa sẵn sàng nạp lên xe tải!';
+          _errorMessage = result.message;
         });
+
+        _showToteLoadBlockedDialog(context, scannedValue, result);
       }
       return;
     }
@@ -801,6 +764,398 @@ class _QrScannerDialogState extends State<QrScannerDialog> {
             ],
           ),
         ),
+      ),
+    );
+  }
+
+  Color _storageTypeColor(String storageType) {
+    switch (storageType.toUpperCase()) {
+      case 'FROZEN':
+        return const Color(0xFF0284C7); // Blue (DL)
+      case 'FRAGILE':
+        return const Color(0xFFEA580C); // Orange (DV)
+      default:
+        return const Color(0xFF475569); // Slate Grey (TH)
+    }
+  }
+
+  String _blockedDialogTitle(String? errorCode) {
+    switch (errorCode) {
+      case 'TOTE_NOT_SEALED':
+        return 'Sọt Chưa Đóng Niêm Phong';
+      case 'REFRIGERATION_REQUIRED':
+        return 'Chặn Sọt Đông Lạnh (Cần Xe Lạnh)';
+      case 'OVERWEIGHT':
+        return 'Vượt Quá 100% Tải Trọng Xe';
+      case 'OVERVOLUME':
+        return 'Vượt Quá 100% Thể Tích Thùng Xe';
+      case 'TOTE_ALREADY_LOADED':
+        return 'Sọt Đã Bốc Lên Xe Trước Đó';
+      case 'TIMEOUT':
+        return 'Hết Thời Gian Kết Nối';
+      case 'NETWORK_ERROR':
+        return 'Lỗi Kết Nối Mạng';
+      default:
+        return 'Không Thể Bốc Sọt Lên Xe';
+    }
+  }
+
+  String? _extractLoadingHintForTote(ToteLoadResult result, String scannedCode) {
+    final orderList = result.suggestedLoadingOrder;
+    if (orderList.isEmpty) return null;
+
+    final upperCode = scannedCode.trim().toUpperCase();
+    final upperShort = result.shortCode.trim().toUpperCase();
+    for (final item in orderList) {
+      final itemCode = (item['toteCode'] ?? '').toString().trim().toUpperCase();
+      final itemShort = (item['shortCode'] ?? '').toString().trim().toUpperCase();
+      if (itemCode == upperCode || (upperShort.isNotEmpty && itemShort == upperShort)) {
+        final seq = item['loadSequence']?.toString() ?? '';
+        final hint = item['positionHint']?.toString() ?? '';
+        if (hint.isNotEmpty) {
+          return seq.isNotEmpty ? 'Vị trí xếp (#$seq): $hint' : hint;
+        }
+      }
+    }
+    return null;
+  }
+
+  void _showToteLoadSuccessDialog(
+    BuildContext dialogContext,
+    String scannedValue,
+    ToteLoadResult result,
+  ) {
+    final String shortCode = result.shortCode.isNotEmpty ? result.shortCode : scannedValue;
+    final String storageType = result.storageType;
+    final String storageLabel = result.storageTypeLabel;
+    final Color typeColor = _storageTypeColor(storageType);
+    final Map<String, dynamic>? metrics = result.loadMetrics;
+    final List<String> warnings = result.warnings;
+    final String? loadingHint = _extractLoadingHintForTote(result, scannedValue);
+
+    final num? rawWeightRatio = metrics?['weightRatio'] as num?;
+    final int? weightPct = rawWeightRatio != null ? (rawWeightRatio * 100).round() : null;
+    final num? loadedKg = metrics?['totalLoadedWeightKg'] as num?;
+    final num? maxKg = metrics?['vehicleMaxWeightKg'] as num?;
+    final num minRatio = (metrics?['minLoadRatio'] as num?) ?? 0.8;
+    final int minPct = (minRatio * 100).round();
+    final bool isUnderloaded = weightPct != null && weightPct < minPct;
+    final Color barColor = (weightPct == null)
+        ? Colors.blueGrey
+        : (isUnderloaded || weightPct > 100)
+            ? const Color(0xFFDC2626)
+            : const Color(0xFF16A34A);
+
+    showDialog(
+      context: dialogContext,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: AppColors.pureWhite,
+        shape: RoundedRectangleBorder(borderRadius: AppStyles.roundedXl),
+        title: Row(
+          children: [
+            Icon(
+              result.consolidatedAdded ? Icons.bolt : Icons.check_circle,
+              color: result.consolidatedAdded ? const Color(0xFFB91C1C) : const Color(0xFF16A34A),
+              size: 26,
+            ),
+            const SizedBox(width: 8.0),
+            Expanded(
+              child: Text(
+                result.consolidatedAdded ? 'Tối Ưu Lộ Trình Tự Động!' : 'Bốc Sọt Lên Xe Thành Công',
+                style: TextStyle(
+                  fontWeight: FontWeight.bold,
+                  fontSize: 15,
+                  color: result.consolidatedAdded ? const Color(0xFFB91C1C) : AppColors.deepOnyx,
+                ),
+              ),
+            ),
+          ],
+        ),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              // Short code + color-coded storage type badge (DL blue / DV orange / TH grey)
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                decoration: BoxDecoration(
+                  color: typeColor.withValues(alpha: 0.1),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: typeColor, width: 1.5),
+                ),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            shortCode,
+                            style: TextStyle(
+                              fontFamily: 'monospace',
+                              fontSize: 22,
+                              fontWeight: FontWeight.w900,
+                              color: typeColor,
+                            ),
+                          ),
+                          if (result.toteCode.isNotEmpty && result.toteCode != shortCode)
+                            Text(
+                              result.toteCode,
+                              style: const TextStyle(
+                                fontFamily: 'monospace',
+                                fontSize: 10,
+                                color: Colors.black54,
+                              ),
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                        ],
+                      ),
+                    ),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: typeColor,
+                        borderRadius: BorderRadius.circular(20),
+                      ),
+                      child: Text(
+                        storageLabel,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 11,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 12),
+
+              // Truck Load Progress Bar ("Xe đạt X% tải")
+              if (weightPct != null) ...[
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text(
+                      'Xe đạt $weightPct% tải',
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.bold,
+                        color: barColor,
+                      ),
+                    ),
+                    if (loadedKg != null && maxKg != null)
+                      Text(
+                        '${loadedKg.toStringAsFixed(1)} / ${maxKg.toStringAsFixed(0)} kg',
+                        style: const TextStyle(
+                          fontFamily: 'monospace',
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w600,
+                          color: AppColors.deepOnyx,
+                        ),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(6),
+                  child: LinearProgressIndicator(
+                    value: (weightPct / 100.0).clamp(0.0, 1.0),
+                    minHeight: 9,
+                    backgroundColor: const Color(0xFFE2E8F0),
+                    valueColor: AlwaysStoppedAnimation<Color>(barColor),
+                  ),
+                ),
+                const SizedBox(height: 10),
+              ],
+
+              // Loading position hint
+              if (loadingHint != null) ...[
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFF1F5F9),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: const Color(0xFFCBD5E1)),
+                  ),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Icon(Icons.layers_outlined, size: 16, color: Color(0xFF334155)),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          loadingHint,
+                          style: const TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                            color: Color(0xFF1E293B),
+                            height: 1.3,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 10),
+              ],
+
+              // Warnings (amber card: underload missing kg, bulky cargo, etc.)
+              if (warnings.isNotEmpty) ...[
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFFFFBEB),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: const Color(0xFFF59E0B), width: 1.2),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: warnings
+                        .map(
+                          (w) => Padding(
+                            padding: const EdgeInsets.only(bottom: 4),
+                            child: Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                const Icon(
+                                  Icons.warning_amber_rounded,
+                                  size: 16,
+                                  color: Color(0xFFD97706),
+                                ),
+                                const SizedBox(width: 6),
+                                Expanded(
+                                  child: Text(
+                                    w,
+                                    style: const TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w600,
+                                      color: Color(0xFF92400E),
+                                      height: 1.35,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        )
+                        .toList(),
+                  ),
+                ),
+                const SizedBox(height: 8),
+              ],
+
+              if (result.consolidatedAdded && result.intermediateFacilityName.isNotEmpty)
+                Text(
+                  'Hệ thống đã tự động thêm điểm ghé [${result.intermediateFacilityName}] để gom thêm sọt tiện đường.',
+                  style: const TextStyle(
+                    fontSize: 12,
+                    color: Color(0xFFB91C1C),
+                    fontWeight: FontWeight.w600,
+                  ),
+                )
+              else if (warnings.isEmpty)
+                Text(
+                  result.message,
+                  style: const TextStyle(fontSize: 12.5, height: 1.4, color: AppColors.deepOnyx),
+                ),
+            ],
+          ),
+        ),
+        actions: [
+          ElevatedButton(
+            onPressed: () => Navigator.pop(ctx),
+            style: ElevatedButton.styleFrom(
+              backgroundColor:
+                  result.consolidatedAdded ? const Color(0xFFB91C1C) : AppColors.logisticsRed,
+              foregroundColor: AppColors.pureWhite,
+            ),
+            child: const Text('Đã Hiểu', style: TextStyle(fontWeight: FontWeight.bold)),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _showToteLoadBlockedDialog(
+    BuildContext dialogContext,
+    String scannedValue,
+    ToteLoadResult result,
+  ) {
+    final title = _blockedDialogTitle(result.errorCode);
+    showDialog(
+      context: dialogContext,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: const Color(0xFFFEF2F2),
+        shape: RoundedRectangleBorder(
+          borderRadius: AppStyles.roundedXl,
+          side: const BorderSide(color: Color(0xFFDC2626), width: 1.8),
+        ),
+        title: Row(
+          children: [
+            const Icon(Icons.block_rounded, color: Color(0xFFDC2626), size: 28),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                title,
+                style: const TextStyle(
+                  color: Color(0xFF991B1B),
+                  fontWeight: FontWeight.w900,
+                  fontSize: 15,
+                ),
+              ),
+            ),
+          ],
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (result.errorCode != null && result.errorCode!.isNotEmpty)
+              Container(
+                margin: const EdgeInsets.only(bottom: 8),
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFFEE2E2),
+                  borderRadius: BorderRadius.circular(6),
+                  border: Border.all(color: const Color(0xFFFCA5A5)),
+                ),
+                child: Text(
+                  'Mã lỗi: ${result.errorCode} · $scannedValue',
+                  style: const TextStyle(
+                    fontFamily: 'monospace',
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.bold,
+                    color: Color(0xFF991B1B),
+                  ),
+                ),
+              ),
+            Text(
+              result.message,
+              style: const TextStyle(
+                fontSize: 13.5,
+                fontWeight: FontWeight.w600,
+                color: Color(0xFF7F1D1D),
+                height: 1.4,
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          ElevatedButton(
+            onPressed: () => Navigator.pop(ctx),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: const Color(0xFFDC2626),
+              foregroundColor: Colors.white,
+            ),
+            child: const Text('Đóng', style: TextStyle(fontWeight: FontWeight.bold)),
+          ),
+        ],
       ),
     );
   }
