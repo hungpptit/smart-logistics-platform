@@ -1,6 +1,6 @@
 import { IsString, IsOptional, IsUUID, IsEnum, IsNumber, IsBoolean, ValidateNested, IsNotEmpty, IsArray, MaxLength } from 'class-validator';
 import { Type } from 'class-transformer';
-import { FeePayer, PaymentMethod, OrderStatus, PickupType, ShippingPaymentTiming } from '@prisma/client';
+import { FeePayer, PaymentMethod, OrderStatus, PickupType, ShippingPaymentTiming, StorageType } from '@prisma/client';
 
 export class OrderAddressDto {
   @IsString({ message: 'Địa chỉ dòng 1 không được để trống' })
@@ -70,6 +70,18 @@ export class CreateOrderPackageDto {
   @IsString({ message: 'Yêu cầu nhiệt độ phải là một chuỗi ký tự' })
   @IsOptional()
   temperatureRequirement?: string;
+
+  @IsEnum(StorageType, { message: 'Loại bảo quản không hợp lệ (FROZEN, FRAGILE hoặc NORMAL)' })
+  @IsOptional()
+  storageType?: StorageType;
+
+  @IsBoolean({ message: 'Trường giữ thẳng đứng (keepUpright) phải là Boolean' })
+  @IsOptional()
+  keepUpright?: boolean;
+
+  @IsBoolean({ message: 'Trường đặt trên cùng (placeOnTop) phải là Boolean' })
+  @IsOptional()
+  placeOnTop?: boolean;
 
   @IsString({ message: 'Mô tả hàng hóa phải là một chuỗi ký tự' })
   @IsOptional()
