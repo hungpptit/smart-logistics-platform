@@ -204,6 +204,24 @@ async function main() {
     { settingKey: 'MAX_DELIVERY_ATTEMPTS', settingValue: '3', valueType: 'INTEGER', category: 'BUSINESS', description: 'Số lần nỗ lực giao tối đa trước khi chuyển trạng thái sang hoàn trả hàng.', isEditable: true, isActive: true },
     { settingKey: 'OTP_EXPIRY_SECONDS', settingValue: '120', valueType: 'INTEGER', category: 'SYSTEM', description: 'Thời gian sống của mã OTP xác thực bàn giao gói hàng.', isEditable: true, isActive: true },
     { settingKey: 'ROUTING_AI_PROVIDER', settingValue: 'LOCAL_OR_TOOLS', valueType: 'STRING', category: 'AI', description: 'Động cơ solver đang sử dụng (LOCAL_OR_TOOLS, GRAPHHOPPER, OSRM).', isEditable: false, isActive: true },
+    // Cấu hình sọt hàng chuẩn (dùng chung 1 kích thước cho cả 3 loại DL/DV/TH)
+    { settingKey: 'CRATE_INNER_LENGTH_CM', settingValue: '60', valueType: 'DECIMAL', category: 'BUSINESS', description: 'Chiều dài lòng sọt chuẩn (cm).', isEditable: true, isActive: true },
+    { settingKey: 'CRATE_INNER_WIDTH_CM', settingValue: '40', valueType: 'DECIMAL', category: 'BUSINESS', description: 'Chiều rộng lòng sọt chuẩn (cm).', isEditable: true, isActive: true },
+    { settingKey: 'CRATE_INNER_HEIGHT_CM', settingValue: '35', valueType: 'DECIMAL', category: 'BUSINESS', description: 'Chiều cao lòng sọt chuẩn (cm).', isEditable: true, isActive: true },
+    { settingKey: 'CRATE_OUTER_LENGTH_CM', settingValue: '64', valueType: 'DECIMAL', category: 'BUSINESS', description: 'Chiều dài phủ bì (ngoài) của sọt chuẩn (cm) — dùng tính thể tích chiếm chỗ trên xe tải.', isEditable: true, isActive: true },
+    { settingKey: 'CRATE_OUTER_WIDTH_CM', settingValue: '44', valueType: 'DECIMAL', category: 'BUSINESS', description: 'Chiều rộng phủ bì (ngoài) của sọt chuẩn (cm) — dùng tính thể tích chiếm chỗ trên xe tải.', isEditable: true, isActive: true },
+    { settingKey: 'CRATE_OUTER_HEIGHT_CM', settingValue: '38', valueType: 'DECIMAL', category: 'BUSINESS', description: 'Chiều cao phủ bì (ngoài) của sọt chuẩn (cm) — dùng tính thể tích chiếm chỗ trên xe tải.', isEditable: true, isActive: true },
+    { settingKey: 'CRATE_MAX_WEIGHT_KG', settingValue: '25', valueType: 'DECIMAL', category: 'BUSINESS', description: 'Tải trọng hàng tối đa của 1 sọt chuẩn (kg).', isEditable: true, isActive: true },
+    { settingKey: 'CRATE_TARE_WEIGHT_KG', settingValue: '1.5', valueType: 'DECIMAL', category: 'BUSINESS', description: 'Khối lượng vỏ sọt rỗng (kg).', isEditable: true, isActive: true },
+    { settingKey: 'CRATE_FILL_RATIO_FROZEN', settingValue: '0.90', valueType: 'DECIMAL', category: 'BUSINESS', description: 'Tỷ lệ lấp đầy thể tích tối đa cho sọt Đông lạnh (DL) (0.1 - 1.0).', isEditable: true, isActive: true },
+    { settingKey: 'CRATE_FILL_RATIO_FRAGILE', settingValue: '0.70', valueType: 'DECIMAL', category: 'BUSINESS', description: 'Tỷ lệ lấp đầy thể tích tối đa cho sọt Dễ vỡ (DV) (0.1 - 1.0).', isEditable: true, isActive: true },
+    { settingKey: 'CRATE_FILL_RATIO_NORMAL', settingValue: '0.90', valueType: 'DECIMAL', category: 'BUSINESS', description: 'Tỷ lệ lấp đầy thể tích tối đa cho sọt Thường (TH) (0.1 - 1.0).', isEditable: true, isActive: true },
+    { settingKey: 'CRATE_AUTO_SEAL_RATIO', settingValue: '0.95', valueType: 'DECIMAL', category: 'BUSINESS', description: 'Ngưỡng tỷ lệ tải hoặc thể tích khả dụng để tự động đóng sọt (SEALED) (0.5 - 1.0).', isEditable: true, isActive: true },
+    { settingKey: 'FROZEN_CRATE_MAX_OPEN_MINUTES', settingValue: '15', valueType: 'INTEGER', category: 'BUSINESS', description: 'Thời gian mở tối đa (phút) trước khi cảnh báo sọt Đông lạnh (DL).', isEditable: true, isActive: true },
+    // Cấu hình cảnh báo tải trọng & thể tích xe tải
+    { settingKey: 'TRUCK_MIN_LOAD_RATIO', settingValue: '0.80', valueType: 'DECIMAL', category: 'BUSINESS', description: 'Ngưỡng tỷ lệ tải trọng tối thiểu khi xuất xe (mặc định 0.80 = 80%).', isEditable: true, isActive: true },
+    { settingKey: 'TRUCK_BULKY_VOLUME_RATIO', settingValue: '0.95', valueType: 'DECIMAL', category: 'BUSINESS', description: 'Ngưỡng tỷ lệ thể tích thùng xe cảnh báo hàng cồng kềnh (mặc định 0.95 = 95%).', isEditable: true, isActive: true },
+    { settingKey: 'TRUCK_UNDERLOAD_ALLOW_LEGACY_CLIENT', settingValue: 'true', valueType: 'BOOLEAN', category: 'BUSINESS', description: 'Cho phép client cũ không gửi confirmUnderload xuất xe thiếu tải (chuyển false sau khi Web & Mobile mới đã phát hành).', isEditable: true, isActive: true },
   ];
 
   for (const ss of systemSettings) {
