@@ -709,8 +709,8 @@ export const VehicleTab: React.FC = () => {
                       {/* Capacities */}
                       <td className="p-4">
                         <div className="flex flex-col gap-0.5 text-gray-600 font-mono text-[11px]">
-                          <span>⚖️ {vh.maxWeight.toLocaleString('vi-VN')} kg</span>
-                          <span>📦 {vh.maxVolume.toLocaleString('vi-VN')} m³</span>
+                          <span>⚖️ {vh.maxWeight != null ? Number(vh.maxWeight).toLocaleString('vi-VN') : '—'} kg</span>
+                          <span>📦 {vh.maxVolume != null ? Number(vh.maxVolume).toLocaleString('vi-VN') : '—'} m³</span>
                           {vh.maxLength && <span>📏 Dài: {vh.maxLength}m</span>}
                           {vh.refrigerationSupported && (
                             <span className="text-[8px] font-bold text-blue-600 bg-blue-50 px-1 py-0.5 rounded self-start mt-0.5 uppercase">
@@ -921,9 +921,9 @@ export const VehicleTab: React.FC = () => {
                     className="w-full px-3 py-2 border border-gray-300 rounded text-xs focus:outline-none focus:ring-1 focus:ring-[#bc0100] focus:border-[#bc0100]"
                     placeholder="Khả năng tải (VD: 1500)"
                   />
-                  {selectedVehicleType && selectedVehicleType.maxDefaultWeight && (
+                  {selectedVehicleType && selectedVehicleType.maxDefaultWeight != null && (
                     <p className="text-[9px] text-[#bc0100] mt-1 font-medium italic">
-                      * Giới hạn cho phép: tối đa {selectedVehicleType.maxDefaultWeight.toLocaleString('vi-VN')} kg
+                      * Giới hạn cho phép: tối đa {Number(selectedVehicleType.maxDefaultWeight).toLocaleString('vi-VN')} kg
                     </p>
                   )}
                 </div>
