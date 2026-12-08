@@ -1,11 +1,29 @@
-import React, { useState } from 'react';
-import { Box, X, RefreshCw, Lock, CheckCircle2, Package, ShieldCheck } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import {
+  Box,
+  X,
+  RefreshCw,
+  Lock,
+  CheckCircle2,
+  Package,
+  ShieldCheck,
+  ArrowUp,
+  AlertTriangle,
+  Scale,
+  Clock,
+} from 'lucide-react';
+import {
+  extractShortToteCode,
+  formatOpenDuration,
+  normalizeStorageType,
+  STORAGE_TYPE_THEME,
+} from './warehouseFeedback';
 
 interface TotePackageDetailModalProps {
   selectedToteModal: any | null;
   toteModalLoading: boolean;
   onClose: () => void;
-  onSealTote?: (zoneCode: string) => void;
+  onSealTote?: (zoneCode: string, explicitToteCode?: string) => void;
 }
 
 export const TotePackageDetailModal: React.FC<TotePackageDetailModalProps> = ({
@@ -16,50 +34,106 @@ export const TotePackageDetailModal: React.FC<TotePackageDetailModalProps> = ({
 }) => {
   const [localIsSealed, setLocalIsSealed] = useState(false);
 
+  useEffect(() => {
+    setLocalIsSealed(false);
+  }, [selectedToteModal?.toteCode]);
+
   if (!selectedToteModal && !toteModalLoading) return null;
 
   const toteCode = selectedToteModal?.toteCode || '';
-  const isSealed = selectedToteModal?.status === 'SEALED' || selectedToteModal?.status === 'LOADED' || localIsSealed;
+  const shortCode = selectedToteModal?.shortCode || extractShortToteCode(toteCode);
+  const storageType = normalizeStorageType(selectedToteModal?.storageType);
+  const theme = STORAGE_TYPE_THEME[storageType];
+  const isLoaded = selectedToteModal?.status === 'LOADED';
+  const isSealed = selectedToteModal?.status === 'SEALED' || isLoaded || localIsSealed;
+  const isLegacy = Boolean(selectedToteModal?.isLegacy);
   const qrCodeUrl = `https://api.qrserver.com/v1/create-qr-code/?size=180x180&data=${encodeURIComponent(toteCode)}`;
+
+  const goodsWeightKg = Number(selectedToteModal?.currentWeightKg || 0);
+  const tareWeightKg =
+    selectedToteModal?.tareWeightKg !== null && selectedToteModal?.tareWeightKg !== undefined
+      ? Number(selectedToteModal.tareWeightKg)
+      : 1.5;
+  const grossWeightKg = Math.round((goodsWeightKg + tareWeightKg) * 100) / 100;
+  const maxWeightKg =
+    selectedToteModal?.maxWeightKg !== null && selectedToteModal?.maxWeightKg !== undefined
+      ? Number(selectedToteModal.maxWeightKg)
+      : null;
+
+  const currentVolCm3 = Number(selectedToteModal?.currentVolumeCm3 || 0);
+  const maxUsableVolCm3 =
+    selectedToteModal?.maxUsableVolumeCm3 !== null && selectedToteModal?.maxUsableVolumeCm3 !== undefined
+      ? Number(selectedToteModal.maxUsableVolumeCm3)
+      : null;
+  const weightPct = maxWeightKg && maxWeightKg > 0 ? Math.min(100, Math.round((goodsWeightKg / maxWeightKg) * 100)) : null;
+  const volPct =
+    maxUsableVolCm3 && maxUsableVolCm3 > 0 ? Math.min(100, Math.round((currentVolCm3 / maxUsableVolCm3) * 100)) : null;
+
+  const duration = formatOpenDuration(selectedToteModal?.openedAt);
+  const isFrozenOverdue =
+    storageType === 'FROZEN' &&
+    !isSealed &&
+    Boolean(
+      selectedToteModal?.isFrozenOverdue ||
+        (selectedToteModal?.maxOpenMinutes && duration.minutes >= selectedToteModal.maxOpenMinutes)
+    );
+
+  const sortedPackages = [...(selectedToteModal?.packages || [])].sort((a: any, b: any) => {
+    const ordA = a.placementOrder ?? Number.MAX_SAFE_INTEGER;
+    const ordB = b.placementOrder ?? Number.MAX_SAFE_INTEGER;
+    return ordA - ordB;
+  });
 
   const handleSealClick = () => {
     setLocalIsSealed(true);
     if (onSealTote && selectedToteModal?.zoneCode) {
-      onSealTote(selectedToteModal.zoneCode);
+      onSealTote(selectedToteModal.zoneCode, selectedToteModal.toteCode);
     }
   };
 
   return (
     <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4 animate-fade-in">
-      <div className="bg-white w-full max-w-2xl rounded-2xl shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[92vh]">
+      <div className="bg-white w-full max-w-3xl rounded-2xl shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[92vh]">
         {/* Modal Header */}
-        <div className="bg-slate-900 p-5 text-white flex items-center justify-between border-b border-slate-800">
-          <div className="flex items-center gap-3">
-            <Box size={24} className="text-amber-400 shrink-0" />
-            <div>
-              <div className="flex items-center gap-2">
-                <h3 className="font-mono font-black text-xl text-amber-400 leading-none">
-                  {toteCode || 'Đang tải Sọt...'}
+        <div className="bg-slate-900 p-5 text-white flex items-center justify-between border-b border-slate-800 gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <Box size={26} className={`${theme.codeText} shrink-0`} />
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className={`font-mono font-black text-2xl leading-none ${theme.codeText}`}>
+                  {shortCode || 'Đang tải Sọt...'}
                 </h3>
-                {isSealed ? (
+                <span className={`text-[10px] font-extrabold px-2 py-0.5 rounded border ${theme.badgeDark}`}>
+                  {theme.label}
+                </span>
+                {isLoaded ? (
+                  <span className="text-[10px] font-extrabold bg-blue-500/20 text-blue-200 border border-blue-400/50 px-2 py-0.5 rounded">
+                    ĐÃ LÊN XE
+                  </span>
+                ) : isSealed ? (
                   <span className="text-[10px] font-extrabold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 px-2 py-0.5 rounded flex items-center gap-1">
-                    <CheckCircle2 size={11} /> ĐÃ NIÊM PHONG
+                    <CheckCircle2 size={11} /> ĐÃ ĐÓNG
                   </span>
                 ) : (
-                  <span className="text-[10px] font-extrabold bg-amber-500/20 text-amber-300 border border-amber-500/40 px-2 py-0.5 rounded flex items-center gap-1">
-                    🟢 ĐANG GOM HÀNG
+                  <span className="text-[10px] font-extrabold bg-amber-500/20 text-amber-300 border border-amber-500/40 px-2 py-0.5 rounded">
+                    ĐANG MỞ
+                  </span>
+                )}
+                {isLegacy && (
+                  <span className="text-[10px] font-extrabold bg-slate-700 text-slate-200 border border-slate-500 px-2 py-0.5 rounded">
+                    SỌT CŨ (LEGACY)
                   </span>
                 )}
               </div>
-              <p className="text-[11px] text-slate-400 mt-1">
-                Mã QR Sọt dùng để Tài xế / Nhân viên quét xác nhận xuất kho & chất lên Xe Tải (`Shipment`)
+              <p className="text-[11px] font-mono text-slate-400 mt-1 truncate">
+                {toteCode} · Khu: {selectedToteModal?.zoneCode || '—'}
               </p>
             </div>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-white transition"
+            className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-400 hover:text-white transition cursor-pointer shrink-0"
           >
             <X size={20} />
           </button>
@@ -69,109 +143,196 @@ export const TotePackageDetailModal: React.FC<TotePackageDetailModalProps> = ({
         {toteModalLoading ? (
           <div className="p-12 flex flex-col items-center justify-center space-y-3">
             <RefreshCw size={36} className="text-amber-500 animate-spin" />
-            <p className="text-xs font-bold text-slate-600">Đang tạo mã QR & tải bưu kiện trong Sọt...</p>
+            <p className="text-xs font-bold text-slate-600">Đang tải chi tiết sọt & thứ tự xếp kiện...</p>
           </div>
         ) : (
-          <div className="p-6 space-y-6 overflow-y-auto flex-1 max-h-[520px]">
-            {/* Scannable 2D QR Code Container for Mobile Camera Scanning */}
-            <div className="bg-slate-900 text-white p-5 rounded-2xl border border-slate-800 flex flex-col md:flex-row items-center gap-5 shadow-xl">
+          <div className="p-5 md:p-6 space-y-5 overflow-y-auto flex-1">
+            {isFrozenOverdue && (
+              <div className="p-3.5 bg-red-50 border border-red-300 rounded-xl text-red-800 text-xs font-bold flex items-center gap-2 animate-pulse">
+                <Clock size={16} className="text-red-600 shrink-0" />
+                <span>
+                  {selectedToteModal?.frozenWarning ||
+                    `Sọt Đông lạnh [${shortCode}] đã mở ${duration.label} (vượt ngưỡng ${selectedToteModal?.maxOpenMinutes || 15} phút). Vui lòng đóng sọt ngay!`}
+                </span>
+              </div>
+            )}
+
+            {/* Weight & Volume Summary Strip */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-1">
+                <span className="text-[10px] font-bold uppercase text-slate-500 flex items-center gap-1">
+                  <Scale size={12} /> Tải hàng + Vỏ sọt
+                </span>
+                <div className="text-sm font-black text-slate-900 font-mono">
+                  {goodsWeightKg.toFixed(2)} + {tareWeightKg.toFixed(1)} ={' '}
+                  <span className="text-amber-700">{grossWeightKg.toFixed(2)} kg</span>
+                </div>
+                <p className="text-[10px] text-slate-500">
+                  {maxWeightKg ? `Giới hạn hàng: ${maxWeightKg} kg (${weightPct ?? 0}%)` : 'Sọt cũ không có snapshot giới hạn'}
+                </p>
+              </div>
+
+              <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-1">
+                <span className="text-[10px] font-bold uppercase text-slate-500">Thể tích lấp đầy</span>
+                <div className="text-sm font-black text-slate-900 font-mono">
+                  {volPct !== null ? `${volPct}%` : '—'}
+                </div>
+                <p className="text-[10px] text-slate-500">
+                  {Math.round(currentVolCm3).toLocaleString('vi-VN')}
+                  {maxUsableVolCm3 ? ` / ${Math.round(maxUsableVolCm3).toLocaleString('vi-VN')} cm³` : ' cm³'}
+                </p>
+              </div>
+
+              <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-1">
+                <span className="text-[10px] font-bold uppercase text-slate-500">Số kiện / Thời gian mở</span>
+                <div className="text-sm font-black text-slate-900">
+                  {sortedPackages.length} kiện
+                  {storageType === 'FROZEN' && !isSealed && (
+                    <span className={`ml-2 font-mono text-xs ${isFrozenOverdue ? 'text-red-600' : 'text-sky-700'}`}>
+                      · {duration.label}
+                    </span>
+                  )}
+                </div>
+                <p className="text-[10px] text-slate-500">
+                  {selectedToteModal?.sealedAt ? `Đóng lúc: ${selectedToteModal.sealedAt}` : 'Sọt đang tiếp nhận hàng'}
+                </p>
+              </div>
+            </div>
+
+            {/* Scannable 2D QR Code Container for Truck Loading */}
+            <div className="bg-slate-900 text-white p-4 rounded-2xl border border-slate-800 flex flex-col sm:flex-row items-center gap-4 shadow-md">
               {isSealed ? (
-                <div className="bg-white p-3 rounded-xl border-4 border-amber-400 shadow-lg shrink-0">
+                <div className="bg-white p-2.5 rounded-xl border-4 border-amber-400 shadow-lg shrink-0">
                   <img
                     src={qrCodeUrl}
                     alt={`QR Code ${toteCode}`}
-                    className="w-36 h-36 object-contain"
+                    className="w-32 h-32 object-contain"
                   />
                 </div>
               ) : (
-                <div className="w-36 h-36 bg-slate-800/90 rounded-xl border-2 border-dashed border-amber-500/50 flex flex-col items-center justify-center p-3 text-center shrink-0 space-y-2">
-                  <Lock size={32} className="text-amber-400 animate-pulse" />
-                  <span className="text-[11px] font-bold text-amber-300">Chưa Niêm Phong</span>
-                  <span className="text-[9px] text-slate-400 leading-tight">Mã QR sẽ xuất hiện sau khi chốt Sọt</span>
+                <div className="w-32 h-32 bg-slate-800/90 rounded-xl border-2 border-dashed border-amber-500/50 flex flex-col items-center justify-center p-3 text-center shrink-0 space-y-1.5">
+                  <Lock size={28} className="text-amber-400" />
+                  <span className="text-[11px] font-bold text-amber-300">Chưa đóng sọt</span>
+                  <span className="text-[9px] text-slate-400 leading-tight">Mã QR hiện sau khi đóng sọt</span>
                 </div>
               )}
 
-              <div className="space-y-3 flex-1 text-center md:text-left">
+              <div className="space-y-2.5 flex-1 text-center sm:text-left">
                 <div>
-                  <span className="text-[10px] font-bold text-amber-400 uppercase tracking-widest block mb-0.5">
-                    {isSealed ? '📱 MÃ QR QUÉT BỐC HÀNG LÊN XE TẢI:' : '🔒 SỌT HÀNG ĐANG TRONG TRẠNG THÁI GOM:'}
+                  <span className="text-[10px] font-bold text-amber-400 uppercase tracking-widest block">
+                    {isSealed ? 'MÃ QR QUÉT BỐC LÊN XE TẢI:' : 'SỌT ĐANG MỞ — CHƯA CHỐT NIÊM PHONG:'}
                   </span>
-                  <h4 className="font-mono text-xl font-black text-white tracking-tight">{toteCode}</h4>
+                  <h4 className="font-mono text-lg font-black text-white break-all">{toteCode}</h4>
                 </div>
-
-                <p className="text-xs text-slate-300 bg-slate-800/90 p-2.5 rounded-xl border border-slate-700/80 leading-relaxed">
-                  {isSealed ? (
-                    <>📱 <strong>Tài xế / Nhân viên bốc xếp:</strong> Dùng Camera điện thoại quét mã QR này để xác nhận đã bốc toàn bộ <strong>{selectedToteModal?.totalPackages || 0} đơn hàng</strong> trong sọt lên xe tải!</>
-                  ) : (
-                    <>⚠️ Sọt hiện đang trong trạng thái <strong>ĐANG GOM HÀNG</strong> ({selectedToteModal?.totalPackages || 0} bưu kiện). Hãy bấm <strong>'CHỐT NIÊM PHONG SỌT'</strong> bên dưới để xuất Mã QR lên xe tải!</>
-                  )}
-                </p>
 
                 {!isSealed ? (
                   <button
                     type="button"
                     onClick={handleSealClick}
-                    className="w-full py-2.5 bg-amber-500 hover:bg-amber-600 text-slate-950 font-black text-xs rounded-xl shadow transition flex items-center justify-center gap-2 cursor-pointer"
+                    className="w-full py-2.5 bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs rounded-xl shadow transition flex items-center justify-center gap-2 cursor-pointer"
                   >
                     <Lock size={15} />
-                    <span>CHỐT NIÊM PHONG SỌT (KÍCH HOẠT MÃ QR LÊN XE)</span>
+                    <span>ĐÓNG SỌT & TẠO MÃ QR LÊN XE</span>
                   </button>
                 ) : (
-                  <div className="py-2 px-3 bg-emerald-950/80 border border-emerald-500/50 rounded-xl text-emerald-300 font-extrabold text-xs flex items-center justify-center gap-1.5">
+                  <div className="py-2 px-3 bg-emerald-950/80 border border-emerald-500/50 rounded-xl text-emerald-300 font-extrabold text-xs flex items-center justify-center sm:justify-start gap-1.5">
                     <ShieldCheck size={16} />
-                    Sọt đã niêm phong! Sẵn sàng đưa lên xe tải.
+                    {isLoaded ? 'Sọt đã được bốc lên xe tải.' : 'Sọt đã đóng! Tài xế có thể quét mã QR để bốc lên xe.'}
                   </div>
                 )}
               </div>
             </div>
 
-            {/* Package Count Header */}
+            {/* Packages List Header */}
             <div className="flex items-center justify-between border-b border-slate-200 pb-2">
               <h4 className="text-xs font-extrabold text-slate-800 uppercase tracking-wider flex items-center gap-1.5">
                 <Package size={16} className="text-amber-600" />
-                Danh Sách Bưu Kiện Trong Sọt ({selectedToteModal?.totalPackages || 0} đơn)
+                Thứ tự xếp kiện trong sọt (Đáy → Trên cùng · {sortedPackages.length} kiện)
               </h4>
-              <span className="text-[10px] font-semibold text-slate-500">Cuộn để xem danh sách</span>
             </div>
 
-            {/* Scrollable Packages List */}
-            {selectedToteModal?.packages && selectedToteModal.packages.length > 0 ? (
+            {/* Packages List sorted bottom -> top */}
+            {sortedPackages.length > 0 ? (
               <div className="space-y-2.5">
-                {selectedToteModal.packages.map((pkg: any, idx: number) => (
-                  <div
-                    key={pkg.id || idx}
-                    className="p-3.5 bg-slate-50 hover:bg-white rounded-xl border border-slate-200 transition space-y-2 shadow-sm"
-                  >
-                    <div className="flex items-center justify-between">
-                      <div className="flex items-center gap-2">
-                        <span className="font-mono font-extrabold text-xs text-slate-900 bg-white px-2 py-0.5 rounded border border-slate-300">
-                          {pkg.packageCode || pkg.orderCode}
-                        </span>
-                        <span className="font-mono text-[11px] font-bold text-slate-500">
-                          (Đơn: {pkg.orderCode})
-                        </span>
-                      </div>
-                      <span className="text-[10px] font-semibold text-slate-400">{pkg.scannedAt}</span>
-                    </div>
+                {sortedPackages.map((pkg: any, idx: number) => {
+                  const orderNum = pkg.placementOrder ?? idx + 1;
+                  const rot = pkg.rotatedDims;
+                  const dimsText =
+                    pkg.length && pkg.width && pkg.height
+                      ? `${Number(pkg.length)}×${Number(pkg.width)}×${Number(pkg.height)} cm`
+                      : 'Chưa có kích thước';
+                  const rotText =
+                    rot && rot.lengthCm && rot.widthCm && rot.heightCm
+                      ? `${rot.lengthCm}×${rot.widthCm}×${rot.heightCm} cm`
+                      : null;
 
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs pt-1 border-t border-slate-200/80">
-                      <div>
-                        <span className="text-slate-400 text-[10px]">Người nhận: </span>
-                        <strong className="text-slate-800">{pkg.receiverName}</strong>
+                  return (
+                    <div
+                      key={pkg.id || idx}
+                      className={`p-3.5 rounded-xl border transition space-y-2 shadow-xs ${
+                        pkg.placeOnTop
+                          ? 'bg-orange-50/70 border-orange-300'
+                          : 'bg-slate-50 border-slate-200 hover:bg-white'
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="inline-flex items-center justify-center w-7 h-7 rounded-lg bg-slate-900 text-amber-400 font-mono font-black text-xs shrink-0">
+                            #{orderNum}
+                          </span>
+                          <span className="font-mono font-extrabold text-xs text-slate-900 bg-white px-2 py-0.5 rounded border border-slate-300">
+                            {pkg.orderCode}
+                          </span>
+                          {pkg.packageCode && pkg.packageCode !== pkg.orderCode && (
+                            <span className="font-mono text-[10px] text-slate-500">({pkg.packageCode})</span>
+                          )}
+                          {pkg.placeOnTop && (
+                            <span className="inline-flex items-center gap-1 text-[10px] font-black bg-orange-600 text-white px-2 py-0.5 rounded-full">
+                              <ArrowUp size={10} /> ĐẶT TRÊN CÙNG
+                            </span>
+                          )}
+                          {pkg.keepUpright && (
+                            <span className="inline-flex items-center gap-1 text-[10px] font-bold bg-sky-100 text-sky-800 border border-sky-300 px-2 py-0.5 rounded-full">
+                              ⬆ GIỮ THẲNG ĐỨNG
+                            </span>
+                          )}
+                          {pkg.isFragile && (
+                            <span className="inline-flex items-center gap-1 text-[10px] font-bold bg-amber-100 text-amber-800 border border-amber-300 px-2 py-0.5 rounded-full">
+                              <AlertTriangle size={10} /> Dễ vỡ
+                            </span>
+                          )}
+                        </div>
+                        <span className="text-[10px] font-semibold text-slate-400">{pkg.scannedAt}</span>
                       </div>
-                      <div>
-                        <span className="text-slate-400 text-[10px]">Bưu cục đích: </span>
-                        <strong className="text-slate-800">{pkg.destinationFacilityName}</strong>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs pt-1.5 border-t border-slate-200/80">
+                        <div>
+                          <span className="text-slate-400 text-[10px] block">Kích thước (D×R×C):</span>
+                          <strong className="font-mono text-slate-800">{dimsText}</strong>
+                          {rotText && rotText !== dimsText && (
+                            <span className="text-[10px] text-slate-500 block font-mono">Xoay xếp: {rotText}</span>
+                          )}
+                        </div>
+                        <div>
+                          <span className="text-slate-400 text-[10px] block">Cân nặng:</span>
+                          <strong className="font-mono text-slate-800">
+                            {pkg.weight !== null && pkg.weight !== undefined ? `${Number(pkg.weight).toFixed(2)} kg` : '—'}
+                          </strong>
+                        </div>
+                        <div>
+                          <span className="text-slate-400 text-[10px] block">Người nhận / Đích:</span>
+                          <strong className="text-slate-800 block truncate">{pkg.receiverName}</strong>
+                          <span className="text-[10px] text-slate-500 block truncate">{pkg.destinationFacilityName}</span>
+                        </div>
                       </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             ) : (
               <div className="p-8 text-center border-2 border-dashed border-slate-200 rounded-xl space-y-1">
                 <Package size={36} className="text-slate-400 mx-auto" />
                 <p className="text-xs font-bold text-slate-600">Sọt này hiện chưa có bưu kiện nào.</p>
-                <p className="text-[11px] text-slate-400">Hướng bưu kiện vào camera phía trên để bắt đầu gom đơn vào sọt.</p>
               </div>
             )}
           </div>

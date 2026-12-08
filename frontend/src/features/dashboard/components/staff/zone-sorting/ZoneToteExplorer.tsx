@@ -1,4 +1,12 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
+import { Clock, Lock, Package, RefreshCw, Snowflake, AlertTriangle, Box } from 'lucide-react';
+import {
+  extractShortToteCode,
+  formatOpenDuration,
+  normalizeStorageType,
+  STORAGE_TYPE_THEME,
+  type WarehouseStorageType,
+} from './warehouseFeedback';
 
 export interface FacilityZoneItem {
   id: string;
@@ -13,94 +21,156 @@ interface ZoneToteExplorerProps {
   activeExplorerZone: string;
   setActiveExplorerZone: (zoneCode: string) => void;
   zoneTotesData: any[];
-  getActiveToteCode: (zoneCode: string) => string;
   fetchZoneTotes?: () => void;
   handleOpenToteDetailModal: (toteCode: string) => void;
+  onSealTote?: (zoneCode: string, explicitToteCode: string) => void;
   includeLoaded?: boolean;
   onToggleIncludeLoaded?: (include: boolean) => void;
 }
+
+const STORAGE_COLUMNS: WarehouseStorageType[] = ['FROZEN', 'FRAGILE', 'NORMAL'];
 
 export const ZoneToteExplorer: React.FC<ZoneToteExplorerProps> = ({
   facilityZones,
   activeExplorerZone,
   setActiveExplorerZone,
   zoneTotesData,
-  getActiveToteCode,
-  fetchZoneTotes: _fetchZoneTotes,
+  fetchZoneTotes,
   handleOpenToteDetailModal,
+  onSealTote,
   includeLoaded = false,
-  onToggleIncludeLoaded: _onToggleIncludeLoaded,
+  onToggleIncludeLoaded,
 }) => {
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+
+  // 1-second ticker so OPEN FROZEN crate timers update live on warehouse tablets
+  useEffect(() => {
+    const timer = setInterval(() => {
+      setNowMs(Date.now());
+    }, 1000);
+    return () => clearInterval(timer);
+  }, []);
+
   const getZoneTheme = (zoneCode: string, zoneType: string) => {
     const code = zoneCode.toUpperCase();
 
-    // Inbound / Unloading Receiving
     if (code.includes('UNLOADING') || code.includes('INBOUND') || zoneType === 'RECEIVING') {
       return {
         categoryLabel: 'SÀN HẠ NHẬP KHO',
         activeClass: 'bg-emerald-500/10 border-emerald-500/60 ring-2 ring-emerald-500/30 shadow-md',
         inactiveClass: 'bg-emerald-50/40 hover:bg-emerald-50/80 border-emerald-200/80',
         badgeBg: 'bg-emerald-100 text-emerald-800 border-emerald-300',
-        toteColor: 'text-emerald-700',
       };
     }
 
-    // Regional Long-Haul Dispatch (Đi Các Miền)
-    if (code.includes('REGION') || code.includes('NORTH-DISPATCH') || code.includes('CENTRAL-DISPATCH') || code.includes('SOUTH-DISPATCH')) {
+    if (
+      code.includes('REGION') ||
+      code.includes('NORTH-DISPATCH') ||
+      code.includes('CENTRAL-DISPATCH') ||
+      code.includes('SOUTH-DISPATCH')
+    ) {
       return {
         categoryLabel: 'TUYẾN LIÊN MIỀN',
         activeClass: 'bg-purple-500/10 border-purple-500/60 ring-2 ring-purple-500/30 shadow-md',
         inactiveClass: 'bg-purple-50/40 hover:bg-purple-50/80 border-purple-200/80',
         badgeBg: 'bg-purple-100 text-purple-800 border-purple-300',
-        toteColor: 'text-purple-700',
       };
     }
 
-    // Province Dispatch (Đi Các Tỉnh Nội Vùng)
     if (code.includes('DISPATCH-') || code.includes('INTRA') || code.includes('PROVINCE')) {
       return {
         categoryLabel: 'TUYẾN TỈNH NỘI VÙNG',
         activeClass: 'bg-sky-500/10 border-sky-500/60 ring-2 ring-sky-500/30 shadow-md',
         inactiveClass: 'bg-sky-50/40 hover:bg-sky-50/80 border-sky-200/80',
         badgeBg: 'bg-sky-100 text-sky-800 border-sky-300',
-        toteColor: 'text-sky-700',
       };
     }
 
-    // Holding / Buffer Storage
     return {
-      categoryLabel: 'KHO LƯU ĐỆM CHỜ XE',
+      categoryLabel: 'KHO PHÂN LOẠI / CHỜ XE',
       activeClass: 'bg-amber-500/10 border-amber-500/60 ring-2 ring-amber-500/30 shadow-md',
       inactiveClass: 'bg-amber-50/40 hover:bg-amber-50/80 border-amber-200/80',
       badgeBg: 'bg-amber-100 text-amber-800 border-amber-300',
-      toteColor: 'text-amber-700',
     };
   };
 
+  const renderBarColor = (pct: number) => {
+    if (pct >= 95) return 'bg-rose-500';
+    if (pct >= 75) return 'bg-amber-400';
+    return 'bg-emerald-400';
+  };
+
+  const selectedZone = facilityZones.find((z) => z.zoneCode === activeExplorerZone);
+  const selectedZoneToteObj = zoneTotesData.find((z) => z.zoneCode === activeExplorerZone);
+  const selectedZoneTotes: any[] = selectedZoneToteObj?.totes || [];
+
+  const totesByType: Record<WarehouseStorageType, any[]> = {
+    FROZEN: [],
+    FRAGILE: [],
+    NORMAL: [],
+  };
+  for (const t of selectedZoneTotes) {
+    const st = normalizeStorageType(t.storageType);
+    totesByType[st].push(t);
+  }
+
   return (
-    <div className="bg-white rounded-2xl p-6 border border-slate-200 shadow-sm space-y-4">
+    <div className="bg-white rounded-2xl p-5 md:p-6 border border-slate-200 shadow-sm space-y-4">
       {/* Explorer Header */}
-      <div className="border-b border-slate-100 pb-3">
-        <h3 className="font-extrabold text-slate-900 text-sm tracking-tight">
-          DANH SÁCH {facilityZones.length} PHÂN KHU KHO & QUẢN LÝ SỌT HÀNG (ZONES & TOTES EXPLORER)
-        </h3>
-        <p className="text-[11px] text-slate-500 mt-0.5">
-          Bấm chọn Phân khu để xem các Sọt Hàng (`toteCode`). Cuộn xuống để xem trọn bộ {facilityZones.length} phân khu kho.
-        </p>
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-3">
+        <div>
+          <h3 className="font-extrabold text-slate-900 text-sm tracking-tight">
+            DANH SÁCH {facilityZones.length} PHÂN KHU KHO & SỌT HÀNG THEO LOẠI (DL / DV / TH)
+          </h3>
+          <p className="text-[11px] text-slate-500 mt-0.5">
+            Sọt chỉ được tạo tự động khi có kiện hàng quét vào phân khu. Bấm vào từng phân khu để theo dõi tải trọng, độ đầy và đồng hồ sọt lạnh.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {onToggleIncludeLoaded && (
+            <label className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl bg-slate-100 border border-slate-200 text-xs font-bold text-slate-700 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={includeLoaded}
+                onChange={(e) => onToggleIncludeLoaded(e.target.checked)}
+                className="w-3.5 h-3.5 rounded text-amber-600 cursor-pointer"
+              />
+              Hiện sọt đã lên xe
+            </label>
+          )}
+          {fetchZoneTotes && (
+            <button
+              type="button"
+              onClick={fetchZoneTotes}
+              className="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold flex items-center gap-1.5 transition cursor-pointer"
+            >
+              <RefreshCw size={13} />
+              Làm mới
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Zone Cards Scrollable Grid Container */}
-      <div className="max-h-[340px] overflow-y-auto pr-1.5 space-y-3 scrollbar-thin">
+      <div className="max-h-[300px] overflow-y-auto pr-1.5 scrollbar-thin">
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
           {facilityZones.map((zone) => {
             const isSelected = activeExplorerZone === zone.zoneCode;
-            const activeToteCode = getActiveToteCode(zone.zoneCode);
             const theme = getZoneTheme(zone.zoneCode, zone.zoneType);
             const zoneToteObj = zoneTotesData.find((z) => z.zoneCode === zone.zoneCode);
-            let totesList = zoneToteObj?.totes || [];
-            if (activeToteCode && !totesList.some((t: any) => t.toteCode === activeToteCode)) {
-              totesList = [{ toteCode: activeToteCode, packageCount: 0 }, ...totesList];
-            }
+            const realTotes: any[] = zoneToteObj?.totes || [];
+
+            const countDL = realTotes.filter((t) => normalizeStorageType(t.storageType) === 'FROZEN').length;
+            const countDV = realTotes.filter((t) => normalizeStorageType(t.storageType) === 'FRAGILE').length;
+            const countTH = realTotes.filter((t) => normalizeStorageType(t.storageType) === 'NORMAL').length;
+
+            const hasOverdueFrozen = realTotes.some((t) => {
+              if (normalizeStorageType(t.storageType) !== 'FROZEN' || t.status !== 'OPEN') return false;
+              const dur = formatOpenDuration(t.openedAt, nowMs);
+              const maxMin = Number(t.maxOpenMinutes || 15);
+              return Boolean(t.isFrozenOverdue) || dur.minutes >= maxMin;
+            });
 
             return (
               <div
@@ -108,23 +178,49 @@ export const ZoneToteExplorer: React.FC<ZoneToteExplorerProps> = ({
                 onClick={() => setActiveExplorerZone(zone.zoneCode)}
                 className={`p-3.5 rounded-xl border transition-all cursor-pointer space-y-2 relative overflow-hidden ${
                   isSelected ? theme.activeClass : theme.inactiveClass
-                }`}
+                } ${hasOverdueFrozen ? 'ring-2 ring-red-500/70' : ''}`}
               >
                 <div className="flex items-start justify-between gap-1.5">
-                  <span className="font-mono font-extrabold text-[10px] text-slate-900 bg-white px-1.5 py-0.5 rounded border border-slate-200 shadow-sm leading-tight break-all">
+                  <span className="font-mono font-extrabold text-[10px] text-slate-900 bg-white px-1.5 py-0.5 rounded border border-slate-200 shadow-xs leading-tight break-all">
                     {zone.zoneCode}
                   </span>
                   <span className={`text-[10px] font-extrabold px-1.5 py-0.5 rounded-full border shrink-0 ${theme.badgeBg}`}>
-                    {totesList.length} Sọt
+                    {realTotes.length} sọt
                   </span>
                 </div>
                 <div>
-                  <span className="text-[9px] font-bold text-slate-400 uppercase tracking-wide block mb-0.5">{theme.categoryLabel}</span>
+                  <span className="text-[9px] font-bold text-slate-400 uppercase tracking-wide block mb-0.5">
+                    {theme.categoryLabel}
+                  </span>
                   <h4 className="text-xs font-extrabold text-slate-800 leading-snug">{zone.zoneName}</h4>
                 </div>
-                <div className="pt-1.5 border-t border-slate-200/80 flex items-center justify-between text-[11px] gap-1">
-                  <span className="text-slate-500 font-medium text-[10px] shrink-0">Sọt đang gom:</span>
-                  <span className={`font-mono font-extrabold text-[10px] break-all text-right ${theme.toteColor}`}>{activeToteCode}</span>
+                <div className="pt-1.5 border-t border-slate-200/80 flex flex-wrap items-center justify-between gap-1 text-[10px]">
+                  {realTotes.length === 0 ? (
+                    <span className="text-slate-400 italic font-medium">Chưa có sọt — sẽ tạo khi quét</span>
+                  ) : (
+                    <div className="flex flex-wrap items-center gap-1">
+                      {countDL > 0 && (
+                        <span className="px-1.5 py-0.5 rounded font-bold bg-sky-100 text-sky-800 border border-sky-200">
+                          DL: {countDL}
+                        </span>
+                      )}
+                      {countDV > 0 && (
+                        <span className="px-1.5 py-0.5 rounded font-bold bg-orange-100 text-orange-800 border border-orange-200">
+                          DV: {countDV}
+                        </span>
+                      )}
+                      {countTH > 0 && (
+                        <span className="px-1.5 py-0.5 rounded font-bold bg-slate-200 text-slate-700 border border-slate-300">
+                          TH: {countTH}
+                        </span>
+                      )}
+                    </div>
+                  )}
+                  {hasOverdueFrozen && (
+                    <span className="text-[9px] font-black text-red-700 bg-red-100 border border-red-300 px-1.5 py-0.5 rounded animate-pulse">
+                      DL quá hạn!
+                    </span>
+                  )}
                 </div>
               </div>
             );
@@ -132,82 +228,224 @@ export const ZoneToteExplorer: React.FC<ZoneToteExplorerProps> = ({
         </div>
       </div>
 
-      {/* Active Zone's Totes List Panel */}
-      {(() => {
-        const selectedZone = facilityZones.find((z) => z.zoneCode === activeExplorerZone);
-        const zoneToteObj = zoneTotesData.find((z) => z.zoneCode === activeExplorerZone);
-        const currentActiveTote = getActiveToteCode(activeExplorerZone);
+      {/* Active Zone's Totes Panel — 3 Columns DL / DV / TH */}
+      <div className="bg-slate-900 rounded-xl p-4 md:p-5 text-white space-y-4 border border-slate-800">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-2.5">
+          <span className="text-xs font-extrabold text-amber-400 uppercase tracking-wider">
+            PHÂN KHU: {selectedZone?.zoneName || activeExplorerZone}{' '}
+            <span className="text-slate-400 font-mono">({activeExplorerZone})</span>
+          </span>
+          <span className="text-[11px] font-mono font-bold text-slate-400">
+            {selectedZoneTotes.length} sọt {includeLoaded ? '(gồm cả đã lên xe)' : 'tại sàn kho'}
+          </span>
+        </div>
 
-        let totesList = zoneToteObj?.totes || [];
-        if (!totesList.some((t: any) => t.toteCode === currentActiveTote)) {
-          totesList = [{ toteCode: currentActiveTote, packageCount: 0, lastScannedAt: 'Vừa tạo' }, ...totesList];
-        }
-
-        return (
-          <div className="bg-slate-900 rounded-xl p-4 text-white space-y-3 border border-slate-800">
-            <div className="flex items-center justify-between border-b border-slate-800 pb-2">
-              <span className="text-xs font-bold text-amber-400 uppercase tracking-wider">
-                DANH SÁCH SỌT HÀNG THUỘC: {selectedZone?.zoneName || activeExplorerZone} {includeLoaded ? '(TẤT CẢ LỊCH SỬ)' : '(ĐANG Ở SÀN KHO)'}
-              </span>
-              <span className="text-[11px] font-mono font-bold text-slate-400">
-                {totesList.length} sọt {includeLoaded ? 'tổng cộng' : 'tại sàn'}
-              </span>
-            </div>
-
-            {/* Totes Grid Cards */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
-              {totesList.map((tote: any) => (
-                <div
-                  key={tote.toteCode}
-                  className="p-3.5 bg-slate-800/90 hover:bg-slate-800 rounded-xl border border-slate-700/80 transition flex flex-col justify-between shadow-md space-y-2.5"
-                >
-                  {/* Top Row: Status Tag & Package Count */}
-                  <div className="flex items-center justify-between gap-2 border-b border-slate-700/50 pb-2">
-                    {tote.status === 'SEALED' ? (
-                      <span className="text-[10px] font-bold bg-red-500/20 text-red-300 border border-red-500/40 px-2 py-0.5 rounded-md uppercase tracking-wider">
-                        Đã niêm phong
-                      </span>
-                    ) : tote.status === 'LOADED' ? (
-                      <span className="text-[10px] font-bold bg-blue-500/20 text-blue-300 border border-blue-500/40 px-2 py-0.5 rounded-md uppercase tracking-wider">
-                        Đã lên xe tải
-                      </span>
-                    ) : (
-                      <span className="text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 px-2 py-0.5 rounded-md uppercase tracking-wider">
-                        Đang gom hàng
-                      </span>
-                    )}
-                    <span className="text-xs text-slate-300 font-medium">
-                      Số lượng: <strong className="text-amber-300 font-bold">{tote.packageCount || 0} bưu kiện</strong>
-                    </span>
-                  </div>
-
-                  {/* Middle Row: Tote Code */}
-                  <div className="space-y-1">
-                    <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
-                      Mã sọt hàng (Tote Code):
-                    </span>
-                    <div className="font-mono font-bold text-xs text-amber-400 break-all leading-normal bg-slate-950/70 p-2 rounded-lg border border-slate-700/60 select-all">
-                      {tote.toteCode}
-                    </div>
-                  </div>
-
-                  {/* Bottom Row: Action Button */}
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      handleOpenToteDetailModal(tote.toteCode);
-                    }}
-                    className="w-full py-2 px-3 bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-extrabold rounded-lg transition text-center uppercase tracking-wider cursor-pointer shadow mt-1"
-                  >
-                    Xem Chi Tiết & Mã QR Xe Tải
-                  </button>
-                </div>
-              ))}
-            </div>
+        {selectedZoneTotes.length === 0 ? (
+          <div className="py-10 text-center border-2 border-dashed border-slate-700/80 rounded-xl space-y-1.5 bg-slate-950/40">
+            <Box size={32} className="text-slate-500 mx-auto" />
+            <p className="text-sm font-bold text-slate-300">Chưa có sọt — sẽ tạo khi quét</p>
+            <p className="text-xs text-slate-500">
+              Hệ thống sẽ tự động sinh sọt DL / DV / TH khi có kiện hàng đầu tiên thuộc phân khu này được quét.
+            </p>
           </div>
-        );
-      })()}
+        ) : (
+          <div className="grid grid-cols-1 xl:grid-cols-3 gap-4">
+            {STORAGE_COLUMNS.map((stType) => {
+              const colTheme = STORAGE_TYPE_THEME[stType];
+              const colTotes = totesByType[stType];
+              return (
+                <div
+                  key={stType}
+                  className={`rounded-xl border p-3 space-y-3 flex flex-col ${colTheme.columnBorder}`}
+                >
+                  {/* Column Header */}
+                  <div
+                    className={`flex items-center justify-between px-3 py-2 rounded-lg border ${colTheme.columnHeaderBg}`}
+                  >
+                    <div className="flex items-center gap-1.5 font-extrabold text-xs uppercase tracking-wider">
+                      {stType === 'FROZEN' ? (
+                        <Snowflake size={14} className="text-sky-300" />
+                      ) : stType === 'FRAGILE' ? (
+                        <AlertTriangle size={14} className="text-orange-300" />
+                      ) : (
+                        <Package size={14} className="text-slate-300" />
+                      )}
+                      <span>{colTheme.label}</span>
+                    </div>
+                    <span className="font-mono text-[11px] font-black px-2 py-0.5 rounded bg-black/30">
+                      {colTotes.length}
+                    </span>
+                  </div>
+
+                  {/* Column Totes */}
+                  {colTotes.length === 0 ? (
+                    <div className="py-6 text-center text-[11px] text-slate-500 italic border border-dashed border-slate-700/60 rounded-lg">
+                      Chưa có sọt {colTheme.prefix} — sẽ tạo khi quét
+                    </div>
+                  ) : (
+                    <div className="space-y-3">
+                      {colTotes.map((tote: any) => {
+                        const shortCode = tote.shortCode || extractShortToteCode(tote.toteCode);
+                        const isLegacy = Boolean(tote.isLegacy);
+                        const isOpen = tote.status === 'OPEN';
+                        const isSealed = tote.status === 'SEALED';
+                        const isLoaded = tote.status === 'LOADED';
+
+                        const weightPct =
+                          tote.weightRatio !== null && tote.weightRatio !== undefined
+                            ? Math.min(100, Math.round(Number(tote.weightRatio) * 100))
+                            : tote.maxWeightKg
+                              ? Math.min(100, Math.round((Number(tote.currentWeightKg || 0) / Number(tote.maxWeightKg)) * 100))
+                              : null;
+
+                        // Fill ratio relative to usable crate capacity (or inner volume fallback)
+                        const fillPct =
+                          tote.maxUsableVolumeCm3 && Number(tote.maxUsableVolumeCm3) > 0
+                            ? Math.min(
+                                100,
+                                Math.round((Number(tote.currentVolumeCm3 || 0) / Number(tote.maxUsableVolumeCm3)) * 100)
+                              )
+                            : tote.fillRatio !== null && tote.fillRatio !== undefined
+                              ? Math.min(100, Math.round(Number(tote.fillRatio) * 100))
+                              : null;
+
+                        const duration = formatOpenDuration(tote.openedAt, nowMs);
+                        const maxOpenMin = Number(tote.maxOpenMinutes || 15);
+                        const isOverdueFrozen =
+                          stType === 'FROZEN' &&
+                          isOpen &&
+                          (Boolean(tote.isFrozenOverdue) || duration.minutes >= maxOpenMin);
+
+                        return (
+                          <div
+                            key={tote.toteCode}
+                            className={`p-3.5 rounded-xl border transition space-y-2.5 shadow-md ${
+                              isOverdueFrozen
+                                ? 'bg-red-950/75 border-red-500 ring-2 ring-red-500/40 animate-pulse'
+                                : 'bg-slate-800/90 hover:bg-slate-800 border-slate-700/80'
+                            }`}
+                          >
+                            {/* Top Row: Short Code + Status + Legacy */}
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="min-w-0">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className={`font-mono font-black text-xl leading-none whitespace-nowrap ${colTheme.codeText}`}>
+                                    {shortCode}
+                                  </span>
+                                  {isLegacy && (
+                                    <span className="text-[9px] font-extrabold bg-slate-700 text-slate-200 border border-slate-500 px-1.5 py-0.5 rounded uppercase">
+                                      Legacy
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="font-mono text-[10px] text-slate-400 break-all mt-1">
+                                  {tote.toteCode}
+                                </div>
+                              </div>
+
+                              <div className="flex flex-col items-end gap-1 shrink-0">
+                                {isSealed ? (
+                                  <span className="text-[10px] font-extrabold bg-amber-500/20 text-amber-300 border border-amber-500/40 px-2 py-0.5 rounded-md">
+                                    Đã đóng
+                                  </span>
+                                ) : isLoaded ? (
+                                  <span className="text-[10px] font-extrabold bg-blue-500/20 text-blue-300 border border-blue-500/40 px-2 py-0.5 rounded-md">
+                                    Đã lên xe
+                                  </span>
+                                ) : (
+                                  <span className="text-[10px] font-extrabold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 px-2 py-0.5 rounded-md">
+                                    Đang mở
+                                  </span>
+                                )}
+                                <span className="text-[11px] font-bold text-slate-300">
+                                  {tote.packageCount || 0} kiện
+                                </span>
+                              </div>
+                            </div>
+
+                            {/* FROZEN Live Open Timer */}
+                            {stType === 'FROZEN' && isOpen && (
+                              <div
+                                className={`flex items-center justify-between px-2.5 py-1.5 rounded-lg text-[11px] font-bold border ${
+                                  isOverdueFrozen
+                                    ? 'bg-red-900/80 border-red-400 text-red-100'
+                                    : 'bg-sky-950/70 border-sky-500/40 text-sky-200'
+                                }`}
+                              >
+                                <span className="inline-flex items-center gap-1">
+                                  <Clock size={12} />
+                                  {isOverdueFrozen ? 'Quá hạn mở sọt lạnh!' : 'Thời gian mở:'}
+                                </span>
+                                <span className="font-mono font-black">
+                                  {duration.label} / {maxOpenMin}p
+                                </span>
+                              </div>
+                            )}
+
+                            {/* Weight & Volume Progress Bars */}
+                            <div className="space-y-1.5 pt-1 border-t border-slate-700/60">
+                              <div>
+                                <div className="flex justify-between text-[10px] font-semibold text-slate-300 mb-0.5">
+                                  <span>Tải trọng hàng</span>
+                                  <span className="font-mono">
+                                    {Number(tote.currentWeightKg || 0).toFixed(1)}
+                                    {tote.maxWeightKg ? ` / ${Number(tote.maxWeightKg)} kg (${weightPct ?? 0}%)` : ' kg'}
+                                  </span>
+                                </div>
+                                <div className="w-full h-1.5 bg-slate-950 rounded-full overflow-hidden">
+                                  <div
+                                    className={`h-full transition-all ${renderBarColor(weightPct ?? 0)}`}
+                                    style={{ width: `${weightPct ?? 0}%` }}
+                                  />
+                                </div>
+                              </div>
+
+                              <div>
+                                <div className="flex justify-between text-[10px] font-semibold text-slate-300 mb-0.5">
+                                  <span>Độ đầy thể tích</span>
+                                  <span className="font-mono">{fillPct !== null ? `${fillPct}%` : '—'}</span>
+                                </div>
+                                <div className="w-full h-1.5 bg-slate-950 rounded-full overflow-hidden">
+                                  <div
+                                    className={`h-full transition-all ${renderBarColor(fillPct ?? 0)}`}
+                                    style={{ width: `${fillPct ?? 0}%` }}
+                                  />
+                                </div>
+                              </div>
+                            </div>
+
+                            {/* Action Buttons */}
+                            <div className="flex items-center gap-2 pt-1">
+                              <button
+                                type="button"
+                                onClick={() => handleOpenToteDetailModal(tote.toteCode)}
+                                className="flex-1 py-2 px-2.5 bg-amber-500 hover:bg-amber-400 text-slate-950 text-[11px] font-extrabold rounded-lg transition cursor-pointer"
+                              >
+                                Chi tiết & QR
+                              </button>
+                              {isOpen && onSealTote && (
+                                <button
+                                  type="button"
+                                  onClick={() => onSealTote(activeExplorerZone, tote.toteCode)}
+                                  className="py-2 px-2.5 bg-slate-700 hover:bg-slate-600 text-white text-[11px] font-bold rounded-lg transition flex items-center gap-1 cursor-pointer shrink-0"
+                                  title="Đóng sọt niêm phong"
+                                >
+                                  <Lock size={12} />
+                                  Đóng sọt
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
     </div>
   );
 };
