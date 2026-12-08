@@ -210,6 +210,24 @@ router.post(
 );
 
 router.get(
+  '/packing-exceptions',
+  warehouseOnly,
+  orderController.getPackingExceptions
+);
+
+router.patch(
+  '/packing-exceptions/:id/resolve',
+  warehouseOnly,
+  orderController.resolvePackingException
+);
+
+router.get(
+  '/frozen-alerts',
+  warehouseOnly,
+  orderController.getFrozenCrateAlerts
+);
+
+router.get(
   '/by-code/:code',
   orderController.getByCode
 );
