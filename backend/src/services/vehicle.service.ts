@@ -31,6 +31,8 @@ export class VehicleService {
       throw new BadRequestException('Loại phương tiện không tồn tại');
     }
 
+    const isRefrigeratedType = typeExists.typeCode.toUpperCase() === 'REFRIGERATED_TRUCK';
+
     // Check assigned facility if provided
     if (dto.assignedFacilityId) {
       const facilityExists = await prisma.facility.findUnique({
@@ -50,7 +52,7 @@ export class VehicleService {
         maxWeight: dto.maxWeight,
         maxVolume: dto.maxVolume,
         maxLength: dto.maxLength || null,
-        isRefrigerated: dto.isRefrigerated || false,
+        isRefrigerated: isRefrigeratedType ? true : Boolean(dto.isRefrigerated),
         operatingStatus: dto.operatingStatus || 'ACTIVE',
       },
       include: {
@@ -190,15 +192,15 @@ export class VehicleService {
       }
     }
 
-    // Check vehicleTypeId if changed
-    if (dto.vehicleTypeId && dto.vehicleTypeId !== vehicle.vehicleTypeId) {
-      const typeExists = await prisma.vehicleType.findUnique({
-        where: { id: dto.vehicleTypeId },
-      });
-      if (!typeExists) {
-        throw new BadRequestException('Loại phương tiện mới không tồn tại');
-      }
+    // Check vehicleTypeId if changed (and resolve final vehicleType for refrigeration enforcement)
+    const targetVehicleTypeId = dto.vehicleTypeId ?? vehicle.vehicleTypeId;
+    const targetVehicleType = await prisma.vehicleType.findUnique({
+      where: { id: targetVehicleTypeId },
+    });
+    if (dto.vehicleTypeId && dto.vehicleTypeId !== vehicle.vehicleTypeId && !targetVehicleType) {
+      throw new BadRequestException('Loại phương tiện mới không tồn tại');
     }
+    const isRefrigeratedType = targetVehicleType?.typeCode?.toUpperCase() === 'REFRIGERATED_TRUCK';
 
     // Check assignedFacilityId if changed
     if (dto.assignedFacilityId && dto.assignedFacilityId !== vehicle.assignedFacilityId) {
@@ -220,7 +222,7 @@ export class VehicleService {
         maxWeight: dto.maxWeight ?? vehicle.maxWeight,
         maxVolume: dto.maxVolume ?? vehicle.maxVolume,
         maxLength: dto.maxLength !== undefined ? dto.maxLength : vehicle.maxLength,
-        isRefrigerated: dto.isRefrigerated ?? vehicle.isRefrigerated,
+        isRefrigerated: isRefrigeratedType ? true : (dto.isRefrigerated ?? vehicle.isRefrigerated),
         operatingStatus: dto.operatingStatus ?? vehicle.operatingStatus,
       },
       include: {
