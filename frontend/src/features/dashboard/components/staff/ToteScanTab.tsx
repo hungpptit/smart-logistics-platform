@@ -112,6 +112,7 @@ interface ShipmentLoadSummaryData {
 const BLOCK_ERROR_TITLES: Record<string, string> = {
   TRUCK_LOAD_BLOCKED: 'Chưa thể xuất bến',
   REFRIGERATION_REQUIRED: 'Cần xe đông lạnh',
+  DRY_CARGO_ON_REFRIGERATED_VEHICLE: 'Xe lạnh chỉ chở hàng đông lạnh',
   OVERWEIGHT: 'Xe đã đủ tải',
   OVERVOLUME: 'Thùng xe đã hết chỗ',
   TOTE_NOT_SEALED: 'Sọt đang mở',

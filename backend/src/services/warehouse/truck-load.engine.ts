@@ -140,6 +140,8 @@ export function suggestTruckLoadingOrder(totes: TruckToteInput[]): TruckLoadingO
  * - maxWeightKg < currentVehicleMaxWeightKg
  * - maxWeightKg >= totalLoadedWeightKg
  * - If any loaded tote is FROZEN, candidate must have isRefrigerated = true
+ * - If loaded totes contain only non-FROZEN (NORMAL/FRAGILE), candidate must have isRefrigerated = false
+ * - Mixed FROZEN + non-FROZEN loads cannot be consolidated onto a single truck
  * - If candidate has maxVolumeM3 > 0, must satisfy maxVolumeM3 >= totalLoadedVolumeM3
  * Picks the candidate giving the HIGHEST resulting weight utilization ratio.
  */
@@ -148,9 +150,13 @@ export function suggestSmallerVehicle(
   totalLoadedWeightKg: number,
   totalLoadedVolumeM3: number,
   hasFrozenTote: boolean,
-  availableVehicles: CandidateVehicleInput[] = []
+  availableVehicles: CandidateVehicleInput[] = [],
+  hasNonFrozenTote: boolean = false
 ): SuggestedSmallerVehicle | null {
   if (totalLoadedWeightKg <= 0 || currentVehicleMaxWeightKg <= 0) {
+    return null;
+  }
+  if (hasFrozenTote && hasNonFrozenTote) {
     return null;
   }
 
@@ -161,6 +167,7 @@ export function suggestSmallerVehicle(
     if (v.maxWeightKg >= currentVehicleMaxWeightKg - EPSILON) continue;
     if (v.maxWeightKg < totalLoadedWeightKg - EPSILON) continue;
     if (hasFrozenTote && !v.isRefrigerated) continue;
+    if (hasNonFrozenTote && v.isRefrigerated) continue;
     if (
       v.maxVolumeM3 !== null &&
       v.maxVolumeM3 !== undefined &&
@@ -205,6 +212,7 @@ export function evaluateTruckLoad(
   let totalTareWeightKg = 0;
   let totalLoadedVolumeM3 = 0;
   const frozenTotes: TruckToteInput[] = [];
+  const nonFrozenTotes: TruckToteInput[] = [];
 
   for (const tote of loadedTotes) {
     totalGoodsWeightKg += Math.max(0, Number(tote.goodsWeightKg || 0));
@@ -212,6 +220,8 @@ export function evaluateTruckLoad(
     totalLoadedVolumeM3 += computeToteVolumeM3(tote);
     if (tote.storageType === 'FROZEN') {
       frozenTotes.push(tote);
+    } else {
+      nonFrozenTotes.push(tote);
     }
   }
 
@@ -244,10 +254,14 @@ export function evaluateTruckLoad(
   const warnings: string[] = [];
   const blockingErrors: string[] = [];
 
-  // Refrigeration constraint check
-  if (frozenTotes.length > 0 && !vehicle.isRefrigerated) {
+  // Two-way refrigeration segregation check (skip only when vehicle assignment is unknown: null)
+  if (frozenTotes.length > 0 && vehicle.isRefrigerated === false) {
     const codes = frozenTotes.map((t) => t.shortCode || extractShortToteCode(t.toteCode));
     blockingErrors.push(WarehouseMessages.truckFrozenNeedsRefrigeratedDispatch(codes));
+  }
+  if (nonFrozenTotes.length > 0 && vehicle.isRefrigerated === true) {
+    const codes = nonFrozenTotes.map((t) => t.shortCode || extractShortToteCode(t.toteCode));
+    blockingErrors.push(WarehouseMessages.truckDryOnRefrigeratedDispatch(codes));
   }
 
   let status: TruckLoadStatus = 'OK';
@@ -283,7 +297,8 @@ export function evaluateTruckLoad(
       totalLoadedWeightKg,
       totalLoadedVolumeM3,
       frozenTotes.length > 0,
-      availableVehicles
+      availableVehicles,
+      nonFrozenTotes.length > 0
     );
 
     if (rawVolumeRatio !== null && rawVolumeRatio >= bulkyVolumeRatio - EPSILON) {
@@ -337,6 +352,7 @@ export function evaluateTruckLoad(
  * Pure guard called before loading an incoming tote onto a truck shipment.
  * Blocks when:
  * - Incoming tote is FROZEN and vehicle.isRefrigerated = false
+ * - Incoming tote is non-FROZEN (NORMAL/FRAGILE) and vehicle.isRefrigerated = true
  * - Adding tote exceeds 100% vehicle maxWeightKg
  * - Adding tote exceeds 100% vehicle maxVolumeM3
  */
@@ -351,11 +367,22 @@ export function validateAddToteToTruck(
   const evaluation = evaluateTruckLoad(vehicle, projectedTotes, config, availableVehicles);
   const shortCode = incomingTote.shortCode || extractShortToteCode(incomingTote.toteCode);
 
-  if (incomingTote.storageType === 'FROZEN' && !vehicle.isRefrigerated) {
+  if (incomingTote.storageType === 'FROZEN' && vehicle.isRefrigerated === false) {
     const formatted = formatWarehouseErrorMessage('REFRIGERATION_REQUIRED', { shortCode });
     return {
       allowed: false,
       blockReasonCode: 'REFRIGERATION_REQUIRED',
+      blockMessage: formatted.message,
+      blockDetails: formatted.details,
+      evaluation,
+    };
+  }
+
+  if (incomingTote.storageType !== 'FROZEN' && vehicle.isRefrigerated === true) {
+    const formatted = formatWarehouseErrorMessage('DRY_CARGO_ON_REFRIGERATED_VEHICLE', { shortCode });
+    return {
+      allowed: false,
+      blockReasonCode: 'DRY_CARGO_ON_REFRIGERATED_VEHICLE',
       blockMessage: formatted.message,
       blockDetails: formatted.details,
       evaluation,

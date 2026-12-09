@@ -223,7 +223,7 @@ export interface TruckVehicleInput {
   plateNumber?: string | null;
   maxWeightKg: number | null | undefined;
   maxVolumeM3: number | null | undefined;
-  isRefrigerated: boolean;
+  isRefrigerated: boolean | null;
 }
 
 export interface CandidateVehicleInput {
@@ -257,6 +257,7 @@ export type TruckLoadStatus = 'UNDERLOADED' | 'OK' | 'OVERLOADED' | 'UNCONFIGURE
 
 export type TruckBlockReasonCode =
   | 'REFRIGERATION_REQUIRED'
+  | 'DRY_CARGO_ON_REFRIGERATED_VEHICLE'
   | 'OVERWEIGHT'
   | 'OVERVOLUME';
 

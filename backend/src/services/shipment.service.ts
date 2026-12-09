@@ -481,7 +481,7 @@ export class ShipmentService {
           plateNumber: null,
           maxWeightKg: null,
           maxVolumeM3: null,
-          isRefrigerated: true, // If no vehicle assigned yet, avoid false refrigeration block until assigned
+          isRefrigerated: null, // No vehicle assigned yet -> avoid false refrigeration block either way until assigned
         };
 
     const availableVehicles = await this.findIdleFacilityVehicles(
@@ -1168,7 +1168,7 @@ export class ShipmentService {
                     plateNumber: null,
                     maxWeightKg: null,
                     maxVolumeM3: null,
-                    isRefrigerated: true,
+                    isRefrigerated: null,
                   };
 
               const availableVehiclesForAutoLoad = await this.findIdleFacilityVehicles(
@@ -1772,7 +1772,7 @@ export class ShipmentService {
                 plateNumber: null,
                 maxWeightKg: null,
                 maxVolumeM3: null,
-                isRefrigerated: true,
+                isRefrigerated: null,
               };
 
           const availableVehicles = await this.findIdleFacilityVehicles(

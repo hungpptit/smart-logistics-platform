@@ -87,7 +87,7 @@ test('80% truck load is OK with no warnings and dispatches without confirmation'
     vehicleId: 'v-1000',
     maxWeightKg: 1000,
     maxVolumeM3: 10,
-    isRefrigerated: true,
+    isRefrigerated: false,
   };
 
   // Goods 785 + tare 15 = 800 kg -> exactly 80%
@@ -239,7 +239,7 @@ test('vehicle with null maxWeight skips weight ratio check and returns warning',
     vehicleId: 'v-null',
     maxWeightKg: null,
     maxVolumeM3: null,
-    isRefrigerated: true,
+    isRefrigerated: false,
   };
 
   const tote: TruckToteInput = {
@@ -387,4 +387,99 @@ test('outer crate dimensions drive truck volume even for nearly empty totes (bul
   const check11 = validateAddToteToTruck(vehicle, tenNearlyEmptyTotes, eleventhTote, DEFAULT_TRUCK_LOAD_CONFIG);
   assert.equal(check11.allowed, false);
   assert.equal(check11.blockReasonCode, 'OVERVOLUME');
+});
+
+test('two-way refrigeration segregation blocks NORMAL/FRAGILE on refrigerated truck, allows FRAGILE on dry truck and FROZEN on refrigerated truck', () => {
+  const dryTruck: TruckVehicleInput = {
+    vehicleId: 'v-dry-seg',
+    maxWeightKg: 1000,
+    maxVolumeM3: 10,
+    isRefrigerated: false,
+  };
+  const reeferTruck: TruckVehicleInput = {
+    vehicleId: 'v-reefer-seg',
+    maxWeightKg: 1000,
+    maxVolumeM3: 10,
+    isRefrigerated: true,
+  };
+  const unassignedTruck: TruckVehicleInput = {
+    vehicleId: null,
+    maxWeightKg: null,
+    maxVolumeM3: null,
+    isRefrigerated: null,
+  };
+
+  const normalTote: TruckToteInput = {
+    toteId: 't-th',
+    toteCode: 'F1-Z1-TH-001',
+    storageType: 'NORMAL',
+    goodsWeightKg: 20,
+    tareWeightKg: 1.5,
+    volumeM3: 0.084,
+  };
+  const fragileTote: TruckToteInput = {
+    toteId: 't-dv',
+    toteCode: 'F1-Z1-DV-001',
+    storageType: 'FRAGILE',
+    goodsWeightKg: 10,
+    tareWeightKg: 1.5,
+    volumeM3: 0.084,
+  };
+  const frozenTote: TruckToteInput = {
+    toteId: 't-dl',
+    toteCode: 'F1-Z1-DL-001',
+    storageType: 'FROZEN',
+    goodsWeightKg: 15,
+    tareWeightKg: 1.5,
+    volumeM3: 0.084,
+  };
+
+  // Dry truck allows NORMAL and FRAGILE, blocks FROZEN
+  assert.equal(validateAddToteToTruck(dryTruck, [], normalTote, DEFAULT_TRUCK_LOAD_CONFIG).allowed, true);
+  assert.equal(validateAddToteToTruck(dryTruck, [], fragileTote, DEFAULT_TRUCK_LOAD_CONFIG).allowed, true);
+  const frozenOnDry = validateAddToteToTruck(dryTruck, [], frozenTote, DEFAULT_TRUCK_LOAD_CONFIG);
+  assert.equal(frozenOnDry.allowed, false);
+  assert.equal(frozenOnDry.blockReasonCode, 'REFRIGERATION_REQUIRED');
+
+  // Refrigerated truck allows FROZEN, blocks NORMAL and FRAGILE
+  assert.equal(validateAddToteToTruck(reeferTruck, [], frozenTote, DEFAULT_TRUCK_LOAD_CONFIG).allowed, true);
+  const normalOnReefer = validateAddToteToTruck(reeferTruck, [], normalTote, DEFAULT_TRUCK_LOAD_CONFIG);
+  assert.equal(normalOnReefer.allowed, false);
+  assert.equal(normalOnReefer.blockReasonCode, 'DRY_CARGO_ON_REFRIGERATED_VEHICLE');
+  assert.ok(normalOnReefer.blockMessage?.includes('TH-001'));
+
+  const fragileOnReefer = validateAddToteToTruck(reeferTruck, [], fragileTote, DEFAULT_TRUCK_LOAD_CONFIG);
+  assert.equal(fragileOnReefer.allowed, false);
+  assert.equal(fragileOnReefer.blockReasonCode, 'DRY_CARGO_ON_REFRIGERATED_VEHICLE');
+  assert.ok(fragileOnReefer.blockMessage?.includes('DV-001'));
+
+  // evaluateTruckLoad never suggests a refrigerated vehicle for NORMAL totes
+  const evalNormalUnderloaded = evaluateTruckLoad(
+    { ...dryTruck, maxWeightKg: 2000 },
+    [normalTote],
+    DEFAULT_TRUCK_LOAD_CONFIG,
+    [
+      {
+        vehicleId: 'cand-reefer',
+        vehicleCode: 'VEH-COLD-SMALL',
+        plateNumber: '51C-COLD',
+        maxWeightKg: 500,
+        maxVolumeM3: 5,
+        isRefrigerated: true,
+      },
+      {
+        vehicleId: 'cand-dry',
+        vehicleCode: 'VEH-DRY-SMALL',
+        plateNumber: '51C-DRY',
+        maxWeightKg: 800,
+        maxVolumeM3: 5,
+        isRefrigerated: false,
+      },
+    ]
+  );
+  assert.equal(evalNormalUnderloaded.suggestedSmallerVehicle?.plateNumber, '51C-DRY');
+
+  // Unassigned vehicle (isRefrigerated: null) does not false-block either way
+  assert.equal(validateAddToteToTruck(unassignedTruck, [], normalTote, DEFAULT_TRUCK_LOAD_CONFIG).allowed, true);
+  assert.equal(validateAddToteToTruck(unassignedTruck, [], frozenTote, DEFAULT_TRUCK_LOAD_CONFIG).allowed, true);
 });

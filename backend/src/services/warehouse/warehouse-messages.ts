@@ -168,6 +168,11 @@ export function formatWarehouseErrorMessage(
         message: `Sọt ${code} là hàng đông lạnh, chỉ bốc được lên xe có thùng lạnh.`,
       };
 
+    case 'DRY_CARGO_ON_REFRIGERATED_VEHICLE':
+      return {
+        message: `Sọt ${code} là hàng khô hoặc dễ vỡ, không bốc lên xe đông lạnh để tránh ẩm ướt và tối ưu chi phí.`,
+      };
+
     case 'TOTE_NOT_SEALED':
       return {
         message: `Sọt ${code} đang mở. Nhờ nhân viên kho đóng sọt trước khi bốc lên xe.`,
@@ -235,6 +240,8 @@ export const WarehouseMessages = {
   truckOvervolumeDispatch: () => 'Thùng xe đang vượt sức chứa. Cần bớt sọt trước khi xuất bến.',
   truckFrozenNeedsRefrigeratedDispatch: (shortCodes: string[]) =>
     `Sọt đông lạnh ${shortCodes.join(', ')} chỉ đi được trên xe có thùng lạnh.`,
+  truckDryOnRefrigeratedDispatch: (shortCodes: string[]) =>
+    `Sọt hàng khô/dễ vỡ ${shortCodes.join(', ')} không thể đi trên xe đông lạnh.`,
   truckBulkyWarning: (volumeRatio: number, weightRatio: number) =>
     `Hàng cồng kềnh, thùng xe đã đầy ${roundPct(volumeRatio)}% dù tải trọng mới đạt ${roundPct(weightRatio)}%.`,
   truckUnderloadWarning: (params: {
@@ -269,6 +276,8 @@ export const WarehouseMessages = {
         return `Sọt ${shortCode} chưa được nạp: thùng xe đã hết chỗ.`;
       case 'REFRIGERATION_REQUIRED':
         return `Sọt ${shortCode} chưa được nạp: sọt đông lạnh cần xe có thùng lạnh.`;
+      case 'DRY_CARGO_ON_REFRIGERATED_VEHICLE':
+        return `Sọt ${shortCode} chưa được nạp: xe đông lạnh chỉ chở sọt hàng đông lạnh.`;
       case 'TOTE_NOT_SEALED':
         return `Sọt ${shortCode} chưa được nạp: sọt đang mở, chưa đóng.`;
       case 'TOTE_ALREADY_LOADED':
@@ -285,6 +294,8 @@ export const WarehouseMessages = {
         return 'thùng xe hết chỗ';
       case 'REFRIGERATION_REQUIRED':
         return 'cần xe lạnh';
+      case 'DRY_CARGO_ON_REFRIGERATED_VEHICLE':
+        return 'xe lạnh chỉ chở hàng đông lạnh';
       case 'TOTE_NOT_SEALED':
         return 'chưa đóng sọt';
       case 'TOTE_ALREADY_LOADED':

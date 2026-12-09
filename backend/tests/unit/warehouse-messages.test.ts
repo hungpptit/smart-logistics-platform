@@ -15,6 +15,7 @@ const FORBIDDEN_PATTERNS = [
   /\bTOTE_NOT_SEALED\b/,
   /\bTOTE_ALREADY_LOADED\b/,
   /\bREFRIGERATION_REQUIRED\b/,
+  /\bDRY_CARGO_ON_REFRIGERATED_VEHICLE\b/,
   /\bPACKING_EXCEPTION\b/,
   /\bUNDERLOAD_CONFIRM_REQUIRED\b/,
   /\bTRUCK_LOAD_BLOCKED\b/,
@@ -46,6 +47,7 @@ test('formatWarehouseErrorMessage never exposes technical codes or square bracke
     'OVERSIZED',
     'OVERVOLUME',
     'REFRIGERATION_REQUIRED',
+    'DRY_CARGO_ON_REFRIGERATED_VEHICLE',
     'TOTE_NOT_SEALED',
     'TOTE_ALREADY_LOADED',
     'TOTE_NOT_FOUND',
@@ -104,6 +106,7 @@ test('WarehouseMessages helpers format clean Vietnamese and group skipped totes 
     WarehouseMessages.truckOverweightDispatch(),
     WarehouseMessages.truckOvervolumeDispatch(),
     WarehouseMessages.truckFrozenNeedsRefrigeratedDispatch(['DL-001']),
+    WarehouseMessages.truckDryOnRefrigeratedDispatch(['TH-001', 'DV-001']),
     WarehouseMessages.truckBulkyWarning(0.96, 0.3),
     WarehouseMessages.truckUnderloadWarning({
       weightRatio: 0.73,
@@ -121,10 +124,11 @@ test('WarehouseMessages helpers format clean Vietnamese and group skipped totes 
   const grouped = WarehouseMessages.autoLoadSkippedSummary([
     { shortCode: 'TH-001', reasonCode: 'OVERWEIGHT' },
     { shortCode: 'DL-001', reasonCode: 'REFRIGERATION_REQUIRED' },
+    { shortCode: 'DV-001', reasonCode: 'DRY_CARGO_ON_REFRIGERATED_VEHICLE' },
   ]);
   assert.equal(
     grouped,
-    '2 sọt không được nạp thêm: TH-001 (xe đã đủ tải), DL-001 (cần xe lạnh).'
+    '3 sọt không được nạp thêm: TH-001 (xe đã đủ tải), DL-001 (cần xe lạnh), DV-001 (xe lạnh chỉ chở hàng đông lạnh).'
   );
   assertCleanMessage('grouped_skipped', grouped!);
 });
