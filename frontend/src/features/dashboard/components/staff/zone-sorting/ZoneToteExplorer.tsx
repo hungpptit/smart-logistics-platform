@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Clock, Lock, Package, RefreshCw, Snowflake, AlertTriangle, Box } from 'lucide-react';
+import { Clock, Lock, Package, RefreshCw, Snowflake, AlertTriangle, Box, Truck, User } from 'lucide-react';
 import {
   extractShortToteCode,
   formatOpenDuration,
@@ -379,6 +379,33 @@ export const ZoneToteExplorer: React.FC<ZoneToteExplorerProps> = ({
                                 <span className="font-mono font-black">
                                   {duration.label} / {maxOpenMin}p
                                 </span>
+                              </div>
+                            )}
+
+                            {/* Truck & Driver Info (when LOADED) */}
+                            {isLoaded && tote.transportInfo && (
+                              <div className="px-2.5 py-2 rounded-lg bg-blue-950/70 border border-blue-500/40 text-[10px] text-blue-100 space-y-1">
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="inline-flex items-center gap-1 font-bold text-blue-300">
+                                    <Truck size={11} />
+                                    {tote.transportInfo.vehicle?.plateNumber || 'Chưa rõ biển số'}
+                                  </span>
+                                  <span className="font-mono text-[9px] text-blue-300/80 truncate flex items-center gap-1">
+                                    {tote.transportInfo.shipmentCode}
+                                    {tote.transportInfo.shipmentStatus === 'CANCELLED' && (
+                                      <span className="font-sans font-extrabold px-1 py-0.2 rounded bg-red-500/20 text-red-300 border border-red-400/50">
+                                        Chuyến đã hủy
+                                      </span>
+                                    )}
+                                  </span>
+                                </div>
+                                <div className="flex items-center gap-1 text-slate-200 truncate">
+                                  <User size={11} className="text-blue-300 shrink-0" />
+                                  <span className="truncate">
+                                    {tote.transportInfo.driver?.fullName || 'Chưa rõ tài xế'}
+                                    {tote.transportInfo.driver?.phone ? ` · ${tote.transportInfo.driver.phone}` : ''}
+                                  </span>
+                                </div>
                               </div>
                             )}
 

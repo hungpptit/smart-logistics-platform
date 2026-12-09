@@ -20,6 +20,7 @@ import {
 import { evaluateTruckLoad, validateAddToteToTruck } from './warehouse/truck-load.engine';
 import { warehouseConfigService, WarehouseRuntimeConfig } from './warehouse/warehouse-config.service';
 import { formatWarehouseErrorMessage, WarehouseMessages } from './warehouse/warehouse-messages';
+import { evaluateShipmentScanGuard } from './warehouse/shipment-scan-guard.util';
 
 export interface ShipmentLoadSummary {
   shipmentId: string;
@@ -27,6 +28,16 @@ export interface ShipmentLoadSummary {
   status: ShipmentStatus;
   routeId: string | null;
   routeCode: string | null;
+  originFacility: {
+    id: string;
+    facilityCode: string;
+    facilityName: string;
+  } | null;
+  destinationFacility: {
+    id: string;
+    facilityCode: string;
+    facilityName: string;
+  } | null;
   vehicle: {
     id: string;
     vehicleCode: string;
@@ -35,6 +46,12 @@ export interface ShipmentLoadSummary {
     maxVolumeM3: number | null;
     isRefrigerated: boolean;
     vehicleTypeName: string | null;
+  } | null;
+  driver: {
+    id: string;
+    employeeCode: string;
+    fullName: string;
+    phone: string;
   } | null;
   toteCount: number;
   totes: Array<{
@@ -352,8 +369,12 @@ export class ShipmentService {
             status: { not: ShipmentStatus.CANCELLED },
           },
       include: {
+        originFacility: { select: { id: true, facilityCode: true, facilityName: true } },
+        destinationFacility: { select: { id: true, facilityCode: true, facilityName: true } },
         route: {
           include: {
+            startFacility: { select: { id: true, facilityCode: true, facilityName: true } },
+            endFacility: { select: { id: true, facilityCode: true, facilityName: true } },
             stops: {
               orderBy: { sequence: 'asc' },
               include: { facility: { select: { id: true, facilityName: true } } },
@@ -362,6 +383,14 @@ export class ShipmentService {
               include: {
                 vehicle: {
                   include: { vehicleType: true },
+                },
+                driver: {
+                  select: {
+                    id: true,
+                    employeeCode: true,
+                    fullName: true,
+                    phone: true,
+                  },
                 },
               },
             },
@@ -466,6 +495,9 @@ export class ShipmentService {
     }
 
     const vehicleRow = shipment.route?.driverVehicleAssignment?.vehicle || null;
+    const driverRow = shipment.route?.driverVehicleAssignment?.driver || null;
+    const originFacRow = shipment.originFacility || shipment.route?.startFacility || null;
+    const destFacRow = shipment.destinationFacility || shipment.route?.endFacility || null;
     const vehicleInput: TruckVehicleInput = vehicleRow
       ? {
           vehicleId: vehicleRow.id,
@@ -503,6 +535,20 @@ export class ShipmentService {
       status: shipment.status,
       routeId: shipment.routeId,
       routeCode: shipment.route?.routeCode || null,
+      originFacility: originFacRow
+        ? {
+            id: originFacRow.id,
+            facilityCode: originFacRow.facilityCode,
+            facilityName: originFacRow.facilityName,
+          }
+        : null,
+      destinationFacility: destFacRow
+        ? {
+            id: destFacRow.id,
+            facilityCode: destFacRow.facilityCode,
+            facilityName: destFacRow.facilityName,
+          }
+        : null,
       vehicle: vehicleRow
         ? {
             id: vehicleRow.id,
@@ -512,6 +558,14 @@ export class ShipmentService {
             maxVolumeM3: vehicleRow.maxVolume !== null ? Number(vehicleRow.maxVolume) : null,
             isRefrigerated: Boolean(vehicleRow.isRefrigerated),
             vehicleTypeName: vehicleRow.vehicleType?.typeName || null,
+          }
+        : null,
+      driver: driverRow
+        ? {
+            id: driverRow.id,
+            employeeCode: driverRow.employeeCode,
+            fullName: driverRow.fullName,
+            phone: driverRow.phone,
           }
         : null,
       toteCount: toteDetails.length,
@@ -777,22 +831,72 @@ export class ShipmentService {
       where: isUuid
         ? { OR: [{ id: idOrCode }, { routeId: idOrCode }], status: { not: ShipmentStatus.CANCELLED } }
         : {
-          OR: [
-            { shipmentCode: idOrCode },
-            { route: { routeCode: idOrCode } },
-            { warehouseScans: { some: { toteBag: { toteCode: idOrCode } } } },
-            { shipmentPackages: { some: { package: { order: { orderCode: idOrCode } } } } },
-          ],
-          status: { not: ShipmentStatus.CANCELLED },
+            OR: [{ shipmentCode: idOrCode }, { route: { routeCode: idOrCode } }],
+            status: { not: ShipmentStatus.CANCELLED },
+          },
+      include: {
+        originFacility: { select: { id: true, facilityName: true } },
+        destinationFacility: { select: { id: true, facilityName: true } },
+        route: {
+          include: {
+            stops: {
+              orderBy: { sequence: 'asc' },
+              select: { facilityId: true, stopType: true, sequence: true, status: true },
+            },
+          },
         },
+      },
     });
 
     if (!shipment) {
       throw new NotFoundException(
-        'Không tìm thấy chuyến xe này. Kiểm tra lại mã vừa quét.',
+        'Không tìm thấy chuyến xe này. Chỉ hỗ trợ mã chuyến (SHP-LH-...) hoặc mã tuyến (RT-LH-...).',
         'SHIPMENT_NOT_FOUND',
         `Mã vừa quét: ${idOrCode}.`
       );
+    }
+
+    if (dto.status === ShipmentStatus.IN_TRANSIT || dto.status === ShipmentStatus.AT_HUB) {
+      const actorStaff = await prisma.staff.findUnique({
+        where: { userId },
+        select: {
+          assignedFacilityId: true,
+          assignedFacility: { select: { id: true, facilityName: true } },
+        },
+      });
+      let actorFacility: { id: string; facilityName: string | null } | null = actorStaff?.assignedFacility
+        ? {
+            id: actorStaff.assignedFacility.id,
+            facilityName: actorStaff.assignedFacility.facilityName,
+          }
+        : null;
+      if (!actorFacility) {
+        const managedFacility = await prisma.facility.findFirst({
+          where: { managerUserId: userId },
+          select: { id: true, facilityName: true },
+        });
+        if (managedFacility) {
+          actorFacility = { id: managedFacility.id, facilityName: managedFacility.facilityName };
+        }
+      }
+
+      const guardRes = evaluateShipmentScanGuard({
+        targetStatus: dto.status,
+        shipment: {
+          shipmentCode: shipment.shipmentCode,
+          status: shipment.status,
+          originFacilityId: shipment.originFacilityId,
+          destinationFacilityId: shipment.destinationFacilityId,
+          originFacilityName: shipment.originFacility?.facilityName || null,
+          destinationFacilityName: shipment.destinationFacility?.facilityName || null,
+        },
+        routeStops: shipment.route?.stops || [],
+        actorFacility,
+      });
+
+      if (!guardRes.allowed) {
+        throw new BadRequestException(guardRes.message, [], guardRes.errorCode, guardRes.details);
+      }
     }
 
     const runtimeConfig = await warehouseConfigService.getRuntimeConfig();
@@ -1096,8 +1200,8 @@ export class ShipmentService {
             }
           }
 
-          // Update or create ShipmentTransfer to record handover completion at destination facility
-          if (shipment.originFacilityId && shipment.originFacilityId !== targetFacilityId) {
+          // Update or create ShipmentTransfer only when Nhập kho (AT_HUB) arrives at an intermediate/destination facility
+          if (dto.status === 'AT_HUB' && shipment.originFacilityId && shipment.originFacilityId !== targetFacilityId) {
             const existingTransfer = await tx.shipmentTransfer.findFirst({
               where: {
                 shipmentId: shipment.id,
@@ -1258,10 +1362,18 @@ export class ShipmentService {
             data: { status: 'IN_PROGRESS', actualStartAt: new Date() },
           });
 
-          // Update ShipmentTransfer to IN_TRANSIT with dispatchedAt
-          const existingTransfer = await tx.shipmentTransfer.findFirst({
-            where: { shipmentId: shipment.id },
-          });
+          // Update or create active ShipmentTransfer leg to IN_TRANSIT with dispatchedAt
+          const transferFromFacilityId = targetFacilityId || shipment.originFacilityId;
+          const existingTransfer = transferFromFacilityId
+            ? await tx.shipmentTransfer.findFirst({
+                where: {
+                  shipmentId: shipment.id,
+                  fromFacilityId: transferFromFacilityId,
+                },
+              })
+            : await tx.shipmentTransfer.findFirst({
+                where: { shipmentId: shipment.id },
+              });
           if (existingTransfer) {
             await tx.shipmentTransfer.update({
               where: { id: existingTransfer.id },
@@ -1270,11 +1382,11 @@ export class ShipmentService {
                 dispatchedAt: new Date(),
               },
             });
-          } else if (shipment.originFacilityId && shipment.destinationFacilityId) {
+          } else if (transferFromFacilityId && shipment.destinationFacilityId) {
             await tx.shipmentTransfer.create({
               data: {
                 shipmentId: shipment.id,
-                fromFacilityId: shipment.originFacilityId,
+                fromFacilityId: transferFromFacilityId,
                 toFacilityId: shipment.destinationFacilityId,
                 status: TransferStatus.IN_TRANSIT,
                 dispatchedAt: new Date(),
@@ -1282,12 +1394,24 @@ export class ShipmentService {
             });
           }
         } else if (dto.status === 'AT_HUB' || dto.status === 'DELIVERED') {
-          // Khi Nhân viên Kho Đích Web quét nhập bến (AT_HUB):
-          // Hoàn thành RouteStop điểm đích (sequence >= 2) sang DEPARTED
-          await tx.routeStop.updateMany({
-            where: { routeId: shipment.routeId, sequence: { gte: 2 } },
-            data: { status: 'DEPARTED', arrivedAt: new Date() },
-          });
+          const isIntermediateArrival =
+            Boolean(targetFacilityId) &&
+            Boolean(shipment.destinationFacilityId) &&
+            targetFacilityId !== shipment.destinationFacilityId;
+
+          if (isIntermediateArrival && targetFacilityId) {
+            await tx.routeStop.updateMany({
+              where: { routeId: shipment.routeId, facilityId: targetFacilityId },
+              data: { status: RouteStopStatus.ARRIVED, arrivedAt: new Date() },
+            });
+          } else {
+            // Khi Nhân viên Kho Đích Web quét nhập bến (AT_HUB):
+            // Hoàn thành RouteStop điểm đích (sequence >= 2) sang DEPARTED
+            await tx.routeStop.updateMany({
+              where: { routeId: shipment.routeId, sequence: { gte: 2 } },
+              data: { status: 'DEPARTED', arrivedAt: new Date() },
+            });
+          }
           // Lưu ý: Tuyến đường (Route) vẫn giữ ở trạng thái IN_PROGRESS để Tài xế sau khi dỡ hàng xong
           // sẽ tự tay bấm nút "CHỐT HOÀN THÀNH CHUYẾN ĐI" trên App Mobile.
         }

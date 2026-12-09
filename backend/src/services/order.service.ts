@@ -19,6 +19,7 @@ import {
   resolveStorageType,
 } from './warehouse/packing.engine';
 import { STORAGE_TYPE_LABEL_VI, StorageType } from './warehouse/packing.types';
+import { buildToteTransportInfo, TOTE_SHIPMENT_TRANSPORT_INCLUDE, ToteTransportInfo } from './warehouse/tote-transport-info.util';
 import { formatWarehouseErrorMessage, WarehouseMessages } from './warehouse/warehouse-messages';
 import { warehouseConfigService } from './warehouse/warehouse-config.service';
 import { matchFacilityZoneByAdminHierarchy } from './warehouse/zone-matcher.util';
@@ -4473,9 +4474,11 @@ export class OrderService {
 
     const scans = await prisma.warehouseScan.findMany({
       where: scansWhere,
+      orderBy: { scannedAt: 'desc' },
       select: {
         toteBagId: true,
         packageId: true,
+        shipmentId: true,
         package: {
           select: {
             weight: true,
@@ -4496,7 +4499,11 @@ export class OrderService {
     }
 
     const totePackageSetMap = new Map<string, Set<string>>();
+    const loadedToteShipmentIdMap = new Map<string, string>();
     for (const s of scans) {
+      if (s.toteBagId && s.shipmentId && toteStatusMap.get(s.toteBagId) === 'LOADED' && !loadedToteShipmentIdMap.has(s.toteBagId)) {
+        loadedToteShipmentIdMap.set(s.toteBagId, s.shipmentId);
+      }
       if (s.toteBagId && s.packageId) {
         const toteStatus = toteStatusMap.get(s.toteBagId) || 'OPEN';
         const ordStatus = s.package?.order?.status;
@@ -4517,6 +4524,19 @@ export class OrderService {
     const zoneTotesMap = new Map<string, any[]>();
     for (const zCode of activeZoneCodes) {
       zoneTotesMap.set(zCode, []);
+    }
+
+    const loadedShipmentIds = Array.from(new Set(loadedToteShipmentIdMap.values()));
+    const loadedShipments = loadedShipmentIds.length
+      ? await prisma.shipment.findMany({
+          where: { id: { in: loadedShipmentIds } },
+          include: TOTE_SHIPMENT_TRANSPORT_INCLUDE,
+        })
+      : [];
+    const transportInfoByShipmentId = new Map<string, ToteTransportInfo>();
+    for (const sh of loadedShipments) {
+      const info = buildToteTransportInfo(sh);
+      if (info) transportInfoByShipmentId.set(sh.id, info);
     }
 
     const now = new Date();
@@ -4598,6 +4618,10 @@ export class OrderService {
         maxUsableVolumeCm3,
         maxFillRatio,
         fillRatio,
+        transportInfo:
+          tote.status === 'LOADED'
+            ? transportInfoByShipmentId.get(loadedToteShipmentIdMap.get(tote.id) || '') || null
+            : null,
       });
     }
 
@@ -4728,6 +4752,15 @@ export class OrderService {
       innerVol && maxFillRatio ? Math.round(innerVol * maxFillRatio * 100) / 100 : null;
     const frozenStatus = computeFrozenCrateStatus(toteObj, runtimeConfig.frozenMaxOpenMinutes);
 
+    const loadedShipmentId =
+      toteObj.status === 'LOADED' ? scans.find((s) => Boolean(s.shipmentId))?.shipmentId || null : null;
+    const loadedShipment = loadedShipmentId
+      ? await prisma.shipment.findUnique({
+          where: { id: loadedShipmentId },
+          include: TOTE_SHIPMENT_TRANSPORT_INCLUDE,
+        })
+      : null;
+
     return {
       // Legacy fields preserved
       toteCode: cleanCode,
@@ -4755,6 +4788,7 @@ export class OrderService {
       currentVolumeCm3,
       maxUsableVolumeCm3,
       maxFillRatio,
+      transportInfo: buildToteTransportInfo(loadedShipment),
     };
   }
 }

@@ -11,6 +11,9 @@ import {
   AlertTriangle,
   Scale,
   Clock,
+  Truck,
+  User,
+  Phone,
 } from 'lucide-react';
 import {
   extractShortToteCode,
@@ -242,6 +245,68 @@ export const TotePackageDetailModal: React.FC<TotePackageDetailModalProps> = ({
                 )}
               </div>
             </div>
+
+            {/* Assigned Linehaul Truck & Driver Info (when LOADED) */}
+            {isLoaded && selectedToteModal?.transportInfo && (
+              <div className="p-4 rounded-2xl bg-blue-50/90 border border-blue-200 grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="flex items-start gap-2.5">
+                  <div className="p-2 rounded-xl bg-blue-600 text-white shrink-0">
+                    <Truck size={16} />
+                  </div>
+                  <div className="min-w-0">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-blue-700 block">
+                      Phương tiện vận chuyển
+                    </span>
+                    <div className="text-sm font-black text-slate-900 font-mono flex flex-wrap items-center gap-1.5 mt-0.5">
+                      <span>{selectedToteModal.transportInfo.vehicle?.plateNumber || 'Chưa gắn biển số'}</span>
+                      {selectedToteModal.transportInfo.vehicle?.isRefrigerated && (
+                        <span className="text-[10px] font-sans font-bold px-1.5 py-0.5 rounded bg-sky-100 text-sky-800 border border-sky-300">
+                          Xe đông lạnh
+                        </span>
+                      )}
+                      {selectedToteModal.transportInfo.shipmentStatus === 'CANCELLED' && (
+                        <span className="text-[10px] font-sans font-extrabold px-1.5 py-0.5 rounded bg-red-100 text-red-700 border border-red-300">
+                          Chuyến đã hủy
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-[11px] text-slate-600 mt-0.5 truncate">
+                      {selectedToteModal.transportInfo.vehicle?.vehicleTypeName || 'Xe tải trung chuyển'} · Chuyến{' '}
+                      <span className="font-mono font-bold text-slate-800">
+                        {selectedToteModal.transportInfo.shipmentCode}
+                      </span>
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex items-start gap-2.5">
+                  <div className="p-2 rounded-xl bg-slate-800 text-white shrink-0">
+                    <User size={16} />
+                  </div>
+                  <div className="min-w-0">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 block">
+                      Tài xế phụ trách
+                    </span>
+                    <div className="text-sm font-extrabold text-slate-900 truncate mt-0.5">
+                      {selectedToteModal.transportInfo.driver?.fullName || 'Chưa phân công tài xế'}
+                    </div>
+                    <p className="text-[11px] text-slate-600 mt-0.5 flex items-center gap-1.5 flex-wrap">
+                      {selectedToteModal.transportInfo.driver?.phone && (
+                        <span className="inline-flex items-center gap-1 font-mono">
+                          <Phone size={11} className="text-slate-400" />
+                          {selectedToteModal.transportInfo.driver.phone}
+                        </span>
+                      )}
+                      {selectedToteModal.transportInfo.routeCode && (
+                        <span className="font-mono text-[10px] text-slate-500">
+                          · Tuyến {selectedToteModal.transportInfo.routeCode}
+                        </span>
+                      )}
+                    </p>
+                  </div>
+                </div>
+              </div>
+            )}
 
             {/* Packages List Header */}
             <div className="flex items-center justify-between border-b border-slate-200 pb-2">
