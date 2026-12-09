@@ -10,6 +10,165 @@ import '../../../services/driver_service.dart';
 
 /// Dialog displaying list of totes in a shipment, current truck load summary,
 /// drill-down to packages inside each tote, and full order details view.
+class TruckLoadMetricsView extends StatelessWidget {
+  final Map<String, dynamic> evaluation;
+  final String weightTitlePrefix;
+  final bool showBorderCard;
+
+  const TruckLoadMetricsView({
+    super.key,
+    required this.evaluation,
+    this.weightTitlePrefix = 'Tải trọng xe',
+    this.showBorderCard = true,
+  });
+
+  static String? formatRatioPercent(num? ratio) {
+    if (ratio == null) return null;
+    final double pct = ratio.toDouble() * 100.0;
+    if (pct <= 0) return '0%';
+    if (pct < 1.0) {
+      final String oneDec = pct.toStringAsFixed(1);
+      if (oneDec == '0.0') {
+        final String twoDec = pct.toStringAsFixed(2);
+        return twoDec == '0.00' ? '< 0.01%' : '$twoDec%';
+      }
+      return '$oneDec%';
+    }
+    if (pct < 10.0) {
+      return '${pct.toStringAsFixed(1).replaceFirst(RegExp(r'\.0$'), '')}%';
+    }
+    return '${pct.round()}%';
+  }
+
+  static String formatVolumeM3(num value) {
+    final double v = value.toDouble();
+    if (v <= 0) return '0';
+    final int decimals = v < 1.0 ? 2 : 1;
+    return v
+        .toStringAsFixed(decimals)
+        .replaceFirst(RegExp(r'\.?0+$'), '');
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final num? weightRatio = evaluation['weightRatio'] as num?;
+    final num? volumeRatio = evaluation['volumeRatio'] as num?;
+    final num loadedKg = (evaluation['totalLoadedWeightKg'] as num?) ?? 0;
+    final num? maxKg = evaluation['vehicleMaxWeightKg'] as num?;
+    final num loadedVolumeM3 = (evaluation['totalLoadedVolumeM3'] as num?) ?? 0;
+    final num? maxVolumeM3 = evaluation['vehicleMaxVolumeM3'] as num?;
+    final num minRatio = (evaluation['minLoadRatio'] as num?) ?? 0.8;
+    final num bulkyRatio = (evaluation['bulkyVolumeRatio'] as num?) ?? 0.95;
+
+    final String? weightPctText = formatRatioPercent(weightRatio);
+    final String? volumePctText = formatRatioPercent(volumeRatio);
+
+    final bool isUnder = weightRatio != null && weightRatio < minRatio;
+    final bool isOverWeight = weightRatio != null && weightRatio > 1.0;
+    final Color weightColor = weightRatio == null
+        ? Colors.blueGrey
+        : (isUnder || isOverWeight)
+            ? const Color(0xFFDC2626)
+            : const Color(0xFF16A34A);
+
+    final Color volumeColor = volumeRatio == null
+        ? const Color(0xFF0284C7)
+        : volumeRatio > 1.0
+            ? const Color(0xFFDC2626)
+            : volumeRatio >= bulkyRatio
+                ? const Color(0xFFD97706)
+                : const Color(0xFF0284C7);
+
+    final Widget content = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Text(
+              weightPctText != null ? '$weightTitlePrefix: $weightPctText' : weightTitlePrefix,
+              style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: weightColor),
+            ),
+            Text(
+              maxKg != null
+                  ? '${loadedKg.round()} / ${maxKg.round()} kg'
+                  : '${loadedKg.round()} kg',
+              style: const TextStyle(
+                fontSize: 11.5,
+                fontWeight: FontWeight.bold,
+                fontFamily: 'monospace',
+                color: AppColors.deepOnyx,
+              ),
+            ),
+          ],
+        ),
+        if (weightRatio != null) ...[
+          const SizedBox(height: 5),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(4),
+            child: LinearProgressIndicator(
+              value: weightRatio.toDouble().clamp(0.0, 1.0),
+              minHeight: 7,
+              backgroundColor: const Color(0xFFE2E8F0),
+              valueColor: AlwaysStoppedAnimation<Color>(weightColor),
+            ),
+          ),
+        ],
+        if (volumePctText != null || loadedVolumeM3 > 0) ...[
+          const SizedBox(height: 9),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(
+                volumePctText != null
+                    ? 'Thể tích thùng xe: $volumePctText'
+                    : 'Thể tích sọt trên xe',
+                style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: volumeColor),
+              ),
+              Text(
+                maxVolumeM3 != null
+                    ? '${formatVolumeM3(loadedVolumeM3)} / ${formatVolumeM3(maxVolumeM3)} m³'
+                    : '${formatVolumeM3(loadedVolumeM3)} m³',
+                style: const TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                  fontFamily: 'monospace',
+                  color: AppColors.secondary,
+                ),
+              ),
+            ],
+          ),
+          if (volumeRatio != null) ...[
+            const SizedBox(height: 4),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(4),
+              child: LinearProgressIndicator(
+                value: volumeRatio.toDouble().clamp(0.0, 1.0),
+                minHeight: 5,
+                backgroundColor: const Color(0xFFE2E8F0),
+                valueColor: AlwaysStoppedAnimation<Color>(volumeColor),
+              ),
+            ),
+          ],
+        ],
+      ],
+    );
+
+    if (!showBorderCard) return content;
+
+    return Container(
+      margin: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: const Color(0xFFF8FAFC),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: const Color(0xFFCBD5E1)),
+      ),
+      child: content,
+    );
+  }
+}
+
 class ToteDetailDialog extends StatefulWidget {
   final List<String> loadedTotes;
   final int totalPackageCount;
@@ -274,72 +433,10 @@ class _ToteDetailDialogState extends State<ToteDetailDialog> {
     final eval = _loadSummary?['evaluation'];
     if (eval is! Map) return const SizedBox.shrink();
 
-    final num? weightRatio = eval['weightRatio'] as num?;
-    final num? volumeRatio = eval['volumeRatio'] as num?;
-    final num loadedKg = (eval['totalLoadedWeightKg'] as num?) ?? 0;
-    final num? maxKg = eval['vehicleMaxWeightKg'] as num?;
-    final num minRatio = (eval['minLoadRatio'] as num?) ?? 0.8;
-    final int? weightPct = weightRatio != null ? (weightRatio * 100).round() : null;
-    final int? volumePct = volumeRatio != null ? (volumeRatio * 100).round() : null;
-    final bool isUnder = weightPct != null && weightPct < (minRatio * 100).round();
-    final Color barColor = weightPct == null
-        ? Colors.blueGrey
-        : (isUnder || weightPct > 100)
-            ? const Color(0xFFDC2626)
-            : const Color(0xFF16A34A);
-
-    return Container(
-      margin: const EdgeInsets.fromLTRB(16, 12, 16, 0),
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: const Color(0xFFF8FAFC),
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: const Color(0xFFCBD5E1)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Text(
-                weightPct != null ? 'Tải xe hiện tại: $weightPct%' : 'Tải xe hiện tại',
-                style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: barColor),
-              ),
-              Text(
-                maxKg != null
-                    ? '${loadedKg.round()} / ${maxKg.round()} kg'
-                    : '${loadedKg.round()} kg',
-                style: const TextStyle(
-                  fontSize: 11.5,
-                  fontWeight: FontWeight.bold,
-                  fontFamily: 'monospace',
-                  color: AppColors.deepOnyx,
-                ),
-              ),
-            ],
-          ),
-          if (weightPct != null) ...[
-            const SizedBox(height: 6),
-            ClipRRect(
-              borderRadius: BorderRadius.circular(4),
-              child: LinearProgressIndicator(
-                value: (weightPct / 100.0).clamp(0.0, 1.0),
-                minHeight: 7,
-                backgroundColor: const Color(0xFFE2E8F0),
-                valueColor: AlwaysStoppedAnimation<Color>(barColor),
-              ),
-            ),
-          ],
-          if (volumePct != null) ...[
-            const SizedBox(height: 4),
-            Text(
-              'Thể tích sọt trên xe: $volumePct%',
-              style: const TextStyle(fontSize: 10.5, color: AppColors.secondary),
-            ),
-          ],
-        ],
-      ),
+    return TruckLoadMetricsView(
+      evaluation: Map<String, dynamic>.from(eval),
+      weightTitlePrefix: 'Tải xe hiện tại',
+      showBorderCard: true,
     );
   }
 

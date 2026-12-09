@@ -5,6 +5,7 @@ import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_styles.dart';
 import '../../../services/driver_service.dart';
 import 'pulsing_scan_line.dart';
+import 'tote_detail_dialog.dart';
 
 class QrScannerDialog extends StatefulWidget {
   final Map<String, dynamic>? stop;
@@ -820,19 +821,6 @@ class _QrScannerDialogState extends State<QrScannerDialog> {
     final List<String> warnings = result.warnings;
     final String? loadingHint = _extractLoadingHintForTote(result, scannedValue);
 
-    final num? rawWeightRatio = metrics?['weightRatio'] as num?;
-    final int? weightPct = rawWeightRatio != null ? (rawWeightRatio * 100).round() : null;
-    final num? loadedKg = metrics?['totalLoadedWeightKg'] as num?;
-    final num? maxKg = metrics?['vehicleMaxWeightKg'] as num?;
-    final num minRatio = (metrics?['minLoadRatio'] as num?) ?? 0.8;
-    final int minPct = (minRatio * 100).round();
-    final bool isUnderloaded = weightPct != null && weightPct < minPct;
-    final Color barColor = (weightPct == null)
-        ? Colors.blueGrey
-        : (isUnderloaded || weightPct > 100)
-            ? const Color(0xFFD97706)
-            : const Color(0xFF16A34A);
-
     showDialog(
       context: dialogContext,
       builder: (ctx) {
@@ -909,40 +897,12 @@ class _QrScannerDialogState extends State<QrScannerDialog> {
                   ),
                   const SizedBox(height: 12),
 
-                  // Truck Load Progress Bar ("Xe đạt X% tải")
-                  if (weightPct != null) ...[
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Text(
-                          'Xe đạt $weightPct% tải',
-                          style: TextStyle(
-                            fontSize: 13,
-                            fontWeight: FontWeight.bold,
-                            color: barColor,
-                          ),
-                        ),
-                        if (loadedKg != null && maxKg != null)
-                          Text(
-                            '${loadedKg.round()} / ${maxKg.round()} kg',
-                            style: const TextStyle(
-                              fontFamily: 'monospace',
-                              fontSize: 12,
-                              fontWeight: FontWeight.w600,
-                              color: AppColors.deepOnyx,
-                            ),
-                          ),
-                      ],
-                    ),
-                    const SizedBox(height: 6),
-                    ClipRRect(
-                      borderRadius: BorderRadius.circular(6),
-                      child: LinearProgressIndicator(
-                        value: (weightPct / 100.0).clamp(0.0, 1.0),
-                        minHeight: 9,
-                        backgroundColor: const Color(0xFFE2E8F0),
-                        valueColor: AlwaysStoppedAnimation<Color>(barColor),
-                      ),
+                  // Truck Load Progress Bars (weight % + kg AND volume % + m³)
+                  if (metrics != null) ...[
+                    TruckLoadMetricsView(
+                      evaluation: metrics,
+                      weightTitlePrefix: 'Xe đạt',
+                      showBorderCard: false,
                     ),
                     const SizedBox(height: 10),
                   ],
