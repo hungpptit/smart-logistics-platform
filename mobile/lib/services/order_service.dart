@@ -292,6 +292,54 @@ class OrderService {
     return null;
   }
 
+  /// Gọi API PUT /orders/:id để chỉnh sửa đơn hàng khi còn ở trạng thái CREATED
+  static Future<Map<String, dynamic>> updateOrder(
+    String orderId,
+    Map<String, dynamic> payload,
+  ) async {
+    try {
+      final token = await AuthService.getToken();
+      if (token == null || token.isEmpty) {
+        return {
+          'success': false,
+          'message': 'Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.',
+        };
+      }
+
+      final url = Uri.parse(ApiConstants.orderDetail(orderId));
+      debugPrint('📦 [OrderService] Đang gửi PUT $url');
+
+      final response = await http.put(
+        url,
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': 'Bearer $token',
+        },
+        body: jsonEncode(payload),
+      );
+
+      final body = jsonDecode(response.body);
+      if (response.statusCode == 200 && body['success'] == true) {
+        return {
+          'success': true,
+          'data': body['data'],
+          'message': body['message'] ?? 'Cập nhật thông tin đơn hàng thành công!',
+        };
+      } else {
+        return {
+          'success': false,
+          'message': body['message'] ?? 'Không thể cập nhật đơn hàng.',
+        };
+      }
+    } catch (e) {
+      debugPrint('❌ [OrderService] Lỗi updateOrder: $e');
+      return {
+        'success': false,
+        'message': 'Lỗi kết nối máy chủ.',
+      };
+    }
+  }
+
   /// Gọi API POST /orders/:id/cancel để khách hàng chủ động hủy đơn
   static Future<Map<String, dynamic>> cancelOrder(String orderId) async {
     try {

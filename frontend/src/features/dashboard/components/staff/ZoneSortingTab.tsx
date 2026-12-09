@@ -1,5 +1,6 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useCallback } from 'react';
 import jsQR from 'jsqr';
+import { io, type Socket } from 'socket.io-client';
 import {
   Layers,
   QrCode,
@@ -8,155 +9,57 @@ import {
   RefreshCw,
   Camera,
   CameraOff,
-  ShieldCheck,
-  Edit3,
+  Snowflake,
+  X,
+  AlertTriangle,
+  Volume2,
+  ChevronDown,
+  ChevronRight,
 } from 'lucide-react';
 import { CONFIG } from '../../../../config';
-import { ZoneToteExplorer } from './zone-sorting/ZoneToteExplorer';
-import type { FacilityZoneItem } from './zone-sorting/ZoneToteExplorer';
+import { ZoneToteExplorer, type FacilityZoneItem } from './zone-sorting/ZoneToteExplorer';
 import { TotePackageDetailModal } from './zone-sorting/TotePackageDetailModal';
-import { LiveCameraSortingBoard } from './zone-sorting/LiveCameraSortingBoard';
-import { SortingHistoryPanel } from './zone-sorting/SortingHistoryPanel';
-import type { SortingHistoryItem } from './zone-sorting/SortingHistoryPanel';
+import {
+  LiveCameraSortingBoard,
+  ScanResultCard,
+  type ScanResultDisplay,
+} from './zone-sorting/LiveCameraSortingBoard';
+import { SortingHistoryPanel, type SortingHistoryItem } from './zone-sorting/SortingHistoryPanel';
+import { PackingExceptionsPanel } from './zone-sorting/PackingExceptionsPanel';
 import {
   PickupHandoverPanel,
   extractActivePickupRoutes,
-  isIncidentSkippedStop,
   type PickupHandoverRouteItem,
-  UNPICKED_BLOCKED_ORDER_STATUSES,
-  PICKUP_WAITING_INITIAL_STATUSES,
 } from './zone-sorting/PickupHandoverPanel';
-import { resolveZoneClassification } from '../../../../constants/enumLabels';
+import {
+  playScanTone,
+  extractShortToteCode,
+  unlockScanAudio,
+  isScanAudioUnlocked,
+  WAREHOUSE_CONNECTION_ERROR_MSG,
+  WAREHOUSE_UNKNOWN_ERROR_MSG,
+} from './zone-sorting/warehouseFeedback';
 
-/**
- * Dynamic Smart Zone Matching based on Administrative Relational Hierarchy:
- * addresses (ward_code) -> wards (province_code) -> provinces (administrative_region_id) -> administrative_regions
- * and Facility Tier (Cấp 3 - Bưu cục, Cấp 2 - Kho Tỉnh, Cấp 1 - Kho Miền).
- */
-export const matchFacilityZoneByAdminHierarchy = (
-  zones: FacilityZoneItem[],
-  params: {
-    originWardCode?: string;
-    destWardCode?: string;
-    originProvinceCode?: string;
-    destProvinceCode?: string;
-    destProvinceCodeName?: string;
-    originRegionId?: number;
-    destRegionId?: number;
-    isIntraWard?: boolean;
-    isIntraProvince?: boolean;
-    destFacilityName?: string;
-    destProvinceName?: string;
-  }
-): FacilityZoneItem | undefined => {
-  const {
-    destProvinceCode,
-    destProvinceCodeName,
-    destRegionId,
-    isIntraWard,
-    isIntraProvince,
-  } = params;
-
-  // 1. CẤP 2: Kho tổng Tỉnh / Thành phố (PROVINCIAL_HUB có INTRA-PROVINCE hoặc INTER-HUB)
-  const isProvincialHub = zones.some((z) => z.zoneCode.includes('INTRA-PROVINCE') || z.zoneCode.includes('INTER-HUB'));
-  if (isProvincialHub) {
-    if (isIntraProvince && zones.some((z) => z.zoneCode.includes('INTRA-PROVINCE'))) {
-      return zones.find((z) => z.zoneCode.includes('INTRA-PROVINCE'));
-    }
-    if (!isIntraProvince && zones.some((z) => z.zoneCode.includes('INTER-HUB'))) {
-      return zones.find((z) => z.zoneCode.includes('INTER-HUB'));
-    }
-  }
-
-  // 2. CẤP 3: Bưu cục phường / xã (WARD_STATION có LOCAL hoặc PROVINCE-DISPATCH)
-  const isWardStation = zones.some((z) => z.zoneCode.includes('LOCAL') || z.zoneCode.includes('PROVINCE-DISPATCH'));
-  if (isWardStation) {
-    if (isIntraWard && zones.some((z) => z.zoneCode.includes('LOCAL'))) {
-      return zones.find((z) => z.zoneCode.includes('LOCAL'));
-    }
-    if (zones.some((z) => z.zoneCode.includes('PROVINCE-DISPATCH'))) {
-      return zones.find((z) => z.zoneCode.includes('PROVINCE-DISPATCH'));
-    }
-  }
-
-  // 3. CẤP 1: Mega Sorter / Trung tâm phân loại miền (SORTING_CENTER)
-  // Bước 3.1: Kiểm tra xuất hàng Tỉnh nội vùng (dựa vào provinceCode và codeName từ bảng provinces)
-  if (destProvinceCode || destProvinceCodeName) {
-    const pCode = (destProvinceCode || '').trim();
-    const pCodeName = (destProvinceCodeName || '').replace(/_/g, '').toUpperCase();
-
-    const provinceMatch = zones.find((z) => {
-      const zCode = z.zoneCode.toUpperCase();
-      // Mã tỉnh Tây Ninh (80) -> ZONE-S-DISPATCH-TAYNINH
-      if (pCode === '80' && zCode.includes('TAYNINH')) return true;
-      // Mã tỉnh TP.HCM (79) -> ZONE-S-DISPATCH-HCM
-      if (pCode === '79' && (zCode.includes('DISPATCH-HCM') || zCode.includes('HCMC'))) return true;
-      // Mã tỉnh Đồng Nai (75) -> ZONE-S-DISPATCH-DONGNAI
-      if (pCode === '75' && zCode.includes('DONGNAI')) return true;
-      // Mã tỉnh Bình Dương (74) -> ZONE-S-DISPATCH-BINHDUONG
-      if (pCode === '74' && zCode.includes('BINHDUONG')) return true;
-      // Mã tỉnh Bà Rịa - Vũng Tàu (77) -> ZONE-S-DISPATCH-VUNGTAU
-      if (pCode === '77' && zCode.includes('VUNGTAU')) return true;
-      // Mã tỉnh Hà Nội (01) -> ZONE-N-DISPATCH-HANOI / ZONE-S-NORTH-DISPATCH
-      if (pCode === '01' && (zCode.includes('DISPATCH-HANOI') || zCode.includes('NORTH-DISPATCH'))) return true;
-      // Mã tỉnh Hải Phòng (31) -> ZONE-N-DISPATCH-HAIPHONG
-      if (pCode === '31' && zCode.includes('HAIPHONG')) return true;
-      // Mã tỉnh Quảng Ninh (22) -> ZONE-N-DISPATCH-QUANGNINH
-      if (pCode === '22' && zCode.includes('QUANGNINH')) return true;
-      // Mã tỉnh Hải Dương (30) -> ZONE-N-DISPATCH-HAIDUONG
-      if (pCode === '30' && zCode.includes('HAIDUONG')) return true;
-      // Mã tỉnh Bắc Ninh (24) -> ZONE-N-DISPATCH-BACNINH
-      if (pCode === '24' && zCode.includes('BACNINH')) return true;
-      // Khớp theo codeName chuẩn của bảng provinces trong CSDL
-      if (pCodeName && zCode.includes(pCodeName)) return true;
-      return false;
-    });
-
-    if (provinceMatch) return provinceMatch;
-  }
-
-  // Bước 3.2: Phân loại theo Vùng Miền (dựa vào administrative_region_id: 1 đến 6)
-  if (destRegionId) {
-    const regionMatch = zones.find((z) => {
-      const zCode = z.zoneCode.toUpperCase();
-      // Region 1: Trung du & Miền núi phía Bắc
-      if (destRegionId === 1 && (zCode.includes('REGION1') || zCode.includes('NORTH-WEST'))) return true;
-      // Region 2: Đồng bằng sông Hồng (Hà Nội, Hải Phòng...)
-      if (destRegionId === 2 && (zCode.includes('REGION2') || zCode.includes('NORTH-DISPATCH') || zCode.includes('NORTH'))) return true;
-      // Region 3: Bắc Trung Bộ (Huế, Nghệ An, Thanh Hóa...)
-      if (destRegionId === 3 && (zCode.includes('REGION3') || zCode.includes('NORTH-CENTRAL'))) return true;
-      // Region 4: Nam Trung Bộ & Tây Nguyên (Đà Nẵng, Khánh Hòa, Gia Lai, Đắk Lắk...)
-      if (destRegionId === 4 && (zCode.includes('REGION4') || zCode.includes('CENTRAL-DISPATCH') || zCode.includes('CENTRAL'))) return true;
-      // Region 5: Đông Nam Bộ (TP.HCM, Đồng Nai, Tây Ninh, Bình Dương, BR-VT...)
-      if (destRegionId === 5 && (zCode.includes('REGION5') || zCode.includes('SOUTH-DISPATCH') || zCode.includes('SOUTH'))) return true;
-      // Region 6: Đồng bằng sông Cửu Long (Cần Thơ, An Giang, Cà Mau, Vĩnh Long...)
-      if (destRegionId === 6 && (zCode.includes('REGION6') || zCode.includes('MEKONG'))) return true;
-      return false;
-    });
-
-    if (regionMatch) return regionMatch;
-  }
-
-  return undefined;
-};
+interface FrozenToastItem {
+  toteId: string;
+  toteCode: string;
+  shortCode: string;
+  zoneCode: string;
+  openMinutes: number;
+  maxOpenMinutes: number;
+  message: string;
+}
 
 export const ZoneSortingTab: React.FC = () => {
   const [scanCode, setScanCode] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [errorDetails, setErrorDetails] = useState<string | null>(null);
+  const [showErrorDetails, setShowErrorDetails] = useState(false);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
-  const [scannedPackageInfo, setScannedPackageInfo] = useState<any | null>(null);
-  const [liveScannedInfo, setLiveScannedInfo] = useState<any | null>(null);
-  const [selectedZoneId, setSelectedZoneId] = useState<string>('');
-  const [isEditingZone, setIsEditingZone] = useState<boolean>(false);
-
-  // Tote Counters State
-  const [toteCounters, setToteCounters] = useState<Record<string, number>>({
-    'ZONE-W-REC': 1,
-    'ZONE-W-LOCAL': 1,
-    'ZONE-W-PROVINCE-DISPATCH': 1,
-    'ZONE-W-RETURN': 1,
-  });
+  const [successWarnings, setSuccessWarnings] = useState<string[]>([]);
+  const [showSuccessDetails, setShowSuccessDetails] = useState(false);
+  const [lastScanResult, setLastScanResult] = useState<ScanResultDisplay | null>(null);
 
   // State for Zone Explorer & Tote Popup Modal
   const [activeExplorerZone, setActiveExplorerZone] = useState<string>('ZONE-W-PROVINCE-DISPATCH');
@@ -165,14 +68,51 @@ export const ZoneSortingTab: React.FC = () => {
   const [toteModalLoading, setToteModalLoading] = useState<boolean>(false);
   const [includeLoaded, setIncludeLoaded] = useState<boolean>(false);
   const [currentFacilityId, setCurrentFacilityId] = useState<string>('');
-  const [currentFacility, setCurrentFacility] = useState<any | null>(null);
+  const [facilityZones, setFacilityZones] = useState<FacilityZoneItem[]>([]);
+  const [sortingHistory, setSortingHistory] = useState<SortingHistoryItem[]>([]);
 
-  // State đối soát bàn giao chuyến Lấy hàng (tách biệt với phân loại sọt/trung chuyển)
+  // Exceptions panel state
+  const [exceptionsRefreshKey, setExceptionsRefreshKey] = useState<number>(0);
+  const [unresolvedExceptionsCount, setUnresolvedExceptionsCount] = useState<number>(0);
+  const [showExceptionsSection, setShowExceptionsSection] = useState<boolean>(true);
+
+  // Real-time FROZEN crate alert toasts (from Socket `warehouse:frozen_crate_alert`)
+  const [frozenToasts, setFrozenToasts] = useState<FrozenToastItem[]>([]);
+  const [audioReady, setAudioReady] = useState<boolean>(() => isScanAudioUnlocked());
+
+  // Automatically unlock browser AudioContext on first user interaction (click / keydown / touchstart)
+  useEffect(() => {
+    const handleFirstGesture = () => {
+      unlockScanAudio(false).then((ok) => {
+        if (ok) setAudioReady(true);
+      });
+    };
+    window.addEventListener('pointerdown', handleFirstGesture, { once: true });
+    window.addEventListener('keydown', handleFirstGesture, { once: true });
+    return () => {
+      window.removeEventListener('pointerdown', handleFirstGesture);
+      window.removeEventListener('keydown', handleFirstGesture);
+    };
+  }, []);
+
+  const handleStartScanShift = async () => {
+    const ok = await unlockScanAudio(true);
+    setAudioReady(ok);
+    scanInputRef.current?.focus();
+  };
+
+  // Pickup / Delivery Return handover state
   const [pickupRoutes, setPickupRoutes] = useState<PickupHandoverRouteItem[]>([]);
   const [lockedHandoverRouteId, setLockedHandoverRouteId] = useState<string | null>(null);
   const [pickupRefreshKey, setPickupRefreshKey] = useState<number>(0);
   const pickupRoutesRef = useRef<PickupHandoverRouteItem[]>([]);
   const lockedHandoverRouteIdRef = useRef<string | null>(null);
+  const currentFacilityIdRef = useRef<string>('');
+  const scanInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    currentFacilityIdRef.current = currentFacilityId;
+  }, [currentFacilityId]);
 
   useEffect(() => {
     pickupRoutesRef.current = pickupRoutes;
@@ -188,98 +128,110 @@ export const ZoneSortingTab: React.FC = () => {
     lockedHandoverRouteIdRef.current = nextId;
     if (route) {
       setError(null);
+      setErrorDetails(null);
+      setSuccessWarnings([]);
+      setShowSuccessDetails(false);
       setSuccessMsg(
-        `Đã khóa đối soát riêng cho chuyến [${route.routeCode}] — Tài xế ${route.driverName} (${route.handedOverOrders.length}/${route.requiredOrders.length} kiện). Quét từng kiện hàng để kiểm đếm!`
+        `Đang đối soát chuyến ${route.routeCode} — Tài xế ${route.driverName} (${route.handedOverOrders.length}/${route.requiredOrders.length} kiện).`
       );
     } else {
       setError(null);
+      setErrorDetails(null);
       setSuccessMsg(null);
-      setScannedPackageInfo(null);
+      setSuccessWarnings([]);
     }
   };
 
-  const getActiveToteCode = (zoneCode: string) => {
-    const zoneObj = zoneTotesData.find((z) => z.zoneCode === zoneCode);
-    const openTote = zoneObj?.totes?.find((t: any) => t.status === 'OPEN');
-    if (openTote) {
-      return openTote.toteCode;
-    }
-    const counter = toteCounters[zoneCode] || 1;
-    const formattedNum = String(counter).padStart(3, '0');
-    return `TOTE-${zoneCode}-${formattedNum}`;
-  };
+  const fetchZoneTotes = useCallback(
+    async (facilityId?: string, forceIncludeLoaded?: boolean) => {
+      try {
+        const token = localStorage.getItem('token');
+        const effectiveFacId = facilityId !== undefined ? facilityId : currentFacilityIdRef.current;
+        const isLoaded = forceIncludeLoaded !== undefined ? forceIncludeLoaded : includeLoaded;
+        const url = `${CONFIG.API_BASE_URL}/orders/zone-totes?includeLoaded=${isLoaded}${effectiveFacId ? `&facilityId=${effectiveFacId}` : ''}`;
+        const res = await fetch(url, {
+          headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+        });
+        const data = await res.json().catch(() => ({}));
+        if (data.success && Array.isArray(data.data)) {
+          setZoneTotesData(data.data);
+        }
+      } catch (err) {
+        console.log('Lỗi tải danh sách sọt hàng:', err);
+      }
+    },
+    [includeLoaded]
+  );
 
-  const handleSealAndOpenNewTote = async (zoneCode: string) => {
-    const currentCode = getActiveToteCode(zoneCode);
+  const fetchSortingHistory = useCallback(async (facilityId?: string) => {
     try {
       const token = localStorage.getItem('token');
-      await fetch(`${CONFIG.API_BASE_URL}/orders/seal-tote`, {
+      if (!token) return;
+      const effectiveFacId = facilityId !== undefined ? facilityId : currentFacilityIdRef.current;
+      const url = effectiveFacId
+        ? `${CONFIG.API_BASE_URL}/orders/sorting-history?facilityId=${effectiveFacId}`
+        : `${CONFIG.API_BASE_URL}/orders/sorting-history`;
+      const res = await fetch(url, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = await res.json().catch(() => ({}));
+      if (data.success && Array.isArray(data.data)) {
+        setSortingHistory(data.data);
+      }
+    } catch {
+      console.log('Không thể tải lịch sử phân loại từ máy chủ.');
+    }
+  }, []);
+
+  const handleSealTote = async (_zoneCode: string, explicitToteCode?: string) => {
+    if (!explicitToteCode) {
+      setError('Không xác định được sọt cần đóng.');
+      setErrorDetails(null);
+      return;
+    }
+    const shortFallback = extractShortToteCode(explicitToteCode);
+    try {
+      const token = localStorage.getItem('token');
+      const res = await fetch(`${CONFIG.API_BASE_URL}/orders/seal-tote`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           ...(token ? { Authorization: `Bearer ${token}` } : {}),
         },
-        body: JSON.stringify({ toteCode: currentCode }),
+        body: JSON.stringify({ toteCode: explicitToteCode }),
       });
-    } catch { }
-
-    setSelectedToteModal((prev: any) => (prev ? { ...prev, status: 'SEALED' } : null));
-
-    const nextCounter = (toteCounters[zoneCode] || 1) + 1;
-    const nextCode = `TOTE-${zoneCode}-${String(nextCounter).padStart(3, '0')}`;
-    setToteCounters((prev) => ({
-      ...prev,
-      [zoneCode]: nextCounter,
-    }));
-    setSuccessMsg(`Đã chốt niêm phong sọt [${currentCode}]! Đã tự động tạo Sọt mới [${nextCode}] sẵn sàng chứa hàng.`);
-    fetchZoneTotes(currentFacilityId);
-  };
-
-  const fetchZoneTotes = async (facilityId?: string, forceIncludeLoaded?: boolean) => {
-    try {
-      const token = localStorage.getItem('token');
-      const effectiveFacId = facilityId !== undefined ? facilityId : currentFacilityId;
-      const isLoaded = forceIncludeLoaded !== undefined ? forceIncludeLoaded : includeLoaded;
-      const url = `${CONFIG.API_BASE_URL}/orders/zone-totes?includeLoaded=${isLoaded}${effectiveFacId ? `&facilityId=${effectiveFacId}` : ''}`;
-      const res = await fetch(url, {
-        headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}) },
-      });
-      const data = await res.json();
-      if (data.success && Array.isArray(data.data)) {
-        setZoneTotesData(data.data);
-
-        setToteCounters((prev) => {
-          const updatedCounters: Record<string, number> = { ...prev };
-
-          data.data.forEach((group: any) => {
-            const zCode = group.zoneCode;
-            const totes = group.totes || [];
-
-            let maxOpenCounter = 1;
-            let maxSealedCounter = 0;
-
-            totes.forEach((t: any) => {
-              const parts = t.toteCode.split('-');
-              const num = parseInt(parts[parts.length - 1], 10);
-              if (!isNaN(num)) {
-                if (t.status === 'OPEN' && num > maxOpenCounter) {
-                  maxOpenCounter = num;
-                }
-                if ((t.status === 'SEALED' || t.status === 'LOADED') && num > maxSealedCounter) {
-                  maxSealedCounter = num;
-                }
-              }
-            });
-
-            const activeCounter = Math.max(maxOpenCounter, maxSealedCounter > 0 ? maxSealedCounter + 1 : 1);
-            updatedCounters[zCode] = activeCounter;
-          });
-
-          return updatedCounters;
-        });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.success) {
+        playScanTone('error');
+        setSuccessMsg(null);
+        setSuccessWarnings([]);
+        setError(data.message || `Chưa đóng được sọt ${shortFallback}. Vui lòng thử lại.`);
+        setErrorDetails(data.details || null);
+        setShowErrorDetails(false);
+        return;
       }
-    } catch (err) {
-      console.log('Lỗi tải danh sách sọt hàng:', err);
+
+      playScanTone('success');
+      const displayCode = data.data?.shortCode || shortFallback;
+      setSelectedToteModal((prev: any) =>
+        prev && prev.toteCode === explicitToteCode ? { ...prev, status: 'SEALED' } : prev
+      );
+      setLastScanResult((prev) =>
+        prev && prev.toteCode === explicitToteCode
+          ? { ...prev, crateAutoSealed: true, crateLoad: { ...(prev.crateLoad || {}), status: 'SEALED' } }
+          : prev
+      );
+      setFrozenToasts((prev) => prev.filter((t) => t.toteCode !== explicitToteCode));
+      setError(null);
+      setErrorDetails(null);
+      setSuccessWarnings([]);
+      setShowSuccessDetails(false);
+      setSuccessMsg(data.message || `Đã đóng sọt ${displayCode}.`);
+      fetchZoneTotes();
+    } catch {
+      playScanTone('error');
+      setError(WAREHOUSE_CONNECTION_ERROR_MSG);
+      setErrorDetails(null);
     }
   };
 
@@ -291,40 +243,18 @@ export const ZoneSortingTab: React.FC = () => {
       const res = await fetch(`${CONFIG.API_BASE_URL}/orders/tote/${encodeURIComponent(toteCode)}/packages`, {
         headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}) },
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (data.success && data.data) {
         setSelectedToteModal(data.data);
-      }
-    } catch (err) {
-      console.error('Lỗi tải chi tiết sọt hàng:', err);
-    } finally {
-      setToteModalLoading(false);
-    }
-  };
-
-  const [facilityZones, setFacilityZones] = useState<FacilityZoneItem[]>([
-    { id: '1', zoneCode: 'ZONE-W-REC', zoneName: 'Khu Tiếp Nhận & Bàn Giao Hàng', zoneType: 'RECEIVING' },
-    { id: '2', zoneCode: 'ZONE-W-LOCAL', zoneName: 'Khu Giao Hàng Nội Phường (Cùng Bưu Cục)', zoneType: 'SORTING' },
-    { id: '3', zoneCode: 'ZONE-W-PROVINCE-DISPATCH', zoneName: 'Khu Xuất Hàng Đi Kho Tỉnh / TP', zoneType: 'SHIPPING' },
-    { id: '4', zoneCode: 'ZONE-W-RETURN', zoneName: 'Khu Lưu Kho & Hàng Cho Chuyển Hoàn', zoneType: 'RETURN' },
-  ]);
-
-  const [sortingHistory, setSortingHistory] = useState<SortingHistoryItem[]>([]);
-
-  const fetchSortingHistory = async (facilityId?: string) => {
-    try {
-      const token = localStorage.getItem('token');
-      if (!token) return;
-      const url = facilityId ? `${CONFIG.API_BASE_URL}/orders/sorting-history?facilityId=${facilityId}` : `${CONFIG.API_BASE_URL}/orders/sorting-history`;
-      const res = await fetch(url, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      const data = await res.json();
-      if (data.success && Array.isArray(data.data)) {
-        setSortingHistory(data.data);
+      } else {
+        setError(data.message || 'Không tải được chi tiết sọt. Vui lòng thử lại.');
+        setErrorDetails(data.details || null);
       }
     } catch {
-      console.log('Không thể tải lịch sử phân loại từ máy chủ.');
+      setError(WAREHOUSE_CONNECTION_ERROR_MSG);
+      setErrorDetails(null);
+    } finally {
+      setToteModalLoading(false);
     }
   };
 
@@ -335,24 +265,7 @@ export const ZoneSortingTab: React.FC = () => {
   const lastScannedCodeRef = useRef<string>('');
   const lastScanTimeRef = useRef<number>(0);
 
-  const startCamera = async () => {
-    try {
-      setError(null);
-      setIsCameraActive(true);
-      const stream = await navigator.mediaDevices.getUserMedia({ video: true });
-      streamRef.current = stream;
-      if (videoRef.current) {
-        videoRef.current.srcObject = stream;
-        videoRef.current.play().catch(() => { });
-      }
-    } catch (err: any) {
-      console.error('Không thể bật camera:', err);
-      setError('Không thể truy cập camera máy tính/điện thoại. Vui lòng kiểm tra quyền camera!');
-      stopCamera();
-    }
-  };
-
-  const stopCamera = () => {
+  const stopCamera = useCallback(() => {
     if (streamRef.current) {
       streamRef.current.getTracks().forEach((track) => track.stop());
       streamRef.current = null;
@@ -361,12 +274,29 @@ export const ZoneSortingTab: React.FC = () => {
       videoRef.current.srcObject = null;
     }
     setIsCameraActive(false);
+  }, []);
+
+  const startCamera = async () => {
+    try {
+      setError(null);
+      setIsCameraActive(true);
+      const stream = await navigator.mediaDevices.getUserMedia({ video: true });
+      streamRef.current = stream;
+      if (videoRef.current) {
+        videoRef.current.srcObject = stream;
+        videoRef.current.play().catch(() => {});
+      }
+    } catch {
+      setError('Không mở được camera. Vui lòng cấp quyền camera và thử lại.');
+      setErrorDetails(null);
+      stopCamera();
+    }
   };
 
   useEffect(() => {
     if (isCameraActive && streamRef.current && videoRef.current) {
       videoRef.current.srcObject = streamRef.current;
-      videoRef.current.play().catch(() => { });
+      videoRef.current.play().catch(() => {});
     }
   }, [isCameraActive]);
 
@@ -374,9 +304,9 @@ export const ZoneSortingTab: React.FC = () => {
     return () => {
       stopCamera();
     };
-  }, []);
+  }, [stopCamera]);
 
-  // Fetch Facility Zones
+  // Initialize Facility Zones, Totes, History
   useEffect(() => {
     const initZoneSortingData = async () => {
       try {
@@ -386,36 +316,31 @@ export const ZoneSortingTab: React.FC = () => {
         const staffRes = await fetch(`${CONFIG.API_BASE_URL}/auth/me`, {
           headers: { Authorization: `Bearer ${token}` },
         });
-        const staffData = await staffRes.json();
-        const facilityId = staffData?.data?.staff?.assignedFacilityId;
+        const staffData = await staffRes.json().catch(() => ({}));
+        const facilityId = staffData?.data?.staff?.assignedFacilityId || '';
 
         if (facilityId) {
           setCurrentFacilityId(facilityId);
-          try {
-            const facRes = await fetch(`${CONFIG.API_BASE_URL}/facilities/${facilityId}`, {
-              headers: { Authorization: `Bearer ${token}` },
-            });
-            const facData = await facRes.json();
-            if (facData.success && facData.data) {
-              setCurrentFacility(facData.data);
-            }
-          } catch { }
+          currentFacilityIdRef.current = facilityId;
 
           const zonesRes = await fetch(`${CONFIG.API_BASE_URL}/facilities/${facilityId}/zones`, {
             headers: { Authorization: `Bearer ${token}` },
           });
-          const zonesData = await zonesRes.json();
-          if (zonesData.success && zonesData.data && zonesData.data.length > 0) {
-            const uniqueZonesMap = new Map();
-            (zonesData.data || []).forEach((z: any) => {
+          const zonesData = await zonesRes.json().catch(() => ({}));
+          if (zonesData.success && Array.isArray(zonesData.data) && zonesData.data.length > 0) {
+            const uniqueZonesMap = new Map<string, FacilityZoneItem>();
+            zonesData.data.forEach((z: FacilityZoneItem) => {
               if (!uniqueZonesMap.has(z.zoneCode)) {
                 uniqueZonesMap.set(z.zoneCode, z);
               }
             });
             const uniqueZones = Array.from(uniqueZonesMap.values());
-            setFacilityZones(uniqueZones as FacilityZoneItem[]);
-            if (uniqueZones.length > 0) {
-              setSelectedZoneId(uniqueZones[0].id);
+            setFacilityZones(uniqueZones);
+            const preferredZone =
+              uniqueZones.find((z) => z.zoneCode.includes('PROVINCE-DISPATCH') || z.zoneType === 'SHIPPING') ||
+              uniqueZones[0];
+            if (preferredZone) {
+              setActiveExplorerZone(preferredZone.zoneCode);
             }
           }
         }
@@ -423,100 +348,82 @@ export const ZoneSortingTab: React.FC = () => {
         fetchSortingHistory(facilityId);
         fetchZoneTotes(facilityId);
       } catch {
-        console.log('Sử dụng danh sách Zone mặc định của bưu cục.');
         fetchSortingHistory();
         fetchZoneTotes();
       }
     };
     initZoneSortingData();
-  }, []);
+  }, [fetchSortingHistory, fetchZoneTotes]);
 
-  // Continuous Camera Frame Decoder
+  // Listen to Socket.IO `warehouse:frozen_crate_alert` for overdue FROZEN crates
   useEffect(() => {
-    if (!isCameraActive) return;
+    const token = localStorage.getItem('token');
+    const socketBaseUrl = CONFIG.API_BASE_URL.replace(/\/api\/v1\/?$/, '');
+    let socket: Socket | null = null;
 
-    let intervalId: any;
-    let detector: any = null;
+    try {
+      socket = io(socketBaseUrl, {
+        auth: token ? { token } : undefined,
+        transports: ['websocket', 'polling'],
+      });
 
-    if ('BarcodeDetector' in window) {
-      try {
-        detector = new (window as any).BarcodeDetector({
-          formats: ['qr_code', 'code_128', 'code_39', 'ean_13', 'upc_a', 'data_matrix', 'pdf417'],
+      socket.on('warehouse:frozen_crate_alert', (payload: any) => {
+        const facFilter = currentFacilityIdRef.current;
+        if (payload?.facilityId && facFilter && payload.facilityId !== facFilter) {
+          return;
+        }
+        const incomingAlerts: FrozenToastItem[] = Array.isArray(payload?.alerts) ? payload.alerts : [];
+        if (incomingAlerts.length === 0) return;
+
+        playScanTone('exception');
+        setFrozenToasts((prev) => {
+          const map = new Map(prev.map((item) => [item.toteCode, item]));
+          for (const al of incomingAlerts) {
+            map.set(al.toteCode, al);
+          }
+          return Array.from(map.values());
         });
-      } catch (e) {
-        console.log('BarcodeDetector format error:', e);
-      }
+        fetchZoneTotes();
+      });
+    } catch (err) {
+      console.error('Không thể kết nối Socket cảnh báo sọt lạnh:', err);
     }
 
-    const canvasElement = document.createElement('canvas');
-    const canvasCtx = canvasElement.getContext('2d', { willReadFrequently: true });
-
-    const processFrame = async () => {
-      try {
-        if (!videoRef.current || videoRef.current.readyState < 2) return;
-
-        const video = videoRef.current;
-        const width = video.videoWidth;
-        const height = video.videoHeight;
-        if (!width || !height || width <= 0 || height <= 0) return;
-
-        let detectedValue = '';
-
-        if (canvasCtx) {
-          canvasElement.width = width;
-          canvasElement.height = height;
-          canvasCtx.drawImage(video, 0, 0, width, height);
-
-          const imageData = canvasCtx.getImageData(0, 0, width, height);
-          if (imageData && imageData.data && imageData.data.length > 0) {
-            const qrCode = jsQR(imageData.data, imageData.width, imageData.height, {
-              inversionAttempts: 'dontInvert',
-            });
-
-            if (qrCode && qrCode.data && qrCode.data.trim()) {
-              detectedValue = qrCode.data.trim();
-            }
+    // Periodic poll for frozen alerts so overdue OPEN crates show up reliably on tablets
+    const frozenPoll = setInterval(() => {
+      const facId = currentFacilityIdRef.current;
+      if (!facId) return;
+      const tk = localStorage.getItem('token');
+      fetch(`${CONFIG.API_BASE_URL}/orders/frozen-alerts?facilityId=${facId}`, {
+        headers: { ...(tk ? { Authorization: `Bearer ${tk}` } : {}) },
+      })
+        .then((r) => r.json())
+        .then((json) => {
+          if (json.success && Array.isArray(json.data?.alerts) && json.data.alerts.length > 0) {
+            fetchZoneTotes(facId);
           }
-        }
+        })
+        .catch(() => {});
+    }, 60000);
 
-        if (!detectedValue && detector) {
-          try {
-            const barcodes = await detector.detect(video).catch(() => []);
-            if (barcodes && barcodes.length > 0 && barcodes[0].rawValue) {
-              detectedValue = barcodes[0].rawValue.trim();
-            }
-          } catch { }
-        }
-
-        if (detectedValue) {
-          const now = Date.now();
-          if (detectedValue !== lastScannedCodeRef.current || now - lastScanTimeRef.current > 2500) {
-            console.log('🎉 LIVE SCANNER DECODED CODE:', detectedValue);
-            lastScannedCodeRef.current = detectedValue;
-            lastScanTimeRef.current = now;
-            handleLiveCameraScan(detectedValue);
-          }
-        }
-      } catch { }
-    };
-
-    intervalId = setInterval(processFrame, 150);
     return () => {
-      if (intervalId) clearInterval(intervalId);
+      clearInterval(frozenPoll);
+      if (socket) {
+        socket.off('warehouse:frozen_crate_alert');
+        socket.disconnect();
+      }
     };
-  }, [isCameraActive, facilityZones]);
+  }, [fetchZoneTotes]);
 
-  // Xử lý khi quét mã QR chuyến Lấy hàng (RT-...) -> mở & khóa đúng danh sách đơn của shipper đó
-  const handleRouteQrScan = async (routeCodeRaw: string) => {
+  // Handle Route QR scan (RT-...) for Pickup / Delivery Return handover
+  const handleRouteQrScan = useCallback(async (routeCodeRaw: string) => {
     const upperRouteCode = routeCodeRaw.trim().toUpperCase();
     try {
       const token = localStorage.getItem('token');
       const res = await fetch(`${CONFIG.API_BASE_URL}/routes?status=IN_PROGRESS`, {
-        headers: {
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        },
+        headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}) },
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (res.ok && data.success && Array.isArray(data.data)) {
         const activePickup = extractActivePickupRoutes(data.data);
         setPickupRoutes(activePickup);
@@ -526,515 +433,359 @@ export const ZoneSortingTab: React.FC = () => {
         if (matched) {
           if (
             matched.startFacilityId &&
-            currentFacilityId &&
-            matched.startFacilityId !== currentFacilityId
+            currentFacilityIdRef.current &&
+            matched.startFacilityId !== currentFacilityIdRef.current
           ) {
+            playScanTone('error');
             setSuccessMsg(null);
-            setError(
-              `Cảnh báo sai bưu cục! Chuyến [${matched.routeCode}] của tài xế ${matched.driverName} KHÔNG thuộc bưu cục hiện tại.`
-            );
+            setSuccessWarnings([]);
+            setError(`Chuyến ${matched.routeCode} không thuộc bưu cục này.`);
+            setErrorDetails(null);
             return;
           }
-          setScannedPackageInfo(null);
+          playScanTone('success');
           setScanCode('');
           handleToggleLockHandoverRoute(matched);
           setPickupRefreshKey((k) => k + 1);
           return;
         }
       }
+      playScanTone('error');
       setSuccessMsg(null);
-      setError(
-        `Không tìm thấy chuyến lấy hàng / hoàn kho [${upperRouteCode}] đang ở trạng thái bàn giao (IN_PROGRESS) tại bưu cục.`
-      );
-    } catch (err: any) {
-      setError(err.message || `Lỗi khi tra cứu chuyến [${upperRouteCode}]`);
+      setSuccessWarnings([]);
+      setError(`Không tìm thấy chuyến ${upperRouteCode} đang bàn giao tại bưu cục.`);
+      setErrorDetails(null);
+    } catch {
+      playScanTone('error');
+      setError(WAREHOUSE_CONNECTION_ERROR_MSG);
+      setErrorDetails(null);
     }
-  };
+  }, []);
 
-  // Kiểm tra bảo vệ chéo shipper / đơn chưa lấy / hoàn kho giao thất bại trước khi cho phép nhập kho
-  const getPickupHandoverGuardError = (orderData: any): string | null => {
-    const orderStatus = String(orderData?.status || '').toUpperCase();
-    const pickupType = String(orderData?.pickupType || '').toUpperCase();
-    const orderId = String(orderData?.id || '');
-    const orderCode = String(orderData?.orderCode || '');
-
-    const lockedId = lockedHandoverRouteIdRef.current;
-    const lockedRoute = lockedId
-      ? pickupRoutesRef.current.find((r) => r.id === lockedId)
-      : undefined;
-
-    // 1. Trường hợp đang mở phiên đối soát HOÀN KHO CHUYẾN GIAO HÀNG (DELIVERY_RETURN)
-    if (lockedRoute && lockedRoute.mode === 'DELIVERY_RETURN') {
-      const belongsToLockedDelivery = lockedRoute.allStopsRaw.some((s: any) => {
-        const pkgOrder = s.shipment?.shipmentPackages?.[0]?.package?.order;
-        return (
-          (s.order?.id && s.order.id === orderId) ||
-          (s.orderId && s.orderId === orderId) ||
-          (pkgOrder?.id && pkgOrder.id === orderId) ||
-          (s.order?.orderCode && s.order.orderCode === orderCode) ||
-          (pkgOrder?.orderCode && pkgOrder.orderCode === orderCode)
-        );
-      });
-      if (!belongsToLockedDelivery) {
-        return `Bưu kiện [${orderCode}] không nằm trong chuyến giao hàng [${lockedRoute.routeCode}] đang khóa đối soát hoàn kho. Hãy bấm "Đóng phiên đối soát" nếu muốn phân loại đơn khác.`;
+  /**
+   * Authoritative 1-step backend scan handler (used by BOTH Live Camera AND Manual Desk Scanner).
+   * Zero client-side zone/tote calculation — backend owns zone matching, crate selection, and exceptions.
+   */
+  const executeAuthoritativeScan = useCallback(
+    async (rawCode: string, fromCamera: boolean = false) => {
+      const cleanCode = rawCode.trim();
+      if (!cleanCode) {
+        setError('Vui lòng quét hoặc nhập mã bưu kiện.');
+        setErrorDetails(null);
+        return;
       }
-      if (
-        orderStatus === 'DELIVERED' ||
-        orderStatus === 'COMPLETED' ||
-        lockedRoute.exemptOrders.some((o) => o.orderId === orderId || o.orderCode === orderCode)
-      ) {
-        return `Đơn [${orderCode}] đã giao thành công cho khách (hoặc đã hủy), KHÔNG thuộc danh sách kiện cần hoàn kho của chuyến [${lockedRoute.routeCode}]!`;
-      }
-      if (
-        lockedRoute.handedOverOrders.some((o) => o.orderId === orderId || o.orderCode === orderCode)
-      ) {
-        return `Bưu kiện [${orderCode}] đã được quét nhận lại vào kho trước đó!`;
-      }
-      return null;
-    }
-
-    // 2. Trường hợp CHƯA mở phiên đối soát (hoặc đang mở chuyến khác) nhưng quét vào kiện hoàn kho (DELIVERY_FAILED hoặc dừng sự cố) đang trên xe tài xế
-    const matchingDeliveryReturnRoute = pickupRoutesRef.current.find(
-      (r) =>
-        r.mode === 'DELIVERY_RETURN' &&
-        r.pendingOrders.some((o) => o.orderId === orderId || o.orderCode === orderCode)
-    );
-    if (matchingDeliveryReturnRoute) {
-      if (
-        matchingDeliveryReturnRoute.startFacilityId &&
-        currentFacilityId &&
-        matchingDeliveryReturnRoute.startFacilityId !== currentFacilityId
-      ) {
-        return `Cảnh báo sai bưu cục! Kiện hoàn [${orderCode}] thuộc chuyến giao hàng của bưu cục khác, KHÔNG thể quét nhận lại tại bưu cục hiện tại!`;
-      }
-      if (!lockedRoute || lockedRoute.id !== matchingDeliveryReturnRoute.id) {
-        return `Bưu kiện [${orderCode}] đang thuộc quyền quản lý hoàn kho của tài xế ${matchingDeliveryReturnRoute.driverName} (chuyến ${matchingDeliveryReturnRoute.routeCode}). Vui lòng quét mã QR chuyến trên app của tài xế khi về bưu cục để mở phiên nhận hàng hoàn trước khi quét kiện!`;
-      }
-    }
-
-    // 3. Trường hợp chuyến LẤY HÀNG (PICKUP) — chỉ đối chiếu các đơn cần bàn giao (bỏ qua stop đã FAILED ở chuyến cũ)
-    const matchingRoute = pickupRoutesRef.current.find(
-      (r) =>
-        r.mode !== 'DELIVERY_RETURN' &&
-        r.requiredOrders.some((o) => o.orderId === orderId || o.orderCode === orderCode)
-    );
-
-    const isUnpicked =
-      UNPICKED_BLOCKED_ORDER_STATUSES.has(orderStatus) ||
-      (pickupType === 'PICKUP' && PICKUP_WAITING_INITIAL_STATUSES.has(orderStatus));
-
-    if (isUnpicked) {
-      const routeDetail = matchingRoute
-        ? ` thuộc chuyến [${matchingRoute.routeCode}] (${matchingRoute.driverName})`
-        : '';
-      return `Không thể nhập kho đơn [${orderCode}]${routeDetail} vì trạng thái hiện tại là [${orderStatus}] — chưa được shipper xác nhận đã lấy hàng!`;
-    }
-
-    if (
-      matchingRoute &&
-      matchingRoute.startFacilityId &&
-      currentFacilityId &&
-      matchingRoute.startFacilityId !== currentFacilityId
-    ) {
-      return `Cảnh báo sai bưu cục! Bưu kiện [${orderCode}] thuộc chuyến lấy hàng của bưu cục khác, KHÔNG thể quét nhập tại bưu cục hiện tại!`;
-    }
-
-    if (
-      !matchingRoute &&
-      currentFacilityId &&
-      orderData?.originFacilityId &&
-      orderData.originFacilityId !== currentFacilityId &&
-      ['CREATED', 'READY_FOR_PICKUP', 'PICKED_UP'].includes(orderStatus)
-    ) {
-      return `Cảnh báo sai bưu cục! Đơn [${orderCode}] thuộc bưu cục gửi khác, không thể nhập kho ban đầu tại bưu cục hiện tại!`;
-    }
-
-    if (lockedRoute) {
-      const belongsToLocked = lockedRoute.requiredOrders.some(
-        (o) => o.orderId === orderId || o.orderCode === orderCode
-      );
-      if (!belongsToLocked) {
-        const exemptMatch = lockedRoute.exemptOrders.find(
-          (o) => o.orderId === orderId || o.orderCode === orderCode
-        );
-        if (exemptMatch) {
-          const exemptReason = isIncidentSkippedStop(exemptMatch.stopStatus, orderStatus)
-            ? 'đã được dừng sự cố và trả về kho điều phối lại'
-            : 'đã báo lấy thất bại/hủy';
-          return `Đơn [${orderCode}] ${exemptReason} trên chuyến [${lockedRoute.routeCode}] (không có hàng trên xe), không thể quét nhập kho cho chuyến này!`;
+      if (cleanCode.toUpperCase().startsWith('RT-')) {
+        setLoading(true);
+        try {
+          await handleRouteQrScan(cleanCode);
+        } finally {
+          setLoading(false);
         }
-        if (matchingRoute && matchingRoute.id !== lockedRoute.id) {
-          return `Cảnh báo nhầm shipper! Bưu kiện [${orderCode}] đang thuộc quyền quản lý của tài xế ${matchingRoute.driverName}, KHÔNG thuộc chuyến đang đối soát [${lockedRoute.routeCode}].`;
-        }
-        return `Bưu kiện [${orderCode}] không nằm trong chuyến [${lockedRoute.routeCode}] đang khóa đối soát. Hãy bấm "Đóng phiên đối soát" nếu muốn phân loại đơn khác.`;
+        return;
       }
-    } else if (matchingRoute && orderStatus === 'PICKED_UP') {
-      return `Bưu kiện [${orderCode}] đang thuộc quyền quản lý của tài xế ${matchingRoute.driverName}. Vui lòng quét mã QR chuyến trên app của tài xế khi về bưu cục để mở phiên bàn giao trước khi kiểm kiện!`;
-    }
 
-    return null;
-  };
+      if (!fromCamera) setLoading(true);
+      setError(null);
+      setErrorDetails(null);
+      setShowErrorDetails(false);
+      setSuccessMsg(null);
+      setSuccessWarnings([]);
+      setShowSuccessDetails(false);
 
-  // Live Camera Scan Auto-Save
-  const handleLiveCameraScan = async (codeToLookup: string) => {
-    const cleanCode = codeToLookup.trim();
-    if (!cleanCode) return;
+      try {
+        const token = localStorage.getItem('token');
+        const response = await fetch(`${CONFIG.API_BASE_URL}/orders/assign-zone`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          },
+          body: JSON.stringify({
+            code: cleanCode,
+            facilityId: currentFacilityIdRef.current || undefined,
+            ...(lockedHandoverRouteIdRef.current
+              ? { expectedRouteId: lockedHandoverRouteIdRef.current }
+              : {}),
+          }),
+        });
 
-    if (cleanCode.toUpperCase().startsWith('RT-')) {
-      await handleRouteQrScan(cleanCode);
-      return;
-    }
+        const res = await response.json().catch(() => ({}));
 
-    try {
-      const token = localStorage.getItem('token');
-      const headers = {
-        'Content-Type': 'application/json',
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      };
+        if (!response.ok || !res.success) {
+          const isPackingException = response.status === 422 || res.errorCode === 'PACKING_EXCEPTION';
+          playScanTone(isPackingException ? 'exception' : 'error');
 
-      const response = await fetch(`${CONFIG.API_BASE_URL}/orders/by-code/${encodeURIComponent(cleanCode)}`, { headers });
-      const res = await response.json();
-
-      if (response.ok && res.success) {
-        const orderData = res.data;
-        const guardError = getPickupHandoverGuardError(orderData);
-        if (guardError) {
-          setSuccessMsg(null);
-          setError(guardError);
+          const errMsg = res.message || WAREHOUSE_UNKNOWN_ERROR_MSG;
+          const detailsText =
+            typeof res.details === 'string' && res.details.trim()
+              ? res.details.trim()
+              : typeof res.data?.details === 'string' && res.data.details.trim()
+                ? res.data.details.trim()
+                : null;
+          setError(errMsg);
+          setErrorDetails(detailsText);
+          setShowErrorDetails(false);
+          setLastScanResult({
+            code: cleanCode,
+            feedbackKind: isPackingException ? 'exception' : 'error',
+            errorMessage: errMsg,
+            errorDetails: detailsText || undefined,
+            reasonCode: res.data?.reasonCode || res.errorCode,
+          });
+          if (isPackingException) {
+            setExceptionsRefreshKey((k) => k + 1);
+          }
           return;
         }
-        const currentFac = currentFacility;
-        const currentFacilityProvinceCode = currentFac?.provinceCode || currentFac?.province?.code || currentFac?.address?.wardRelation?.provinceCode || '';
-        const currentFacilityWardCode = currentFac?.address?.wardCode || currentFac?.address?.wardRelation?.code || '';
-        const currentFacilityIdVal = currentFac?.id || currentFacilityId;
 
-        const destWardCode = orderData.deliveryAddress?.wardCode || orderData.deliveryAddress?.wardRelation?.code || orderData.destinationFacility?.address?.wardCode || orderData.destinationFacility?.address?.wardRelation?.code;
-        const originWardCode = orderData.pickupAddress?.wardCode || orderData.pickupAddress?.wardRelation?.code || orderData.originFacility?.address?.wardCode || orderData.originFacility?.address?.wardRelation?.code;
+        const data = res.data || {};
+        const actualZoneCode = data.zoneCode || '';
+        const actualZoneName = data.zoneName || '';
+        const actualToteCode = data.toteCode || '';
+        const actualShortCode = data.shortCode || extractShortToteCode(actualToteCode);
+        const actualInstruction = data.instruction || `Bỏ vào sọt ${actualShortCode}.`;
+        const isAlready = Boolean(data.alreadyInCrate);
+        const warnings: string[] = Array.isArray(data.warnings) ? data.warnings : [];
 
-        const destProvinceCode = orderData.deliveryAddress?.wardRelation?.provinceCode || orderData.destinationFacility?.provinceCode || orderData.destinationFacility?.province?.code || orderData.destinationFacility?.address?.wardRelation?.provinceCode;
-        const originProvinceCode = orderData.pickupAddress?.wardRelation?.provinceCode || orderData.originFacility?.provinceCode || orderData.originFacility?.province?.code || orderData.originFacility?.address?.wardRelation?.provinceCode;
+        playScanTone(isAlready ? 'already' : 'success');
 
-        const destProvinceCodeName = orderData.deliveryAddress?.wardRelation?.province?.codeName || orderData.destinationFacility?.province?.codeName || orderData.destinationFacility?.address?.wardRelation?.province?.codeName;
-        const destRegionId = orderData.deliveryAddress?.wardRelation?.province?.administrativeRegionId || orderData.destinationFacility?.province?.administrativeRegionId || orderData.destinationFacility?.address?.wardRelation?.province?.administrativeRegionId;
-
-        // Bưu kiện giao cùng bưu cục (cùng bưu cục đích hoặc cùng xã/phường)
-        const isIntraWard = Boolean(
-          (orderData.destinationFacilityId && currentFacilityIdVal && orderData.destinationFacilityId === currentFacilityIdVal) ||
-          (currentFacilityWardCode && destWardCode && currentFacilityWardCode === destWardCode) ||
-          (originWardCode && destWardCode && originWardCode === destWardCode)
-        );
-
-        // Bưu kiện giao cùng tỉnh / thành phố với kho hiện tại
-        const isIntraProvince = Boolean(
-          (currentFacilityProvinceCode && destProvinceCode && currentFacilityProvinceCode === destProvinceCode) ||
-          (orderData.destinationFacility?.provinceCode && currentFacilityProvinceCode && orderData.destinationFacility.provinceCode === currentFacilityProvinceCode)
-        );
-        const destFacilityName = orderData.destinationFacility?.facilityName || 'Bưu cục đích';
-        const destProvinceName = orderData.deliveryAddress?.wardRelation?.province?.name || orderData.destinationFacility?.province?.name || orderData.destinationFacility?.provinceName || 'Tỉnh / TP đích';
-
-        // Domain Driven Matching using centralized resolveZoneClassification
-        const { targetZoneType, suggestedZoneName, instructionText } = resolveZoneClassification(
-          isIntraWard,
-          isIntraProvince,
-          destFacilityName,
-          destProvinceName
-        );
-
-        // Dynamic smart zone matching based on administrative hierarchy & facility tier
-        let matchedZone = matchFacilityZoneByAdminHierarchy(facilityZones, {
-          originWardCode,
-          destWardCode,
-          originProvinceCode,
-          destProvinceCode,
-          destProvinceCodeName,
-          destRegionId,
-          isIntraWard,
-          isIntraProvince,
-          destFacilityName,
-          destProvinceName,
-        });
-
-        if (!matchedZone) {
-          matchedZone = facilityZones.find((z) => z.zoneType === targetZoneType)
-            || facilityZones.find((z) => z.zoneType === 'SHIPPING' || z.zoneType === 'SORTING')
-            || facilityZones[0];
-        }
-
-        const targetZoneCode = matchedZone?.zoneCode || (targetZoneType === 'SHIPPING' ? 'ZONE-W-PROVINCE-DISPATCH' : 'ZONE-W-LOCAL');
-        const activeToteCode = getActiveToteCode(targetZoneCode);
-
-        setLiveScannedInfo({
+        setLastScanResult({
           code: cleanCode,
-          order: orderData,
-          suggestedZoneCode: targetZoneCode,
-          suggestedZoneName: matchedZone?.zoneName || suggestedZoneName,
-          instructionText,
-          toteCode: activeToteCode,
+          feedbackKind: isAlready ? 'already' : 'success',
+          zoneCode: actualZoneCode,
+          zoneName: actualZoneName,
+          toteCode: actualToteCode,
+          shortCode: actualShortCode,
+          storageType: data.storageType,
+          storageTypeLabel: data.storageTypeLabel,
+          instruction: actualInstruction,
+          placementOrder: data.placementOrder ?? null,
+          placeOnTop: Boolean(data.placeOnTop),
+          isNewCrate: Boolean(data.isNewCrate),
+          crateAutoSealed: Boolean(data.crateAutoSealed),
+          alreadyInCrate: isAlready,
+          warnings,
+          crateLoad: data.crateLoad || null,
         });
 
-        if (matchedZone) {
-          setSelectedZoneId(matchedZone.id);
-          const assignRes = await fetch(`${CONFIG.API_BASE_URL}/orders/assign-zone`, {
-            method: 'POST',
-            headers,
-            body: JSON.stringify({
-              code: cleanCode,
-              zoneId: matchedZone.id,
-              toteCode: activeToteCode,
-              ...(lockedHandoverRouteIdRef.current
-                ? { expectedRouteId: lockedHandoverRouteIdRef.current }
-                : {}),
-            }),
-          });
-          const assignJson = await assignRes.json();
-
-          if (!assignRes.ok || !assignJson.success) {
-            setSuccessMsg(null);
-            setError(assignJson.message || `Không thể nhập kho bưu kiện ${cleanCode}`);
-            return;
-          }
-
-          setError(null);
-          fetchSortingHistory();
-          fetchZoneTotes();
-          setPickupRefreshKey((k) => k + 1);
-
-          const handoverInfo = assignJson.data?.pickupHandover;
-          if (handoverInfo?.routeCompleted) {
-            setLockedHandoverRouteId(null);
-            lockedHandoverRouteIdRef.current = null;
-            setSuccessMsg(
-              `LIVE SCAN: Đã phân loại [${cleanCode}] vào ${targetZoneCode} (${activeToteCode}) và HOÀN TẤT BÀN GIAO đủ ${handoverInfo.handedOverCount}/${handoverInfo.requiredCount} kiện chuyến [${handoverInfo.routeCode}]!`
-            );
-            return;
-          }
-          if (handoverInfo) {
-            setSuccessMsg(
-              `LIVE SCAN: Đã nhập kho [${cleanCode}] vào ${targetZoneCode} (${activeToteCode}) — Tiến độ chuyến [${handoverInfo.routeCode}]: ${handoverInfo.handedOverCount}/${handoverInfo.requiredCount} kiện.`
-            );
-            return;
-          }
+        if (actualZoneCode) {
+          setActiveExplorerZone(actualZoneCode);
         }
 
-        setError(null);
-        setSuccessMsg(`LIVE SCAN: ĐÃ TỰ ĐỘNG LƯU BƯU KIỆN ${cleanCode} VÀO ${targetZoneCode} (SỌT: ${activeToteCode})!`);
-      }
-    } catch (err: any) {
-      console.error('Lỗi live scan:', err);
-    }
-  };
-
-  const performLookup = async (codeToLookup: string) => {
-    const cleanCode = codeToLookup.trim();
-    if (!cleanCode) {
-      setError('Vui lòng nhập hoặc quét mã Bưu kiện / Mã đơn hàng');
-      return;
-    }
-
-    if (cleanCode.toUpperCase().startsWith('RT-')) {
-      setLoading(true);
-      try {
-        await handleRouteQrScan(cleanCode);
-      } finally {
-        setLoading(false);
-      }
-      return;
-    }
-
-    setLoading(true);
-    setError(null);
-    setSuccessMsg(null);
-
-    try {
-      const token = localStorage.getItem('token');
-      const headers = {
-        'Content-Type': 'application/json',
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      };
-
-      const response = await fetch(`${CONFIG.API_BASE_URL}/orders/by-code/${encodeURIComponent(cleanCode)}`, { headers });
-      const res = await response.json();
-
-      if (response.ok && res.success) {
-        const orderData = res.data;
-        const guardError = getPickupHandoverGuardError(orderData);
-        if (guardError) {
-          setScannedPackageInfo(null);
-          throw new Error(guardError);
-        }
-        const currentFac = currentFacility;
-        const currentFacilityProvinceCode = currentFac?.provinceCode || currentFac?.province?.code || currentFac?.address?.wardRelation?.provinceCode || '';
-        const currentFacilityWardCode = currentFac?.address?.wardCode || currentFac?.address?.wardRelation?.code || '';
-        const currentFacilityIdVal = currentFac?.id || currentFacilityId;
-
-        const destWardCode = orderData.deliveryAddress?.wardCode || orderData.deliveryAddress?.wardRelation?.code || orderData.destinationFacility?.address?.wardCode || orderData.destinationFacility?.address?.wardRelation?.code;
-        const originWardCode = orderData.pickupAddress?.wardCode || orderData.pickupAddress?.wardRelation?.code || orderData.originFacility?.address?.wardCode || orderData.originFacility?.address?.wardRelation?.code;
-
-        const destProvinceCode = orderData.deliveryAddress?.wardRelation?.provinceCode || orderData.destinationFacility?.provinceCode || orderData.destinationFacility?.province?.code || orderData.destinationFacility?.address?.wardRelation?.provinceCode;
-        const originProvinceCode = orderData.pickupAddress?.wardRelation?.provinceCode || orderData.originFacility?.provinceCode || orderData.originFacility?.province?.code || orderData.originFacility?.address?.wardRelation?.provinceCode;
-
-        const destProvinceCodeName = orderData.deliveryAddress?.wardRelation?.province?.codeName || orderData.destinationFacility?.province?.codeName || orderData.destinationFacility?.address?.wardRelation?.province?.codeName;
-        const destRegionId = orderData.deliveryAddress?.wardRelation?.province?.administrativeRegionId || orderData.destinationFacility?.province?.administrativeRegionId || orderData.destinationFacility?.address?.wardRelation?.province?.administrativeRegionId;
-
-        // Bưu kiện giao cùng bưu cục (cùng bưu cục đích hoặc cùng xã/phường)
-        const isIntraWard = Boolean(
-          (orderData.destinationFacilityId && currentFacilityIdVal && orderData.destinationFacilityId === currentFacilityIdVal) ||
-          (currentFacilityWardCode && destWardCode && currentFacilityWardCode === destWardCode) ||
-          (originWardCode && destWardCode && originWardCode === destWardCode)
-        );
-
-        // Bưu kiện giao cùng tỉnh / thành phố với kho hiện tại
-        const isIntraProvince = Boolean(
-          (currentFacilityProvinceCode && destProvinceCode && currentFacilityProvinceCode === destProvinceCode) ||
-          (orderData.destinationFacility?.provinceCode && currentFacilityProvinceCode && orderData.destinationFacility.provinceCode === currentFacilityProvinceCode)
-        );
-        const destFacilityName = orderData.destinationFacility?.facilityName || 'Bưu cục đích';
-        const destProvinceName = orderData.deliveryAddress?.wardRelation?.province?.name || orderData.destinationFacility?.province?.name || orderData.destinationFacility?.provinceName || 'Tỉnh / TP đích';
-
-        const { targetZoneType, suggestedZoneName, instructionText } = resolveZoneClassification(
-          isIntraWard,
-          isIntraProvince,
-          destFacilityName,
-          destProvinceName
-        );
-
-        let matchedZone = matchFacilityZoneByAdminHierarchy(facilityZones, {
-          originWardCode,
-          destWardCode,
-          originProvinceCode,
-          destProvinceCode,
-          destProvinceCodeName,
-          destRegionId,
-          isIntraWard,
-          isIntraProvince,
-          destFacilityName,
-          destProvinceName,
-        });
-
-        if (!matchedZone) {
-          matchedZone = facilityZones.find((z) => z.zoneType === targetZoneType)
-            || facilityZones.find((z) => z.zoneType === 'SHIPPING' || z.zoneType === 'SORTING')
-            || facilityZones[0];
-        }
-
-        if (matchedZone) {
-          setSelectedZoneId(matchedZone.id);
-        }
-
-        const targetZoneCode = matchedZone?.zoneCode || (targetZoneType === 'SHIPPING' ? 'ZONE-W-PROVINCE-DISPATCH' : 'ZONE-W-LOCAL');
-
-        setIsEditingZone(false);
-        setScannedPackageInfo({
-          code: cleanCode,
-          order: orderData,
-          suggestedZoneCode: targetZoneCode,
-          suggestedZoneName: matchedZone?.zoneName || suggestedZoneName,
-          instructionText,
-        });
-
-        setSuccessMsg(`ĐÃ TRA CỨU THÔNG TIN BƯU KIỆN ${cleanCode}! Vui lòng kiểm tra gợi ý và bấm "LƯU VÀO KHO".`);
-      } else {
-        throw new Error(res.message || 'Không tìm thấy thông tin đơn hàng / bưu kiện');
-      }
-    } catch (err: any) {
-      console.error('Lỗi tra cứu bưu kiện phân loại:', err);
-      setError(err.message || 'Không tìm thấy thông tin bưu kiện để phân loại');
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleManualSearch = (e: React.FormEvent) => {
-    e.preventDefault();
-    performLookup(scanCode);
-  };
-
-  const handleConfirmAssign = async () => {
-    if (!scannedPackageInfo || !selectedZoneId) {
-      setError('Vui lòng chọn Zone kho để lưu bưu kiện');
-      return;
-    }
-
-    setLoading(true);
-    setError(null);
-    setSuccessMsg(null);
-
-    try {
-      const token = localStorage.getItem('token');
-      const targetZoneObj = facilityZones.find((z) => z.id === selectedZoneId);
-      const activeToteCode = targetZoneObj ? getActiveToteCode(targetZoneObj.zoneCode) : getActiveToteCode('ZONE-W-LOCAL');
-
-      const response = await fetch(`${CONFIG.API_BASE_URL}/orders/assign-zone`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({
-          code: scannedPackageInfo.code,
-          zoneId: selectedZoneId,
-          toteCode: activeToteCode,
-          ...(lockedHandoverRouteIdRef.current
-            ? { expectedRouteId: lockedHandoverRouteIdRef.current }
-            : {}),
-        }),
-      });
-
-      const res = await response.json();
-
-      if (response.ok && res.success) {
-        const handoverInfo = res.data?.pickupHandover;
+        const handoverInfo = data.pickupHandover;
+        setSuccessWarnings(warnings);
+        setShowSuccessDetails(false);
         if (handoverInfo?.routeCompleted) {
           setLockedHandoverRouteId(null);
           lockedHandoverRouteIdRef.current = null;
           setSuccessMsg(
-            `Đã lưu bưu kiện ${scannedPackageInfo.code} vào sọt [${activeToteCode}] và HOÀN TẤT BÀN GIAO đủ ${handoverInfo.handedOverCount}/${handoverInfo.requiredCount} kiện cho chuyến [${handoverInfo.routeCode}]!`
+            `${actualInstruction} Đã nhận đủ ${handoverInfo.handedOverCount}/${handoverInfo.requiredCount} kiện của chuyến ${handoverInfo.routeCode}.`
           );
         } else if (handoverInfo) {
           setSuccessMsg(
-            `Đã nhập kho & phân loại ${scannedPackageInfo.code} vào sọt [${activeToteCode}] — Tiến độ chuyến [${handoverInfo.routeCode}]: ${handoverInfo.handedOverCount}/${handoverInfo.requiredCount} kiện.`
+            `${actualInstruction} Chuyến ${handoverInfo.routeCode}: đã nhận ${handoverInfo.handedOverCount}/${handoverInfo.requiredCount} kiện.`
           );
+        } else if (data.crateAutoSealed) {
+          setSuccessMsg(`${actualInstruction} Sọt ${actualShortCode} đã đầy và được đóng tự động.`);
         } else {
-          setSuccessMsg(`THÀNH CÔNG: Bưu kiện ${scannedPackageInfo.code} đã được xếp vào sọt [${activeToteCode}]!`);
+          setSuccessMsg(actualInstruction);
         }
-        setScannedPackageInfo(null);
-        setScanCode('');
+
+        if (!fromCamera) {
+          setScanCode('');
+          scanInputRef.current?.focus();
+        }
         fetchSortingHistory();
         fetchZoneTotes();
         setPickupRefreshKey((k) => k + 1);
-      } else {
-        throw new Error(res.message || 'Không thể xác nhận phân loại vào Zone');
+      } catch {
+        playScanTone('error');
+        setError(WAREHOUSE_CONNECTION_ERROR_MSG);
+        setErrorDetails(null);
+        setLastScanResult({
+          code: cleanCode,
+          feedbackKind: 'error',
+          errorMessage: WAREHOUSE_CONNECTION_ERROR_MSG,
+        });
+      } finally {
+        if (!fromCamera) setLoading(false);
       }
-    } catch (err: any) {
-      setError(err.message || 'Không thể xác nhận phân loại vào Zone');
-    } finally {
-      setLoading(false);
+    },
+    [fetchSortingHistory, fetchZoneTotes, handleRouteQrScan]
+  );
+
+  // Continuous Camera Frame Decoder
+  useEffect(() => {
+    if (!isCameraActive) return;
+
+    let intervalId: ReturnType<typeof setInterval>;
+    let detector: any = null;
+
+    if ('BarcodeDetector' in window) {
+      try {
+        detector = new (window as any).BarcodeDetector({
+          formats: ['qr_code', 'code_128', 'code_39', 'ean_13', 'upc_a', 'data_matrix', 'pdf417'],
+        });
+      } catch {
+        // Fallback to jsQR
+      }
     }
+
+    const canvasElement = document.createElement('canvas');
+    const canvasCtx = canvasElement.getContext('2d', { willReadFrequently: true });
+
+    const processFrame = async () => {
+      try {
+        if (!videoRef.current || videoRef.current.readyState < 2) return;
+        const video = videoRef.current;
+        const width = video.videoWidth;
+        const height = video.videoHeight;
+        if (!width || !height) return;
+
+        let detectedValue = '';
+
+        if (canvasCtx) {
+          canvasElement.width = width;
+          canvasElement.height = height;
+          canvasCtx.drawImage(video, 0, 0, width, height);
+          const imageData = canvasCtx.getImageData(0, 0, width, height);
+          const qrCode = jsQR(imageData.data, imageData.width, imageData.height, {
+            inversionAttempts: 'dontInvert',
+          });
+          if (qrCode?.data?.trim()) {
+            detectedValue = qrCode.data.trim();
+          }
+        }
+
+        if (!detectedValue && detector) {
+          const barcodes = await detector.detect(video).catch(() => []);
+          if (barcodes?.[0]?.rawValue) {
+            detectedValue = barcodes[0].rawValue.trim();
+          }
+        }
+
+        if (detectedValue) {
+          const now = Date.now();
+          if (detectedValue !== lastScannedCodeRef.current || now - lastScanTimeRef.current > 2500) {
+            lastScannedCodeRef.current = detectedValue;
+            lastScanTimeRef.current = now;
+            executeAuthoritativeScan(detectedValue, true);
+          }
+        }
+      } catch {
+        // Ignore single frame decode failures
+      }
+    };
+
+    intervalId = setInterval(processFrame, 150);
+    return () => clearInterval(intervalId);
+  }, [isCameraActive, executeAuthoritativeScan]);
+
+  const handleManualScanSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    executeAuthoritativeScan(scanCode, false);
   };
 
   return (
     <div className="space-y-6">
+      {/* Real-time Socket FROZEN Overdue Toast Banners */}
+      {frozenToasts.length > 0 && (
+        <div className="fixed bottom-4 right-4 z-50 max-w-md w-full space-y-2">
+          {frozenToasts.map((toast) => (
+            <div
+              key={toast.toteCode}
+              className="p-4 rounded-2xl bg-red-950 text-white border-2 border-red-400 shadow-2xl flex items-start gap-3 animate-pulse"
+            >
+              <Snowflake size={20} className="text-sky-300 shrink-0 mt-0.5" />
+              <div className="flex-1 text-xs space-y-1">
+                <div className="font-black text-red-200 tracking-wide">
+                  Sọt đông lạnh {toast.shortCode} mở quá lâu
+                </div>
+                <p className="text-white/95 leading-snug">{toast.message}</p>
+                <div className="flex items-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => handleOpenToteDetailModal(toast.toteCode)}
+                    className="px-2.5 py-1 bg-amber-400 hover:bg-amber-300 text-slate-950 font-black rounded-lg text-[11px] cursor-pointer"
+                  >
+                    Đóng sọt ngay
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setFrozenToasts((prev) => prev.filter((x) => x.toteCode !== toast.toteCode))}
+                    className="px-2 py-1 bg-white/10 hover:bg-white/20 text-white font-bold rounded-lg text-[11px] cursor-pointer"
+                  >
+                    Ẩn
+                  </button>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setFrozenToasts((prev) => prev.filter((x) => x.toteCode !== toast.toteCode))}
+                className="text-red-300 hover:text-white cursor-pointer"
+              >
+                <X size={16} />
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+
       {/* Header Banner */}
-      <div className="bg-slate-900 rounded-2xl p-6 text-white shadow-xl relative overflow-hidden border border-slate-800">
+      <div className="bg-slate-900 rounded-2xl p-5 md:p-6 text-white shadow-xl relative overflow-hidden border border-slate-800">
         <div className="absolute -right-6 -bottom-6 w-48 h-48 bg-amber-600/10 rounded-full blur-2xl"></div>
         <div className="relative z-10 flex flex-col md:flex-row justify-between md:items-center gap-4">
           <div>
             <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-amber-500/20 border border-amber-500/30 text-amber-400 text-xs font-bold uppercase tracking-wider mb-2">
               <Layers size={14} />
-              Nghiệp Vụ Phân Loại Bưu Kiện Vào Phân Khu Kho (Facility Zone)
+              Phân Loại Kiện & Sọt Theo Chuẩn (DL / DV / TH)
             </div>
-            <h2 className="text-2xl font-extrabold tracking-tight">Phân Loại Hàng Vào Zone Kho</h2>
+            <h2 className="text-xl md:text-2xl font-extrabold tracking-tight">
+              Quét Phân Loại Hàng Vào Sọt Kho
+            </h2>
             <p className="text-slate-400 text-xs mt-1">
-              Nhân viên kho quét mã bưu kiện ➔ Hệ thống tự động đề xuất <strong className="text-white">Khu Vực Phân Loại (Zone)</strong> thích hợp ➔ Bấm xác nhận phân loại vào kệ/sọt kho.
+              Quét mã kiện ➔ Hệ thống tự động chọn <strong className="text-white">Phân khu & Sọt DL / DV / TH</strong>, kiểm tra kích thước/cân nặng và tự đóng sọt khi đầy.
             </p>
           </div>
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-2.5">
             <button
+              type="button"
+              onClick={handleStartScanShift}
+              className={`px-3.5 py-2.5 rounded-xl text-xs font-bold transition flex items-center gap-1.5 border cursor-pointer ${
+                audioReady
+                  ? 'bg-emerald-950/70 hover:bg-emerald-900 text-emerald-300 border-emerald-500/40'
+                  : 'bg-sky-600 hover:bg-sky-500 text-white border-sky-400 shadow-sm'
+              }`}
+              title="Mở khóa âm thanh phản hồi khi quét mã bằng camera hoặc máy quét"
+            >
+              <Volume2 size={15} />
+              <span>{audioReady ? 'Âm thanh ca quét: Đã bật' : 'Bắt đầu ca quét'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowExceptionsSection((v) => !v)}
+              className={`px-3.5 py-2.5 rounded-xl text-xs font-bold transition flex items-center gap-2 border cursor-pointer ${
+                unresolvedExceptionsCount > 0
+                  ? 'bg-rose-600 hover:bg-rose-700 text-white border-rose-500'
+                  : 'bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-700'
+              }`}
+            >
+              <AlertTriangle size={15} />
+              <span>Ngoại lệ</span>
+              <span className="px-1.5 py-0.5 rounded-full text-[10px] font-black bg-black/30">
+                {unresolvedExceptionsCount}
+              </span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => (isCameraActive ? stopCamera() : startCamera())}
-              className={`px-4 py-2.5 rounded-xl text-xs font-bold transition flex items-center gap-2 border shadow-sm ${isCameraActive
-                ? 'bg-red-600 hover:bg-red-700 text-white border-red-500'
-                : 'bg-amber-500 hover:bg-amber-600 text-slate-950 border-amber-400'
-                }`}
+              className={`px-4 py-2.5 rounded-xl text-xs font-bold transition flex items-center gap-2 border shadow-sm cursor-pointer ${
+                isCameraActive
+                  ? 'bg-red-600 hover:bg-red-700 text-white border-red-500'
+                  : 'bg-amber-500 hover:bg-amber-600 text-slate-950 border-amber-400'
+              }`}
             >
               {isCameraActive ? <CameraOff size={16} /> : <Camera size={16} />}
               {isCameraActive ? 'Tắt Camera Quét' : 'Bật Camera Quét Live'}
@@ -1043,44 +794,18 @@ export const ZoneSortingTab: React.FC = () => {
         </div>
       </div>
 
-      {/* Sub-component 1: 4 Zone Cards & Active Tote Explorer */}
-      <ZoneToteExplorer
-        facilityZones={facilityZones}
-        activeExplorerZone={activeExplorerZone}
-        setActiveExplorerZone={setActiveExplorerZone}
-        zoneTotesData={zoneTotesData}
-        getActiveToteCode={getActiveToteCode}
-        fetchZoneTotes={() => fetchZoneTotes(currentFacilityId)}
-        handleOpenToteDetailModal={handleOpenToteDetailModal}
-        includeLoaded={includeLoaded}
-        onToggleIncludeLoaded={(val) => {
-          setIncludeLoaded(val);
-          fetchZoneTotes(currentFacilityId, val);
-        }}
-      />
-
-      {/* Sub-component 2: Scrollable Popup Modal for Tote Packages */}
-      <TotePackageDetailModal
-        selectedToteModal={selectedToteModal}
-        toteModalLoading={toteModalLoading}
-        onClose={() => setSelectedToteModal(null)}
-        onSealTote={handleSealAndOpenNewTote}
-      />
-
-      {/* Sub-component 3: Live Camera & Realtime Direction Board */}
+      {/* Live Camera & Giant Realtime Direction Board */}
       <LiveCameraSortingBoard
         isCameraActive={isCameraActive}
         stopCamera={stopCamera}
         videoRef={videoRef}
         streamRef={streamRef}
-        liveScannedInfo={liveScannedInfo}
-        scannedPackageInfo={scannedPackageInfo}
+        scanResult={lastScanResult}
         facilityZones={facilityZones}
-        getActiveToteCode={getActiveToteCode}
-        handleSealAndOpenNewTote={handleSealAndOpenNewTote}
+        handleSealTote={handleSealTote}
       />
 
-      {/* Sub-component 3.5: Đối soát bàn giao chuyến Lấy hàng (chỉ hiển thị sau khi quét QR RT-... của Shipper) */}
+      {/* Pickup / Delivery Return Handover Panel */}
       <PickupHandoverPanel
         refreshKey={pickupRefreshKey}
         lockedRouteId={lockedHandoverRouteId}
@@ -1098,152 +823,168 @@ export const ZoneSortingTab: React.FC = () => {
         }}
       />
 
-      {/* Alert Notification System */}
+      {/* Alert Banners */}
       {error && (
-        <div className="p-4 bg-red-50 border border-red-200 rounded-xl text-red-700 text-xs font-semibold flex items-center justify-between shadow-sm animate-fade-in">
-          <div className="flex items-center gap-2">
-            <AlertCircle size={16} className="text-red-500 shrink-0" />
-            <span>{error}</span>
+        <div className="p-4 bg-red-50 border border-red-200 rounded-xl text-red-800 text-xs space-y-2 shadow-sm animate-fade-in">
+          <div className="flex items-start justify-between gap-2">
+            <div className="flex items-start gap-2 font-semibold">
+              <AlertCircle size={16} className="text-red-500 shrink-0 mt-0.5" />
+              <span>{error}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setError(null);
+                setErrorDetails(null);
+              }}
+              className="text-red-400 hover:text-red-600 font-bold cursor-pointer shrink-0"
+            >
+              ✕
+            </button>
           </div>
-          <button onClick={() => setError(null)} className="text-red-400 hover:text-red-600 font-bold">
-            ✕
-          </button>
+          {errorDetails && (
+            <div className="pl-6">
+              <button
+                type="button"
+                onClick={() => setShowErrorDetails((v) => !v)}
+                className="inline-flex items-center gap-1 text-[11px] font-bold text-red-600 hover:text-red-800 cursor-pointer"
+              >
+                {showErrorDetails ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                Xem chi tiết
+              </button>
+              {showErrorDetails && (
+                <p className="mt-1.5 text-[11px] text-red-700 bg-white/80 p-2.5 rounded-lg border border-red-200 leading-relaxed">
+                  {errorDetails}
+                </p>
+              )}
+            </div>
+          )}
         </div>
       )}
 
       {successMsg && (
-        <div className="p-4 bg-emerald-50 border border-emerald-200 rounded-xl text-emerald-800 text-xs font-semibold flex items-center justify-between shadow-sm animate-fade-in">
-          <div className="flex items-center gap-2">
-            <CheckCircle2 size={16} className="text-emerald-600 shrink-0" />
-            <span>{successMsg}</span>
+        <div className="p-4 bg-emerald-50 border border-emerald-200 rounded-xl text-emerald-800 text-xs space-y-2 shadow-sm animate-fade-in">
+          <div className="flex items-start justify-between gap-2">
+            <div className="flex items-start gap-2 font-semibold">
+              <CheckCircle2 size={16} className="text-emerald-600 shrink-0 mt-0.5" />
+              <span>{successMsg}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setSuccessMsg(null);
+                setSuccessWarnings([]);
+              }}
+              className="text-emerald-500 hover:text-emerald-700 font-bold cursor-pointer shrink-0"
+            >
+              ✕
+            </button>
           </div>
-          <button onClick={() => setSuccessMsg(null)} className="text-emerald-500 hover:text-emerald-700 font-bold">
-            ✕
-          </button>
+          {successWarnings.length > 0 && (
+            <div className="pl-6">
+              <button
+                type="button"
+                onClick={() => setShowSuccessDetails((v) => !v)}
+                className="inline-flex items-center gap-1 text-[11px] font-bold text-amber-700 hover:text-amber-900 cursor-pointer"
+              >
+                {showSuccessDetails ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                Xem chi tiết ({successWarnings.length} lưu ý)
+              </button>
+              {showSuccessDetails && (
+                <div className="mt-1.5 p-2.5 bg-amber-50 border border-amber-200 rounded-lg text-amber-900 space-y-1">
+                  {successWarnings.map((w, i) => (
+                    <div key={i} className="flex items-start gap-1.5">
+                      <AlertTriangle size={13} className="text-amber-600 shrink-0 mt-0.5" />
+                      <span>{w}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
         </div>
       )}
 
-      {/* Manual Desk Search & History Split Panel */}
+      {/* Manual Desk Scanner + Big Result Card + History */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        {/* Manual Barcode Search Form (Left 2 cols) */}
         <div className="lg:col-span-2 space-y-6">
-          <div className="bg-white rounded-2xl p-6 border border-slate-200 shadow-sm space-y-4">
+          <div className="bg-white rounded-2xl p-5 md:p-6 border border-slate-200 shadow-sm space-y-4">
             <h3 className="font-extrabold text-slate-900 text-sm uppercase tracking-wider flex items-center gap-2 border-b border-slate-100 pb-3">
               <QrCode size={18} className="text-amber-600" />
-              Quét Barcode / Nhập Mã Bưu Kiện Cần Phân Loại:
+              Quét Barcode / Nhập Mã Bưu Kiện (Tự động xếp sọt 1 bước):
             </h3>
 
-            <form onSubmit={handleManualSearch} className="space-y-4">
-              <div className="relative">
+            <form onSubmit={handleManualScanSubmit} className="flex flex-col sm:flex-row gap-3">
+              <div className="relative flex-1">
                 <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-slate-400">
                   <QrCode size={20} />
                 </div>
                 <input
+                  ref={scanInputRef}
                   type="text"
                   value={scanCode}
                   onChange={(e) => setScanCode(e.target.value)}
-                  placeholder="Quét/nhập mã kiện (ORD-...) hoặc mã QR chuyến của Shipper (RT-...)..."
+                  placeholder="Quét/nhập mã kiện (ORD-...) hoặc mã QR chuyến Shipper (RT-...)..."
                   className="w-full pl-11 pr-4 py-3 bg-slate-50 border border-slate-200 rounded-xl font-mono text-sm focus:bg-white focus:outline-none focus:ring-2 focus:ring-amber-500/50 transition font-bold"
+                  autoFocus
                 />
               </div>
 
-              <div className="flex gap-3">
-                <button
-                  type="submit"
-                  disabled={loading || !scanCode.trim()}
-                  className="flex-1 py-3 bg-amber-500 hover:bg-amber-600 disabled:opacity-50 text-slate-950 font-bold text-xs rounded-xl shadow transition flex items-center justify-center gap-2 cursor-pointer"
-                >
-                  {loading ? <RefreshCw size={16} className="animate-spin" /> : <QrCode size={16} />}
-                  <span>TRA CỨU</span>
-                </button>
-
-                {scannedPackageInfo && (
-                  <button
-                    type="button"
-                    onClick={handleConfirmAssign}
-                    disabled={loading}
-                    className="flex-1 py-3 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-bold text-xs rounded-xl shadow transition flex items-center justify-center gap-2 cursor-pointer"
-                  >
-                    {loading ? <RefreshCw size={16} className="animate-spin" /> : <CheckCircle2 size={16} />}
-                    <span>LƯU</span>
-                  </button>
-                )}
-              </div>
+              <button
+                type="submit"
+                disabled={loading || !scanCode.trim()}
+                className="px-6 py-3 bg-amber-500 hover:bg-amber-600 disabled:opacity-50 text-slate-950 font-black text-xs rounded-xl shadow transition flex items-center justify-center gap-2 cursor-pointer shrink-0"
+              >
+                {loading ? <RefreshCw size={16} className="animate-spin" /> : <QrCode size={16} />}
+                <span>QUÉT & XẾP SỌT</span>
+              </button>
             </form>
 
-            {/* Manual Lookup Suggestion Result Box */}
-            {scannedPackageInfo && (
-              <div className="mt-4 p-5 bg-slate-900 rounded-2xl border border-slate-800 text-white space-y-4 animate-fade-in">
-                <div className="flex items-center justify-between border-b border-slate-800 pb-2">
-                  <span className="text-xs font-bold text-amber-400 uppercase tracking-wider flex items-center gap-1.5">
-                    <ShieldCheck size={16} />
-                    KẾT QUẢ GỢI Ý PHÂN LOẠI BAN ĐẦU
-                  </span>
-                  <span className="font-mono text-xs font-bold bg-slate-800 text-slate-300 px-2.5 py-1 rounded border border-slate-700">
-                    {scannedPackageInfo.code}
-                  </span>
-                </div>
-
-                <div className="p-4 bg-slate-950 rounded-xl border border-slate-800 space-y-2">
-                  <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">
-                    GỢI Ý ZONE KHO:
-                  </span>
-                  <h4 className="text-lg font-black text-amber-400 font-mono">
-                    {scannedPackageInfo.suggestedZoneCode} - {scannedPackageInfo.suggestedZoneName}
-                  </h4>
-                  <p className="text-xs text-slate-300 bg-slate-900 p-2.5 rounded-lg border border-slate-800">
-                    {scannedPackageInfo.instructionText}
-                  </p>
-                </div>
-
-                {/* Target Zone Selection & Active Tote Display */}
-                <div className="space-y-2 pt-2 border-t border-slate-800">
-                  <div className="flex items-center justify-between">
-                    <label className="text-xs font-bold text-slate-300">XÁC NHẬN / ĐỔI ZONE LƯU KHO:</label>
-                    <button
-                      type="button"
-                      onClick={() => setIsEditingZone(!isEditingZone)}
-                      className="text-[11px] text-amber-400 hover:underline flex items-center gap-1 font-bold"
-                    >
-                      <Edit3 size={13} />
-                      {isEditingZone ? 'Khóa chọn Zone' : 'Tùy chỉnh chọn Zone khác'}
-                    </button>
-                  </div>
-
-                  {isEditingZone ? (
-                    <select
-                      value={selectedZoneId}
-                      onChange={(e) => setSelectedZoneId(e.target.value)}
-                      className="w-full p-2.5 bg-slate-800 border border-slate-700 rounded-xl text-white font-mono text-xs focus:ring-2 focus:ring-amber-500 focus:outline-none"
-                    >
-                      {facilityZones.map((zone) => (
-                        <option key={zone.id} value={zone.id}>
-                          {zone.zoneCode} - {zone.zoneName}
-                        </option>
-                      ))}
-                    </select>
-                  ) : (
-                    <div className="p-3 bg-slate-800/80 rounded-xl border border-slate-700 flex items-center justify-between">
-                      <span className="font-mono text-xs font-bold text-amber-300">
-                        {facilityZones.find((z) => z.id === selectedZoneId)?.zoneCode || 'ZONE-W-LOCAL'}
-                      </span>
-                      <span className="text-[11px] font-mono font-extrabold text-blue-300 bg-blue-950/80 px-2.5 py-1 rounded border border-blue-500/40">
-                        🎒 Sọt: {getActiveToteCode(facilityZones.find((z) => z.id === selectedZoneId)?.zoneCode || 'ZONE-W-LOCAL')}
-                      </span>
-                    </div>
-                  )}
-                </div>
+            {/* Giant Result Card on Desk Screen (when Camera board is closed) */}
+            {!isCameraActive && lastScanResult && (
+              <div className="pt-2 animate-fade-in">
+                <ScanResultCard scanResult={lastScanResult} onSealTote={handleSealTote} compact />
               </div>
             )}
           </div>
         </div>
 
-        {/* Sub-component 4: Sorting History Panel (Right col) */}
-        <SortingHistoryPanel
-          sortingHistory={sortingHistory}
-          getActiveToteCode={getActiveToteCode}
-        />
+        {/* Right Column: Sorting History */}
+        <SortingHistoryPanel sortingHistory={sortingHistory} />
       </div>
+
+      {/* Zone & 3-Column DL / DV / TH Tote Explorer */}
+      <ZoneToteExplorer
+        facilityZones={facilityZones}
+        activeExplorerZone={activeExplorerZone}
+        setActiveExplorerZone={setActiveExplorerZone}
+        zoneTotesData={zoneTotesData}
+        fetchZoneTotes={() => fetchZoneTotes(currentFacilityId)}
+        handleOpenToteDetailModal={handleOpenToteDetailModal}
+        onSealTote={handleSealTote}
+        includeLoaded={includeLoaded}
+        onToggleIncludeLoaded={(val) => {
+          setIncludeLoaded(val);
+          fetchZoneTotes(currentFacilityId, val);
+        }}
+      />
+
+      {/* Packing Exceptions Panel */}
+      {showExceptionsSection && (
+        <PackingExceptionsPanel
+          facilityId={currentFacilityId || undefined}
+          refreshKey={exceptionsRefreshKey}
+          onUnresolvedCountChange={setUnresolvedExceptionsCount}
+        />
+      )}
+
+      {/* Tote Package Detail Modal */}
+      <TotePackageDetailModal
+        selectedToteModal={selectedToteModal}
+        toteModalLoading={toteModalLoading}
+        onClose={() => setSelectedToteModal(null)}
+        onSealTote={handleSealTote}
+      />
     </div>
   );
 };

@@ -73,6 +73,7 @@ router.get('/', shipmentController.getAll);
  *       404:
  *         description: Không tìm thấy vận đơn
  */
+router.get('/:id/load-summary', shipmentController.getLoadSummary);
 router.get('/:id', shipmentController.getById);
 
 /**

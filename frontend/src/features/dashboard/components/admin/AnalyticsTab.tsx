@@ -43,10 +43,20 @@ interface AnalyticsData {
     code: string;
     completed: number;
     distance: string;
-    rating: number;
+    rating: number | null;
     onTime: string;
   }>;
 }
+
+const toSafeNumber = (value: unknown, fallback: number = 0): number => {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : fallback;
+  if (value === null || value === undefined || value === '') return fallback;
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : fallback;
+};
+
+const formatNumberVN = (value: unknown, fallback: number = 0): string =>
+  toSafeNumber(value, fallback).toLocaleString('vi-VN');
 
 export const AnalyticsTab: React.FC = () => {
   const { token } = useAuth();
@@ -124,7 +134,7 @@ export const AnalyticsTab: React.FC = () => {
     ? data.revenueChartData
     : defaultWeeklyData;
 
-  const maxRevenue = Math.max(...revenueData.map(d => d.revenue), 0.01);
+  const maxRevenue = Math.max(...revenueData.map(d => toSafeNumber(d?.revenue, 0)), 0.01);
 
   const vrptwHourlyData: VrptwHourlyItem[] = (data as any)?.vrptwHourlyData && (data as any).vrptwHourlyData.length > 0
     ? (data as any).vrptwHourlyData
@@ -137,21 +147,26 @@ export const AnalyticsTab: React.FC = () => {
       { hour: '17:00 - 19:00', onTime: 100, total: 0 },
     ];
 
-  const topDrivers = data?.topDrivers || [];
+  const topDrivers = Array.isArray(data?.topDrivers) ? data.topDrivers : [];
 
-  const kpis: AnalyticsData['kpis'] = data?.kpis || {
-    totalRevenueVnd: 0,
-    previousRevenueVnd: 0,
-    revenueChangePercent: null,
-    routesCount: 0,
-    totalRevenueMillion: 0,
-    totalOrdersCount: 0,
-    completedOrdersCount: 0,
-    inProgressOrdersCount: 0,
-    failedOrdersCount: 0,
-    deliverySuccessRate: 0,
-    totalDistanceKm: 0,
-    vrptwOnTimeRate: 100,
+  const rawKpis = data?.kpis;
+  const parsedRevenueChange =
+    rawKpis?.revenueChangePercent === null || rawKpis?.revenueChangePercent === undefined
+      ? null
+      : toSafeNumber(rawKpis.revenueChangePercent, NaN);
+  const kpis: AnalyticsData['kpis'] = {
+    totalRevenueVnd: toSafeNumber(rawKpis?.totalRevenueVnd, 0),
+    previousRevenueVnd: toSafeNumber(rawKpis?.previousRevenueVnd, 0),
+    revenueChangePercent: parsedRevenueChange !== null && Number.isFinite(parsedRevenueChange) ? parsedRevenueChange : null,
+    routesCount: toSafeNumber(rawKpis?.routesCount, 0),
+    totalRevenueMillion: toSafeNumber(rawKpis?.totalRevenueMillion, 0),
+    totalOrdersCount: toSafeNumber(rawKpis?.totalOrdersCount, 0),
+    completedOrdersCount: toSafeNumber(rawKpis?.completedOrdersCount, 0),
+    inProgressOrdersCount: toSafeNumber(rawKpis?.inProgressOrdersCount, 0),
+    failedOrdersCount: toSafeNumber(rawKpis?.failedOrdersCount, 0),
+    deliverySuccessRate: toSafeNumber(rawKpis?.deliverySuccessRate, 0),
+    totalDistanceKm: toSafeNumber(rawKpis?.totalDistanceKm, 0),
+    vrptwOnTimeRate: rawKpis?.vrptwOnTimeRate != null ? toSafeNumber(rawKpis.vrptwOnTimeRate, 0) : 100,
   };
 
   return (
@@ -243,7 +258,7 @@ export const AnalyticsTab: React.FC = () => {
             <h3 className="text-2xl font-black tracking-tight text-white">
               {formatVND(kpis.totalRevenueVnd)}
             </h3>
-            {kpis.revenueChangePercent === null ? (
+            {kpis.revenueChangePercent == null ? (
               <div className="mt-2 text-[11px] text-slate-400 font-semibold">Chưa có dữ liệu kỳ trước để so sánh</div>
             ) : (
               <div
@@ -254,7 +269,7 @@ export const AnalyticsTab: React.FC = () => {
                 {kpis.revenueChangePercent >= 0 ? <ArrowUpRight size={14} /> : <ArrowDownRight size={14} />}
                 <span>
                   {kpis.revenueChangePercent >= 0 ? '+' : ''}
-                  {kpis.revenueChangePercent.toLocaleString('vi-VN')}% so với kỳ trước
+                  {formatNumberVN(kpis.revenueChangePercent)}% so với kỳ trước
                 </span>
               </div>
             )}
@@ -271,11 +286,11 @@ export const AnalyticsTab: React.FC = () => {
           </div>
           <div className="mt-3">
             <h3 className="text-2xl font-black text-slate-800">
-              {kpis.completedOrdersCount.toLocaleString('vi-VN')} Đơn
+              {formatNumberVN(kpis.completedOrdersCount)} Đơn
             </h3>
             <div className="flex items-center gap-1.5 mt-2 text-[11px] text-emerald-600 font-semibold">
               <span>
-                ✓ {kpis.deliverySuccessRate}% tổng đơn · {kpis.inProgressOrdersCount.toLocaleString('vi-VN')} đơn đang xử lý
+                ✓ {formatNumberVN(kpis.deliverySuccessRate)}% tổng đơn · {formatNumberVN(kpis.inProgressOrdersCount)} đơn đang xử lý
               </span>
             </div>
           </div>
@@ -291,12 +306,12 @@ export const AnalyticsTab: React.FC = () => {
           </div>
           <div className="mt-3">
             <h3 className="text-2xl font-black text-slate-800">
-              {kpis.totalDistanceKm.toLocaleString('vi-VN')} KM
+              {formatNumberVN(kpis.totalDistanceKm)} KM
             </h3>
             <div className="flex items-center gap-1.5 mt-2 text-[11px] text-blue-600 font-semibold">
               <RouteIcon size={12} />
               <span>
-                Trên <strong>{kpis.routesCount.toLocaleString('vi-VN')}</strong> tuyến đã lập
+                Trên <strong>{formatNumberVN(kpis.routesCount)}</strong> tuyến đã lập
               </span>
             </div>
           </div>
@@ -311,7 +326,7 @@ export const AnalyticsTab: React.FC = () => {
             </div>
           </div>
           <div className="mt-3">
-            <h3 className="text-2xl font-black text-slate-800">{kpis.vrptwOnTimeRate}%</h3>
+            <h3 className="text-2xl font-black text-slate-800">{formatNumberVN(kpis.vrptwOnTimeRate)}%</h3>
             <div className="flex items-center gap-1.5 mt-2 text-[11px] text-amber-600 font-semibold">
               <span>Trên các đơn đã kết thúc (giao xong / thất bại / hủy)</span>
             </div>
@@ -339,16 +354,19 @@ export const AnalyticsTab: React.FC = () => {
           {/* SVG/HTML Bar Chart Representation */}
           <div className="h-64 flex items-end justify-between gap-3 pt-6 pb-2 px-2 border-b border-gray-100">
             {revenueData.map((d, i) => {
-              const revHeight = d.revenue > 0 ? Math.min((d.revenue / maxRevenue) * 100, 100) : 0;
-              const costHeight = d.cost > 0 ? Math.min((d.cost / maxRevenue) * 100, 100) : 0;
+              const revVal = toSafeNumber(d?.revenue, 0);
+              const costVal = toSafeNumber(d?.cost, 0);
+              const ordersVal = toSafeNumber(d?.orders, 0);
+              const revHeight = revVal > 0 ? Math.min((revVal / maxRevenue) * 100, 100) : 0;
+              const costHeight = costVal > 0 ? Math.min((costVal / maxRevenue) * 100, 100) : 0;
 
               return (
                 <div key={i} className="flex-1 flex flex-col items-center gap-2 h-full justify-end group">
                   <div className="w-full flex justify-center items-end gap-1.5 h-full relative">
                     {/* Tooltip on hover */}
                     <div className="absolute -top-12 bg-slate-900 text-white text-[10px] py-1 px-2 rounded opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none z-10 whitespace-nowrap shadow-lg">
-                      <div>{d.label}: {d.revenue.toLocaleString('vi-VN')} Tr.đ</div>
-                      <div className="text-gray-300">Đơn hàng: {d.orders}</div>
+                      <div>{d?.label || '-'}: {formatNumberVN(revVal)} Tr.đ</div>
+                      <div className="text-gray-300">Đơn hàng: {formatNumberVN(ordersVal)}</div>
                     </div>
 
                     {/* Revenue Bar */}
@@ -405,14 +423,14 @@ export const AnalyticsTab: React.FC = () => {
 
           {/* Legend breakdown list */}
           <div className="space-y-2 pt-2 border-t border-gray-100">
-            {data?.orderStatusDistribution ? (
+            {Array.isArray(data?.orderStatusDistribution) && data.orderStatusDistribution.length > 0 ? (
               data.orderStatusDistribution.map((item, idx) => (
                 <div key={idx} className="flex justify-between items-center text-xs">
                   <div className="flex items-center gap-2">
-                    <span className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: item.color }}></span>
+                    <span className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: item.color || '#94A3B8' }}></span>
                     <span className="text-slate-600 font-medium">{item.label}</span>
                   </div>
-                  <span className="font-bold text-slate-800">{item.count.toLocaleString('vi-VN')} đơn</span>
+                  <span className="font-bold text-slate-800">{formatNumberVN(item?.count)} đơn</span>
                 </div>
               ))
             ) : (
@@ -422,21 +440,21 @@ export const AnalyticsTab: React.FC = () => {
                     <span className="w-2.5 h-2.5 rounded-full bg-emerald-500"></span>
                     <span className="text-slate-600 font-medium">Giao thành công</span>
                   </div>
-                  <span className="font-bold text-slate-800">{kpis.completedOrdersCount.toLocaleString('vi-VN')} đơn</span>
+                  <span className="font-bold text-slate-800">{formatNumberVN(kpis.completedOrdersCount)} đơn</span>
                 </div>
                 <div className="flex justify-between items-center text-xs">
                   <div className="flex items-center gap-2">
                     <span className="w-2.5 h-2.5 rounded-full bg-amber-500"></span>
                     <span className="text-slate-600 font-medium">Đang xử lý / Luân chuyển</span>
                   </div>
-                  <span className="font-bold text-slate-800">{kpis.inProgressOrdersCount.toLocaleString('vi-VN')} đơn</span>
+                  <span className="font-bold text-slate-800">{formatNumberVN(kpis.inProgressOrdersCount)} đơn</span>
                 </div>
                 <div className="flex justify-between items-center text-xs">
                   <div className="flex items-center gap-2">
                     <span className="w-2.5 h-2.5 rounded-full bg-red-500"></span>
                     <span className="text-slate-600 font-medium">Giao thất bại / Hủy</span>
                   </div>
-                  <span className="font-bold text-slate-800">{kpis.failedOrdersCount.toLocaleString('vi-VN')} đơn</span>
+                  <span className="font-bold text-slate-800">{formatNumberVN(kpis.failedOrdersCount)} đơn</span>
                 </div>
               </>
             )}

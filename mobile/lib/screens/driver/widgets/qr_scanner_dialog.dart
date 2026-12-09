@@ -1,9 +1,11 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_styles.dart';
 import '../../../services/driver_service.dart';
 import 'pulsing_scan_line.dart';
+import 'tote_detail_dialog.dart';
 
 class QrScannerDialog extends StatefulWidget {
   final Map<String, dynamic>? stop;
@@ -136,7 +138,9 @@ class _QrScannerDialogState extends State<QrScannerDialog> {
 
     final upperScanned = scannedValue.toUpperCase();
     final bool isOrderOrPackage = upperScanned.startsWith('ORD-') || upperScanned.startsWith('PKG-');
-    final bool isToteCode = upperScanned.startsWith('TOTE-') ||
+    final bool isStandardCrateCode = RegExp(r'-(DL|DV|TH)-\d{3,}$').hasMatch(upperScanned);
+    final bool isToteCode = isStandardCrateCode ||
+        upperScanned.startsWith('TOTE-') ||
         upperScanned.startsWith('TOT-') ||
         upperScanned.startsWith('ST-') ||
         upperScanned.startsWith('TB-') ||
@@ -147,8 +151,7 @@ class _QrScannerDialogState extends State<QrScannerDialog> {
       setState(() {
         _isProcessing = false;
         _isMatched = false;
-        _errorMessage = 'Mã [$scannedValue] là mã Bưu kiện / Đơn hàng đơn lẻ!\n\n'
-            'Tài xế xe tải trung chuyển (Linehaul) chỉ quét mã QR Sọt / Thùng hàng (Tote Bag) đã niêm phong.';
+        _errorMessage = 'Đây là mã đơn hàng, không phải mã sọt. Vui lòng quét mã QR trên sọt đã đóng.';
       });
       return;
     }
@@ -157,7 +160,7 @@ class _QrScannerDialogState extends State<QrScannerDialog> {
       setState(() {
         _isProcessing = false;
         _isMatched = false;
-        _errorMessage = 'Bạn là Shipper chặng cuối, không thể quét nhận Thùng hàng xe tải!';
+        _errorMessage = 'Tài xế giao nhận chặng cuối không quét mã sọt xe tải.';
       });
       return;
     }
@@ -173,73 +176,33 @@ class _QrScannerDialogState extends State<QrScannerDialog> {
 
       if (!mounted) return;
 
-      if (result != null) {
-        final routeId = result['routeId']?.toString() ?? '';
-        final routeCode = result['routeCode']?.toString() ?? '';
+      if (result.success) {
+        HapticFeedback.lightImpact();
 
-        if (routeId.isNotEmpty) {
-          widget.onRouteCodeUpdated(routeId);
-        } else if (routeCode.isNotEmpty) {
-          widget.onRouteCodeUpdated(routeCode);
+        if (result.routeId.isNotEmpty) {
+          widget.onRouteCodeUpdated(result.routeId);
+        } else if (result.routeCode.isNotEmpty) {
+          widget.onRouteCodeUpdated(result.routeCode);
         }
 
         widget.onRefreshRoutes();
 
-        Navigator.pop(context);
+        final navigator = Navigator.of(context);
+        final parentContext = navigator.context;
+        navigator.pop();
 
-        final bool consolidatedAdded = result['consolidatedAdded'] == true;
-        final String intermediateHubName = result['intermediateFacilityName']?.toString() ?? '';
-
-        showDialog(
-          context: context,
-          builder: (ctx) => AlertDialog(
-            backgroundColor: AppColors.pureWhite,
-            shape: RoundedRectangleBorder(borderRadius: AppStyles.roundedXl),
-            title: Row(
-              children: [
-                Icon(
-                  consolidatedAdded ? Icons.bolt : Icons.check_circle,
-                  color: consolidatedAdded ? const Color(0xFFB91C1C) : Colors.green,
-                  size: 28,
-                ),
-                const SizedBox(width: 8.0),
-                Expanded(
-                  child: Text(
-                    consolidatedAdded ? 'Tối Ưu Lộ Trình Tự Động!' : 'Nạp Thùng Hàng Thành Công',
-                    style: TextStyle(
-                      fontWeight: FontWeight.bold,
-                      fontSize: 15,
-                      color: consolidatedAdded ? const Color(0xFFB91C1C) : AppColors.deepOnyx,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-            content: Text(
-              consolidatedAdded
-                  ? 'Tải trọng xe hiện tại < 80% sức chứa.\n\n'
-                    'Hệ thống đã tự động điều phối thêm chặng dừng tại [$intermediateHubName] để ghé bốc thêm thùng hàng tiện đường!'
-                  : 'Thùng hàng [$scannedValue] đã được xác nhận bốc lên xe thành công.',
-              style: const TextStyle(fontSize: 13, height: 1.4),
-            ),
-            actions: [
-              ElevatedButton(
-                onPressed: () => Navigator.pop(ctx),
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: consolidatedAdded ? const Color(0xFFB91C1C) : AppColors.logisticsRed,
-                  foregroundColor: AppColors.pureWhite,
-                ),
-                child: const Text('Đã Hiểu'),
-              ),
-            ],
-          ),
-        );
+        if (parentContext.mounted) {
+          _showToteLoadSuccessDialog(parentContext, scannedValue, result);
+        }
       } else {
+        HapticFeedback.heavyImpact();
         setState(() {
           _isProcessing = false;
           _isMatched = false;
-          _errorMessage = 'Không tìm thấy Sọt Hàng [$scannedValue] trong CSDL hoặc sọt chưa sẵn sàng nạp lên xe tải!';
+          _errorMessage = result.message;
         });
+
+        _showToteLoadBlockedDialog(context, scannedValue, result);
       }
       return;
     }
@@ -320,7 +283,7 @@ class _QrScannerDialogState extends State<QrScannerDialog> {
             if (mounted) {
               setState(() {
                 _isProcessing = false;
-                _errorMessage = 'Không thể nhận chuyến xe [$routeToStart]. Vui lòng thử lại!';
+                _errorMessage = 'Chưa nhận được chuyến $routeToStart. Vui lòng thử lại.';
               });
             }
             return;
@@ -339,7 +302,7 @@ class _QrScannerDialogState extends State<QrScannerDialog> {
               backgroundColor: AppColors.pureWhite,
               shape: RoundedRectangleBorder(borderRadius: AppStyles.roundedXl),
               title: const Text(
-                'Nhận Chuyến Xe Thành Công',
+                'Đã nhận chuyến xe',
                 style: TextStyle(
                   color: Color(0xFF15803D),
                   fontWeight: FontWeight.bold,
@@ -347,7 +310,7 @@ class _QrScannerDialogState extends State<QrScannerDialog> {
                 ),
               ),
               content: Text(
-                'Đã nhận chuyến xe [$routeToStart] thành công! Sẵn sàng khởi hành.',
+                'Đã nhận chuyến $routeToStart. Sẵn sàng khởi hành.',
                 style: const TextStyle(
                   color: AppColors.deepOnyx,
                   fontSize: 14,
@@ -385,7 +348,7 @@ class _QrScannerDialogState extends State<QrScannerDialog> {
       setState(() {
         _isProcessing = false;
         _isMatched = false;
-        _errorMessage = 'Mã QR [$scannedValue] không trùng khớp với đơn hàng cần xử lý!\n\nCần quét: $targetCode';
+        _errorMessage = 'Mã vừa quét không khớp với đơn cần xử lý. Cần quét mã $targetCode.';
       });
     }
   }
@@ -802,6 +765,401 @@ class _QrScannerDialogState extends State<QrScannerDialog> {
           ),
         ),
       ),
+    );
+  }
+
+  Color _storageTypeColor(String storageType) {
+    switch (storageType.toUpperCase()) {
+      case 'FROZEN':
+        return const Color(0xFF0284C7); // Blue (DL)
+      case 'FRAGILE':
+        return const Color(0xFFEA580C); // Orange (DV)
+      default:
+        return const Color(0xFF475569); // Slate Grey (TH)
+    }
+  }
+
+  String _blockedDialogTitle(ToteLoadResult result) {
+    if (result.isNetworkOrTimeout) {
+      return 'Không kết nối được máy chủ';
+    }
+    return 'Chưa bốc được sọt';
+  }
+
+  String? _extractLoadingHintForTote(ToteLoadResult result, String scannedCode) {
+    final orderList = result.suggestedLoadingOrder;
+    if (orderList.isEmpty) return null;
+
+    final upperCode = scannedCode.trim().toUpperCase();
+    final upperShort = result.shortCode.trim().toUpperCase();
+    for (final item in orderList) {
+      final itemCode = (item['toteCode'] ?? '').toString().trim().toUpperCase();
+      final itemShort = (item['shortCode'] ?? '').toString().trim().toUpperCase();
+      if (itemCode == upperCode || (upperShort.isNotEmpty && itemShort == upperShort)) {
+        final seq = item['loadSequence']?.toString() ?? '';
+        final hint = item['positionHint']?.toString() ?? '';
+        if (hint.isNotEmpty) {
+          return seq.isNotEmpty ? 'Vị trí xếp (#$seq): $hint' : hint;
+        }
+      }
+    }
+    return null;
+  }
+
+  void _showToteLoadSuccessDialog(
+    BuildContext dialogContext,
+    String scannedValue,
+    ToteLoadResult result,
+  ) {
+    final String shortCode = result.shortCode.isNotEmpty
+        ? result.shortCode
+        : ToteLoadResult.extractShortCode(scannedValue);
+    final String storageType = result.storageType;
+    final String storageLabel = result.storageTypeLabel;
+    final Color typeColor = _storageTypeColor(storageType);
+    final Map<String, dynamic>? metrics = result.loadMetrics;
+    final List<String> warnings = result.warnings;
+    final String? loadingHint = _extractLoadingHintForTote(result, scannedValue);
+
+    showDialog(
+      context: dialogContext,
+      builder: (ctx) {
+        bool showWarnings = false;
+        return StatefulBuilder(
+          builder: (ctx, setDialogState) => AlertDialog(
+            backgroundColor: AppColors.pureWhite,
+            shape: RoundedRectangleBorder(borderRadius: AppStyles.roundedXl),
+            title: Row(
+              children: [
+                Icon(
+                  result.consolidatedAdded ? Icons.bolt : Icons.check_circle,
+                  color: result.consolidatedAdded ? const Color(0xFFB91C1C) : const Color(0xFF16A34A),
+                  size: 26,
+                ),
+                const SizedBox(width: 8.0),
+                Expanded(
+                  child: Text(
+                    result.consolidatedAdded ? 'Đã cập nhật lộ trình' : 'Đã bốc sọt',
+                    style: TextStyle(
+                      fontWeight: FontWeight.bold,
+                      fontSize: 16,
+                      color: result.consolidatedAdded ? const Color(0xFFB91C1C) : AppColors.deepOnyx,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  // Short code + color-coded storage type badge (DL blue / DV orange / TH grey)
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                    decoration: BoxDecoration(
+                      color: typeColor.withValues(alpha: 0.1),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: typeColor, width: 1.5),
+                    ),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Expanded(
+                          child: Text(
+                            shortCode,
+                            style: TextStyle(
+                              fontFamily: 'monospace',
+                              fontSize: 22,
+                              fontWeight: FontWeight.w900,
+                              color: typeColor,
+                            ),
+                          ),
+                        ),
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                          decoration: BoxDecoration(
+                            color: typeColor,
+                            borderRadius: BorderRadius.circular(20),
+                          ),
+                          child: Text(
+                            storageLabel,
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 11,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+
+                  // Truck Load Progress Bars (weight % + kg AND volume % + m³)
+                  if (metrics != null) ...[
+                    TruckLoadMetricsView(
+                      evaluation: metrics,
+                      weightTitlePrefix: 'Xe đạt',
+                      showBorderCard: false,
+                    ),
+                    const SizedBox(height: 10),
+                  ],
+
+                  // Loading position hint
+                  if (loadingHint != null) ...[
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFF1F5F9),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: const Color(0xFFCBD5E1)),
+                      ),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Icon(Icons.layers_outlined, size: 16, color: Color(0xFF334155)),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              loadingHint,
+                              style: const TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                                color: Color(0xFF1E293B),
+                                height: 1.3,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                  ],
+
+                  if (result.consolidatedAdded && result.intermediateFacilityName.isNotEmpty) ...[
+                    Text(
+                      'Đã thêm điểm ghé ${result.intermediateFacilityName} để gom thêm sọt tiện đường.',
+                      style: const TextStyle(
+                        fontSize: 12,
+                        color: Color(0xFFB91C1C),
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                  ] else ...[
+                    Text(
+                      result.message,
+                      style: const TextStyle(fontSize: 12.5, height: 1.4, color: AppColors.deepOnyx),
+                    ),
+                  ],
+
+                  // Collapsible secondary warnings (closed by default)
+                  if (warnings.isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    InkWell(
+                      onTap: () => setDialogState(() => showWarnings = !showWarnings),
+                      borderRadius: BorderRadius.circular(8),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 4),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(
+                              showWarnings ? Icons.expand_more : Icons.chevron_right,
+                              size: 16,
+                              color: const Color(0xFFB45309),
+                            ),
+                            const SizedBox(width: 2),
+                            Text(
+                              'Xem chi tiết (${warnings.length} lưu ý)',
+                              style: const TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.bold,
+                                color: Color(0xFFB45309),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    if (showWarnings)
+                      Container(
+                        width: double.infinity,
+                        margin: const EdgeInsets.only(top: 4),
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFFFFBEB),
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: const Color(0xFFF59E0B), width: 1.0),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: warnings
+                              .map(
+                                (w) => Padding(
+                                  padding: const EdgeInsets.only(bottom: 4),
+                                  child: Row(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      const Icon(
+                                        Icons.warning_amber_rounded,
+                                        size: 15,
+                                        color: Color(0xFFD97706),
+                                      ),
+                                      const SizedBox(width: 6),
+                                      Expanded(
+                                        child: Text(
+                                          w,
+                                          style: const TextStyle(
+                                            fontSize: 12,
+                                            fontWeight: FontWeight.w600,
+                                            color: Color(0xFF92400E),
+                                            height: 1.35,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              )
+                              .toList(),
+                        ),
+                      ),
+                  ],
+                ],
+              ),
+            ),
+            actions: [
+              ElevatedButton(
+                onPressed: () => Navigator.pop(ctx),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor:
+                      result.consolidatedAdded ? const Color(0xFFB91C1C) : const Color(0xFF15803D),
+                  foregroundColor: AppColors.pureWhite,
+                ),
+                child: const Text('Đã hiểu', style: TextStyle(fontWeight: FontWeight.bold)),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  void _showToteLoadBlockedDialog(
+    BuildContext dialogContext,
+    String scannedValue,
+    ToteLoadResult result,
+  ) {
+    final title = _blockedDialogTitle(result);
+    final hasDetails = result.details != null && result.details!.trim().isNotEmpty;
+
+    showDialog(
+      context: dialogContext,
+      builder: (ctx) {
+        bool showDetails = false;
+        return StatefulBuilder(
+          builder: (ctx, setDialogState) => AlertDialog(
+            backgroundColor: const Color(0xFFFEF2F2),
+            shape: RoundedRectangleBorder(
+              borderRadius: AppStyles.roundedXl,
+              side: const BorderSide(color: Color(0xFFDC2626), width: 1.8),
+            ),
+            title: Row(
+              children: [
+                const Icon(Icons.block_rounded, color: Color(0xFFDC2626), size: 26),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    title,
+                    style: const TextStyle(
+                      color: Color(0xFF991B1B),
+                      fontWeight: FontWeight.w900,
+                      fontSize: 16,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  result.message,
+                  style: const TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w600,
+                    color: Color(0xFF7F1D1D),
+                    height: 1.4,
+                  ),
+                ),
+                if (hasDetails) ...[
+                  const SizedBox(height: 8),
+                  InkWell(
+                    onTap: () => setDialogState(() => showDetails = !showDetails),
+                    borderRadius: BorderRadius.circular(6),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 4),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            showDetails ? Icons.expand_more : Icons.chevron_right,
+                            size: 16,
+                            color: const Color(0xFF991B1B),
+                          ),
+                          const SizedBox(width: 2),
+                          const Text(
+                            'Xem chi tiết',
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.bold,
+                              color: Color(0xFF991B1B),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  if (showDetails)
+                    Container(
+                      width: double.infinity,
+                      margin: const EdgeInsets.only(top: 4),
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFFEE2E2),
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: const Color(0xFFFCA5A5)),
+                      ),
+                      child: Text(
+                        result.details!,
+                        style: const TextStyle(
+                          fontSize: 12,
+                          color: Color(0xFF7F1D1D),
+                          height: 1.35,
+                        ),
+                      ),
+                    ),
+                ],
+              ],
+            ),
+            actions: [
+              ElevatedButton(
+                onPressed: () => Navigator.pop(ctx),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: const Color(0xFFDC2626),
+                  foregroundColor: Colors.white,
+                ),
+                child: const Text('Đóng', style: TextStyle(fontWeight: FontWeight.bold)),
+              ),
+            ],
+          ),
+        );
+      },
     );
   }
 }

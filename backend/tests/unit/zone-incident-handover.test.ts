@@ -62,6 +62,15 @@ function createZoneScanHarness(params: {
     package: {
       id: 'pkg-1',
       packageCode: 'PKG-ord-1',
+      weight: 2,
+      length: 20,
+      width: 15,
+      height: 10,
+      isFragile: false,
+      temperatureRequirement: null,
+      storageType: null,
+      keepUpright: false,
+      placeOnTop: false,
       shipmentPackages: [{ shipmentId: 'sh-1' }],
     },
   };
@@ -74,9 +83,19 @@ function createZoneScanHarness(params: {
 
   const tx: any = {
     $executeRaw: async (strings: TemplateStringsArray, ...values: any[]) => {
-      events.push(`lock:${values[0]}`);
-      lockCalledWithRoute = String(values[0] || '');
+      const lockKey = String(values[0] || '');
+      events.push(`lock:${lockKey}`);
+      if (lockKey.startsWith('route:')) {
+        lockCalledWithRoute = lockKey;
+      }
       return 1;
+    },
+    $queryRaw: async (strings: TemplateStringsArray) => {
+      const sql = strings.join(' ');
+      if (sql.includes('tote_code_counters')) {
+        return [{ last_seq: 1 }];
+      }
+      return [];
     },
     route: {
       findFirst: async () => ({
@@ -139,10 +158,15 @@ function createZoneScanHarness(params: {
     },
     toteBag: {
       upsert: async () => ({ id: 'tote-1' }),
+      findMany: async () => [],
+      create: async ({ data }: any) => ({ id: 'tote-1', ...data }),
+      update: async ({ data }: any) => ({ id: 'tote-1', ...data }),
     },
     warehouseScan: {
+      findMany: async () => [],
       deleteMany: async () => ({ count: 0 }),
       findFirst: async () => null,
+      updateMany: async () => ({ count: 0 }),
       create: async () => {
         events.push('warehouseScan.create');
         return {};
@@ -177,6 +201,9 @@ function createZoneScanHarness(params: {
   };
 
   const mockDb: any = {
+    systemSetting: {
+      findMany: async () => [],
+    },
     order: {
       findFirst: async () => structuredClone(orderState),
     },

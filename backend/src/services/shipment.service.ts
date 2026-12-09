@@ -1,11 +1,59 @@
 import { prisma } from '../config/prisma';
 import { CreateShipmentDto, UpdateShipmentStatusDto } from '../dtos/shipment.dto';
 import { BadRequestException, NotFoundException, ForbiddenException } from '../middlewares/error.middleware';
-import { ShipmentStatus, TrackingEventType, OrderStatus, RouteStatus, RouteStopStatus, TransferStatus } from '@prisma/client';
+import { Prisma, ShipmentStatus, TrackingEventType, OrderStatus, RouteStatus, RouteStopStatus, TransferStatus, ToteStatus } from '@prisma/client';
 import { TRACKING_EVENT_CONFIG } from '../constants/tracking.constant';
 import { SHIPMENT_TO_TRACKING_EVENT_MAP, SHIPMENT_TO_ORDER_SYNC_MAP } from '../constants/status.constant';
 import { getTrackingGateway } from '../gateways/tracking.gateway';
 import { resolveOrderFacilityPipeline } from './routing/facility_pipeline.helper';
+import { cratePackingService, EffectiveToteLoad, withDbRetry } from './warehouse/crate-packing.service';
+import { extractShortToteCode } from './warehouse/packing.engine';
+import {
+  CandidateVehicleInput,
+  STORAGE_TYPE_LABEL_VI,
+  StorageType,
+  TruckBlockReasonCode,
+  TruckLoadEvaluation,
+  TruckToteInput,
+  TruckVehicleInput,
+} from './warehouse/packing.types';
+import { evaluateTruckLoad, validateAddToteToTruck } from './warehouse/truck-load.engine';
+import { warehouseConfigService, WarehouseRuntimeConfig } from './warehouse/warehouse-config.service';
+import { formatWarehouseErrorMessage, WarehouseMessages } from './warehouse/warehouse-messages';
+
+export interface ShipmentLoadSummary {
+  shipmentId: string;
+  shipmentCode: string;
+  status: ShipmentStatus;
+  routeId: string | null;
+  routeCode: string | null;
+  vehicle: {
+    id: string;
+    vehicleCode: string;
+    plateNumber: string;
+    maxWeightKg: number | null;
+    maxVolumeM3: number | null;
+    isRefrigerated: boolean;
+    vehicleTypeName: string | null;
+  } | null;
+  toteCount: number;
+  totes: Array<{
+    toteId: string;
+    toteCode: string;
+    shortCode: string;
+    storageType: StorageType;
+    storageTypeLabel: string;
+    status: ToteStatus;
+    isLegacy: boolean;
+    goodsWeightKg: number;
+    tareWeightKg: number;
+    grossWeightKg: number;
+    volumeM3: number;
+    deliveryStopSequence: number | null;
+    destinationName: string | null;
+  }>;
+  evaluation: TruckLoadEvaluation;
+}
 
 export class ShipmentService {
   /**
@@ -237,6 +285,490 @@ export class ShipmentService {
   }
 
   /**
+   * Query idle active vehicles at the same facility to suggest switching to a smaller truck.
+   */
+  private async findIdleFacilityVehicles(
+    facilityId: string | null | undefined,
+    excludeVehicleId: string | null | undefined,
+    dbClient: Prisma.TransactionClient | typeof prisma = prisma
+  ): Promise<CandidateVehicleInput[]> {
+    if (!facilityId) return [];
+    const vehicles = await dbClient.vehicle.findMany({
+      where: {
+        assignedFacilityId: facilityId,
+        operatingStatus: 'ACTIVE',
+        ...(excludeVehicleId ? { id: { not: excludeVehicleId } } : {}),
+        assignments: {
+          none: {
+            isActive: true,
+            routes: {
+              some: {
+                status: { in: [RouteStatus.IN_PROGRESS, RouteStatus.ASSIGNED] },
+              },
+            },
+          },
+        },
+      },
+      select: {
+        id: true,
+        vehicleCode: true,
+        plateNumber: true,
+        maxWeight: true,
+        maxVolume: true,
+        isRefrigerated: true,
+      },
+    });
+
+    return vehicles
+      .filter((v) => v.maxWeight !== null && Number(v.maxWeight) > 0)
+      .map((v) => ({
+        vehicleId: v.id,
+        vehicleCode: v.vehicleCode,
+        plateNumber: v.plateNumber,
+        maxWeightKg: Number(v.maxWeight),
+        maxVolumeM3: v.maxVolume !== null ? Number(v.maxVolume) : null,
+        isRefrigerated: Boolean(v.isRefrigerated),
+      }));
+  }
+
+  /**
+   * Compute full truck load summary (weight, volume, warnings, smaller vehicle suggestion, LIFO loading order)
+   * using shared `getEffectiveToteLoad()` so both standard & legacy totes are accurately measured.
+   */
+  public async getShipmentLoadSummary(
+    idOrCode: string,
+    dbClient: Prisma.TransactionClient | typeof prisma = prisma,
+    runtimeConfigOverride?: WarehouseRuntimeConfig
+  ): Promise<ShipmentLoadSummary> {
+    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(idOrCode);
+    const shipment = await dbClient.shipment.findFirst({
+      where: isUuid
+        ? { OR: [{ id: idOrCode }, { routeId: idOrCode }], status: { not: ShipmentStatus.CANCELLED } }
+        : {
+            OR: [
+              { shipmentCode: idOrCode },
+              { route: { routeCode: idOrCode } },
+            ],
+            status: { not: ShipmentStatus.CANCELLED },
+          },
+      include: {
+        route: {
+          include: {
+            stops: {
+              orderBy: { sequence: 'asc' },
+              include: { facility: { select: { id: true, facilityName: true } } },
+            },
+            driverVehicleAssignment: {
+              include: {
+                vehicle: {
+                  include: { vehicleType: true },
+                },
+              },
+            },
+          },
+        },
+        warehouseScans: {
+          where: { toteBagId: { not: null } },
+          include: {
+            toteBag: true,
+            package: {
+              select: {
+                order: {
+                  select: {
+                    destinationFacilityId: true,
+                    destinationFacility: { select: { facilityName: true } },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    });
+
+    if (!shipment) {
+      throw new NotFoundException(`Không tìm thấy vận đơn [${idOrCode}]`);
+    }
+
+    const runtimeConfig =
+      runtimeConfigOverride ?? (await warehouseConfigService.getRuntimeConfig(dbClient));
+
+    const stopSeqByFacility = new Map<string, { sequence: number; name: string }>();
+    for (const stop of shipment.route?.stops || []) {
+      if (stop.facilityId && stop.stopType === 'DELIVERY') {
+        stopSeqByFacility.set(stop.facilityId, {
+          sequence: stop.sequence,
+          name: stop.facility?.facilityName || stop.addressSnapshot,
+        });
+      }
+    }
+
+    // Deduplicate totes belonging to this shipment
+    const toteRowMap = new Map<string, (typeof shipment.warehouseScans)[number]['toteBag']>();
+    const toteDestMetaMap = new Map<string, { stopSeq: number | null; destName: string | null }>();
+
+    for (const scan of shipment.warehouseScans) {
+      if (!scan.toteBag) continue;
+      if (!toteRowMap.has(scan.toteBag.id)) {
+        toteRowMap.set(scan.toteBag.id, scan.toteBag);
+      }
+      if (!toteDestMetaMap.has(scan.toteBag.id)) {
+        const destFacId = scan.package?.order?.destinationFacilityId;
+        const stopInfo = destFacId ? stopSeqByFacility.get(destFacId) : undefined;
+        toteDestMetaMap.set(scan.toteBag.id, {
+          stopSeq: stopInfo?.sequence ?? null,
+          destName:
+            stopInfo?.name ||
+            scan.package?.order?.destinationFacility?.facilityName ||
+            null,
+        });
+      }
+    }
+
+    const toteDetails: ShipmentLoadSummary['totes'] = [];
+    const truckToteInputs: TruckToteInput[] = [];
+
+    for (const tote of toteRowMap.values()) {
+      if (!tote) continue;
+      const eff = await cratePackingService.getEffectiveToteLoad(tote, runtimeConfig, dbClient);
+      const destMeta = toteDestMetaMap.get(tote.id) || { stopSeq: null, destName: null };
+
+      toteDetails.push({
+        toteId: eff.toteId,
+        toteCode: eff.toteCode,
+        shortCode: eff.shortCode,
+        storageType: eff.storageType,
+        storageTypeLabel: STORAGE_TYPE_LABEL_VI[eff.storageType] || 'Thường',
+        status: tote.status,
+        isLegacy: eff.isLegacy,
+        goodsWeightKg: eff.goodsWeightKg,
+        tareWeightKg: eff.tareWeightKg,
+        grossWeightKg: eff.grossWeightKg,
+        volumeM3: eff.volumeM3,
+        deliveryStopSequence: destMeta.stopSeq,
+        destinationName: destMeta.destName,
+      });
+
+      truckToteInputs.push({
+        toteId: eff.toteId,
+        toteCode: eff.toteCode,
+        shortCode: eff.shortCode,
+        storageType: eff.storageType,
+        goodsWeightKg: eff.goodsWeightKg,
+        tareWeightKg: eff.tareWeightKg,
+        outerLengthCm: eff.outerLengthCm,
+        outerWidthCm: eff.outerWidthCm,
+        outerHeightCm: eff.outerHeightCm,
+        volumeM3: eff.volumeM3,
+        deliveryStopSequence: destMeta.stopSeq,
+        destinationName: destMeta.destName,
+      });
+    }
+
+    const vehicleRow = shipment.route?.driverVehicleAssignment?.vehicle || null;
+    const vehicleInput: TruckVehicleInput = vehicleRow
+      ? {
+          vehicleId: vehicleRow.id,
+          vehicleCode: vehicleRow.vehicleCode,
+          plateNumber: vehicleRow.plateNumber,
+          maxWeightKg: vehicleRow.maxWeight !== null ? Number(vehicleRow.maxWeight) : null,
+          maxVolumeM3: vehicleRow.maxVolume !== null ? Number(vehicleRow.maxVolume) : null,
+          isRefrigerated: Boolean(vehicleRow.isRefrigerated),
+        }
+      : {
+          vehicleId: null,
+          vehicleCode: null,
+          plateNumber: null,
+          maxWeightKg: null,
+          maxVolumeM3: null,
+          isRefrigerated: null, // No vehicle assigned yet -> avoid false refrigeration block either way until assigned
+        };
+
+    const availableVehicles = await this.findIdleFacilityVehicles(
+      shipment.originFacilityId || vehicleRow?.assignedFacilityId,
+      vehicleRow?.id,
+      dbClient
+    );
+
+    const evaluation = evaluateTruckLoad(
+      vehicleInput,
+      truckToteInputs,
+      runtimeConfig.truckLoadConfig,
+      availableVehicles
+    );
+
+    return {
+      shipmentId: shipment.id,
+      shipmentCode: shipment.shipmentCode,
+      status: shipment.status,
+      routeId: shipment.routeId,
+      routeCode: shipment.route?.routeCode || null,
+      vehicle: vehicleRow
+        ? {
+            id: vehicleRow.id,
+            vehicleCode: vehicleRow.vehicleCode,
+            plateNumber: vehicleRow.plateNumber,
+            maxWeightKg: vehicleRow.maxWeight !== null ? Number(vehicleRow.maxWeight) : null,
+            maxVolumeM3: vehicleRow.maxVolume !== null ? Number(vehicleRow.maxVolume) : null,
+            isRefrigerated: Boolean(vehicleRow.isRefrigerated),
+            vehicleTypeName: vehicleRow.vehicleType?.typeName || null,
+          }
+        : null,
+      toteCount: toteDetails.length,
+      totes: toteDetails,
+      evaluation,
+    };
+  }
+
+  /**
+   * Shared lock for ALL code paths that load totes onto a truck (manual scan OR mid-route auto-load).
+   * Serializes concurrent tote loading on the same vehicle (or fallback driver scope) to prevent >100% overload.
+   */
+  private async acquireTruckLoadLock(
+    tx: Prisma.TransactionClient,
+    vehicleId: string | null | undefined,
+    fallbackDriverUserId?: string | null
+  ): Promise<void> {
+    const lockScope = vehicleId
+      ? `vehicle:${vehicleId}`
+      : `driver:${fallbackDriverUserId || 'unassigned'}`;
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`truck_load:${lockScope}`}))`;
+
+    if (vehicleId) {
+      await tx.$queryRaw`SELECT id FROM "vehicles" WHERE id = ${vehicleId}::uuid FOR UPDATE`;
+    }
+  }
+
+  /**
+   * Shared helper: load effective TruckToteInput list for totes currently attached to a shipment.
+   */
+  private async buildLoadedTruckTotes(
+    tx: Prisma.TransactionClient,
+    shipmentId: string,
+    runtimeConfig: WarehouseRuntimeConfig,
+    excludeToteId?: string
+  ): Promise<TruckToteInput[]> {
+    const loadedScans = await tx.warehouseScan.findMany({
+      where: { shipmentId, toteBagId: { not: null } },
+      include: { toteBag: true },
+    });
+
+    const result: TruckToteInput[] = [];
+    const seenLoadedIds = new Set<string>();
+    for (const ls of loadedScans) {
+      if (!ls.toteBag || seenLoadedIds.has(ls.toteBag.id) || ls.toteBag.id === excludeToteId) {
+        continue;
+      }
+      seenLoadedIds.add(ls.toteBag.id);
+      const eff = await cratePackingService.getEffectiveToteLoad(ls.toteBag, runtimeConfig, tx);
+      result.push({
+        toteId: eff.toteId,
+        toteCode: eff.toteCode,
+        shortCode: eff.shortCode,
+        storageType: eff.storageType,
+        goodsWeightKg: eff.goodsWeightKg,
+        tareWeightKg: eff.tareWeightKg,
+        outerLengthCm: eff.outerLengthCm,
+        outerWidthCm: eff.outerWidthCm,
+        outerHeightCm: eff.outerHeightCm,
+        volumeM3: eff.volumeM3,
+      });
+    }
+    return result;
+  }
+
+  /**
+   * Shared guard (C2) for ALL paths loading a tote onto a truck:
+   * - Locks ToteBag row (FOR UPDATE) & verifies status === SEALED
+   * - Computes effective tote load (goods + tare) & outer physical volume (m³)
+   * - Enforces refrigeration, <=100% weight, and <=100% outer volume via validateAddToteToTruck
+   */
+  private async assertToteCanBeLoaded(
+    tx: Prisma.TransactionClient,
+    params: {
+      tote: {
+        id: string;
+        toteCode: string;
+        storageType: any;
+        status: ToteStatus;
+        innerLengthCm: any;
+        innerWidthCm: any;
+        innerHeightCm: any;
+        outerLengthCm?: any;
+        outerWidthCm?: any;
+        outerHeightCm?: any;
+        maxWeightKg: any;
+        tareWeightKg: any;
+        currentWeightKg: any;
+        currentVolumeCm3: any;
+      };
+      vehicleInput: TruckVehicleInput;
+      currentlyLoadedTotes: TruckToteInput[];
+      runtimeConfig: WarehouseRuntimeConfig;
+      availableVehicles: CandidateVehicleInput[];
+    }
+  ): Promise<{
+    allowed: boolean;
+    blockReasonCode?: TruckBlockReasonCode | 'TOTE_ALREADY_LOADED' | 'TOTE_NOT_SEALED';
+    blockMessage?: string;
+    blockDetails?: string;
+    incomingEff: EffectiveToteLoad;
+    incomingToteInput: TruckToteInput;
+    evaluation: TruckLoadEvaluation;
+  }> {
+    const { tote, vehicleInput, currentlyLoadedTotes, runtimeConfig, availableVehicles } = params;
+    const shortCode = extractShortToteCode(tote.toteCode);
+
+    const lockedTotes = await tx.$queryRaw<Array<{ id: string; status: string }>>`
+      SELECT id, status::text FROM "tote_bags" WHERE id = ${tote.id}::uuid FOR UPDATE
+    `;
+    const lockedStatus = lockedTotes[0]?.status;
+
+    const incomingEff = await cratePackingService.getEffectiveToteLoad(tote, runtimeConfig, tx);
+    const incomingToteInput: TruckToteInput = {
+      toteId: incomingEff.toteId,
+      toteCode: incomingEff.toteCode,
+      shortCode: incomingEff.shortCode,
+      storageType: incomingEff.storageType,
+      goodsWeightKg: incomingEff.goodsWeightKg,
+      tareWeightKg: incomingEff.tareWeightKg,
+      outerLengthCm: incomingEff.outerLengthCm,
+      outerWidthCm: incomingEff.outerWidthCm,
+      outerHeightCm: incomingEff.outerHeightCm,
+      volumeM3: incomingEff.volumeM3,
+    };
+
+    if (lockedStatus === 'LOADED') {
+      const evalCurrent = evaluateTruckLoad(
+        vehicleInput,
+        currentlyLoadedTotes,
+        runtimeConfig.truckLoadConfig,
+        availableVehicles
+      );
+      const formatted = formatWarehouseErrorMessage('TOTE_ALREADY_LOADED', { shortCode });
+      return {
+        allowed: false,
+        blockReasonCode: 'TOTE_ALREADY_LOADED',
+        blockMessage: formatted.message,
+        blockDetails: formatted.details,
+        incomingEff,
+        incomingToteInput,
+        evaluation: evalCurrent,
+      };
+    }
+
+    if (lockedStatus !== 'SEALED') {
+      const evalCurrent = evaluateTruckLoad(
+        vehicleInput,
+        currentlyLoadedTotes,
+        runtimeConfig.truckLoadConfig,
+        availableVehicles
+      );
+      const formatted = formatWarehouseErrorMessage('TOTE_NOT_SEALED', { shortCode });
+      return {
+        allowed: false,
+        blockReasonCode: 'TOTE_NOT_SEALED',
+        blockMessage: formatted.message,
+        blockDetails: formatted.details,
+        incomingEff,
+        incomingToteInput,
+        evaluation: evalCurrent,
+      };
+    }
+
+    const truckCheck = validateAddToteToTruck(
+      vehicleInput,
+      currentlyLoadedTotes,
+      incomingToteInput,
+      runtimeConfig.truckLoadConfig,
+      availableVehicles
+    );
+
+    if (!truckCheck.allowed) {
+      const fallback = formatWarehouseErrorMessage('TRUCK_LOAD_BLOCKED', { shortCode });
+      return {
+        allowed: false,
+        blockReasonCode: truckCheck.blockReasonCode,
+        blockMessage: truckCheck.blockMessage || fallback.message,
+        blockDetails: truckCheck.blockDetails,
+        incomingEff,
+        incomingToteInput,
+        evaluation: truckCheck.evaluation,
+      };
+    }
+
+    return {
+      allowed: true,
+      incomingEff,
+      incomingToteInput,
+      evaluation: truckCheck.evaluation,
+    };
+  }
+
+  /**
+   * Shared mutator (C2) for ALL paths marking a tote LOADED onto a shipment:
+   * - Updates ToteBag.status = LOADED
+   * - Binds WarehouseScan.shipmentId = shipmentId
+   * - Upserts ShipmentPackage rows for all packages inside the tote
+   * - Optionally marks packages & parent orders IN_TRANSIT (used by mid-route auto-load during Gate Out)
+   */
+  private async applyToteLoad(
+    tx: Prisma.TransactionClient,
+    params: {
+      toteId: string;
+      shipmentId: string;
+      packages: Array<{ packageId: string; orderId?: string | null }>;
+      markPackagesInTransit?: boolean;
+    }
+  ): Promise<void> {
+    const { toteId, shipmentId, packages, markPackagesInTransit = false } = params;
+
+    await tx.toteBag.update({
+      where: { id: toteId },
+      data: { status: ToteStatus.LOADED },
+    });
+
+    await tx.warehouseScan.updateMany({
+      where: { toteBagId: toteId },
+      data: { shipmentId },
+    });
+
+    const seenPkgIds = new Set<string>();
+    for (const item of packages) {
+      if (!item.packageId || seenPkgIds.has(item.packageId)) continue;
+      seenPkgIds.add(item.packageId);
+
+      const existingSP = await tx.shipmentPackage.findFirst({
+        where: { packageId: item.packageId },
+      });
+
+      if (existingSP) {
+        await tx.shipmentPackage.update({
+          where: { id: existingSP.id },
+          data: { shipmentId },
+        });
+      } else {
+        await tx.shipmentPackage.create({
+          data: { shipmentId, packageId: item.packageId },
+        });
+      }
+
+      if (markPackagesInTransit) {
+        await tx.package.update({
+          where: { id: item.packageId },
+          data: { currentFacilityId: null, currentZoneId: null },
+        });
+        if (item.orderId) {
+          await tx.order.update({
+            where: { id: item.orderId },
+            data: { status: OrderStatus.IN_TRANSIT },
+          });
+        }
+      }
+    }
+  }
+
+  /**
    * Update shipment status and log events
    */
   public async updateShipmentStatus(idOrCode: string, userId: string, dto: UpdateShipmentStatusDto) {
@@ -256,15 +788,108 @@ export class ShipmentService {
     });
 
     if (!shipment) {
-      throw new NotFoundException(`Không tìm thấy vận đơn gom ${idOrCode} để cập nhật`);
+      throw new NotFoundException(
+        'Không tìm thấy chuyến xe này. Kiểm tra lại mã vừa quét.',
+        'SHIPMENT_NOT_FOUND',
+        `Mã vừa quét: ${idOrCode}.`
+      );
+    }
+
+    const runtimeConfig = await warehouseConfigService.getRuntimeConfig();
+    let preDispatchLoadSummary: ShipmentLoadSummary | null = null;
+    let underloadConfirmed = false;
+    let unconfirmedUnderload = false;
+    let underloadAuditNote = '';
+
+    if (dto.status === 'IN_TRANSIT') {
+      preDispatchLoadSummary = await this.getShipmentLoadSummary(
+        shipment.id,
+        prisma,
+        runtimeConfig
+      );
+
+      // Block dispatch if overloaded (>100%) or frozen tote on non-refrigerated truck
+      if (preDispatchLoadSummary.evaluation.blockingErrors.length > 0) {
+        throw new BadRequestException(
+          preDispatchLoadSummary.evaluation.blockingErrors.join(' '),
+          [],
+          'TRUCK_LOAD_BLOCKED'
+        );
+      }
+
+      if (preDispatchLoadSummary.evaluation.isUnderloaded) {
+        const pct =
+          preDispatchLoadSummary.evaluation.weightRatio !== null
+            ? Math.round(preDispatchLoadSummary.evaluation.weightRatio * 100)
+            : 0;
+        const missingKg = preDispatchLoadSummary.evaluation.missingWeightToMinKg;
+        const warningMsg = formatWarehouseErrorMessage('UNDERLOAD_CONFIRM_REQUIRED', {
+          weightRatio: preDispatchLoadSummary.evaluation.weightRatio,
+          minLoadRatio: runtimeConfig.truckLoadConfig.minLoadRatio,
+          missingWeightKg: missingKg,
+        }).message;
+
+        const effectiveConfirmUnderload =
+          dto.confirmUnderload !== undefined
+            ? dto.confirmUnderload
+            : runtimeConfig.allowLegacyUnderloadClient
+              ? undefined
+              : false;
+
+        if (effectiveConfirmUnderload === false) {
+          // Strict client (Step 4 Web UI / explicit opt-in) OR legacy switch disabled -> return 409 with full metrics & suggestions
+          return {
+            requiresUnderloadConfirm: true as const,
+            message: warningMsg,
+            loadSummary: preDispatchLoadSummary,
+          };
+        }
+
+        const actorStaff = await prisma.staff.findUnique({
+          where: { userId },
+          select: { fullName: true, employeeCode: true },
+        });
+        const actorLabel = actorStaff
+          ? `${actorStaff.fullName} (${actorStaff.employeeCode})`
+          : `User ${userId}`;
+
+        if (effectiveConfirmUnderload === true) {
+          underloadConfirmed = true;
+          underloadAuditNote = `[XÁC NHẬN XUẤT XE THIẾU TẢI] ${actorLabel} đã xác nhận xuất xe ở mức ${pct}% tải (thiếu ~${missingKg} kg).`;
+          console.log(`[TruckLoad] ${underloadAuditNote} shipment=${shipment.shipmentCode}`);
+        } else {
+          // Backwards compatibility when TRUCK_UNDERLOAD_ALLOW_LEGACY_CLIENT = true
+          unconfirmedUnderload = true;
+          underloadAuditNote = `[XUẤT XE THIẾU TẢI KHÔNG XÁC NHẬN - LEGACY CLIENT] ${actorLabel} xuất xe ở mức ${pct}% tải (thiếu ~${missingKg} kg).`;
+          console.warn(`[TruckLoad] ${underloadAuditNote} shipment=${shipment.shipmentCode}`);
+        }
+      }
     }
 
     // Lookup TrackingEventType and Meta from Centralized Map Constants
     const eventType = SHIPMENT_TO_TRACKING_EVENT_MAP[dto.status] || ('EXCEPTION_OCCURRED' as any);
     const eventMeta = TRACKING_EVENT_CONFIG[eventType as string];
-    const description = dto.notes || eventMeta?.defaultDesc || 'Cập nhật trạng thái vận đơn';
+    const baseDescription = dto.notes || eventMeta?.defaultDesc || 'Cập nhật trạng thái vận đơn';
+    const description = underloadAuditNote
+      ? `${baseDescription} | ${underloadAuditNote}`
+      : baseDescription;
 
-    const result = await prisma.$transaction(async (tx) => {
+    const result = await withDbRetry(() => prisma.$transaction(async (tx) => {
+      if (dto.status === 'IN_TRANSIT') {
+        await this.acquireTruckLoadLock(tx, preDispatchLoadSummary?.vehicle?.id, shipment.createdBy);
+        await tx.$queryRaw`SELECT id FROM "shipments" WHERE id = ${shipment.id}::uuid FOR UPDATE`;
+      }
+
+      const autoLoadLoadedToteCodes: string[] = [];
+      const autoLoadSkippedTotes: Array<{
+        toteId: string;
+        toteCode: string;
+        shortCode: string;
+        reasonCode: string;
+        message: string;
+      }> = [];
+      const autoLoadWarnings: string[] = [];
+
       // 1. Update Shipment status
       const updatedShipment = await tx.shipment.update({
         where: { id: shipment.id },
@@ -517,47 +1142,108 @@ export class ShipmentService {
               data: { status: 'DEPARTED', departedAt: new Date() },
             });
 
-            // Nếu kho đang quét là trạm ghé trung chuyển (Đà Nẵng), tự động nạp các sọt SEALED tại kho lên xe
+            // Nếu kho đang quét là trạm ghé trung chuyển (hoặc có sọt SEALED chờ bốc tại kho),
+            // tự động nạp các sọt SEALED qua CÙNG 1 guard (assertToteCanBeLoaded + applyToteLoad).
+            // Sọt bị chặn (FROZEN lên xe thường, vượt tải, vượt thể tích) -> BỎ QUA + ghi warnings/audit, KHÔNG làm fail cả chuyến.
             const localSealedTotes = await tx.toteBag.findMany({
               where: { facilityId: targetFacilityId, status: 'SEALED' },
               include: { warehouseScans: { include: { package: true } } },
+              orderBy: { createdAt: 'asc' },
             });
 
-            for (const lt of localSealedTotes) {
-              await tx.toteBag.update({
-                where: { id: lt.id },
-                data: { status: 'LOADED' },
-              });
-              await tx.warehouseScan.updateMany({
-                where: { toteBagId: lt.id },
-                data: { shipmentId: shipment.id },
-              });
-              for (const ws of lt.warehouseScans) {
-                if (ws.packageId) {
-                  const existingSP = await tx.shipmentPackage.findFirst({
-                    where: { packageId: ws.packageId },
-                  });
-                  if (existingSP) {
-                    await tx.shipmentPackage.update({
-                      where: { id: existingSP.id },
-                      data: { shipmentId: shipment.id },
-                    });
-                  } else {
-                    await tx.shipmentPackage.create({
-                      data: { shipmentId: shipment.id, packageId: ws.packageId },
-                    });
+            if (localSealedTotes.length > 0) {
+              const vehicleRowForAutoLoad = preDispatchLoadSummary?.vehicle || null;
+              const vehicleInputForAutoLoad: TruckVehicleInput = vehicleRowForAutoLoad
+                ? {
+                    vehicleId: vehicleRowForAutoLoad.id,
+                    vehicleCode: vehicleRowForAutoLoad.vehicleCode,
+                    plateNumber: vehicleRowForAutoLoad.plateNumber,
+                    maxWeightKg: vehicleRowForAutoLoad.maxWeightKg,
+                    maxVolumeM3: vehicleRowForAutoLoad.maxVolumeM3,
+                    isRefrigerated: vehicleRowForAutoLoad.isRefrigerated,
                   }
-                  await tx.package.update({
-                    where: { id: ws.packageId },
-                    data: { currentFacilityId: null, currentZoneId: null },
+                : {
+                    vehicleId: null,
+                    vehicleCode: null,
+                    plateNumber: null,
+                    maxWeightKg: null,
+                    maxVolumeM3: null,
+                    isRefrigerated: null,
+                  };
+
+              const availableVehiclesForAutoLoad = await this.findIdleFacilityVehicles(
+                targetFacilityId || shipment.originFacilityId,
+                vehicleRowForAutoLoad?.id,
+                tx
+              );
+
+              const cumulativeLoadedTotes = await this.buildLoadedTruckTotes(
+                tx,
+                shipment.id,
+                runtimeConfig
+              );
+
+              for (const lt of localSealedTotes) {
+                const check = await this.assertToteCanBeLoaded(tx, {
+                  tote: lt,
+                  vehicleInput: vehicleInputForAutoLoad,
+                  currentlyLoadedTotes: cumulativeLoadedTotes,
+                  runtimeConfig,
+                  availableVehicles: availableVehiclesForAutoLoad,
+                });
+
+                if (!check.allowed) {
+                  const reasonCode = check.blockReasonCode || 'TRUCK_LOAD_BLOCKED';
+                  const msg = WarehouseMessages.autoLoadSkippedSingle(
+                    check.incomingEff.shortCode,
+                    reasonCode
+                  );
+                  autoLoadSkippedTotes.push({
+                    toteId: lt.id,
+                    toteCode: lt.toteCode,
+                    shortCode: check.incomingEff.shortCode,
+                    reasonCode,
+                    message: msg,
                   });
-                  if (ws.package?.orderId) {
-                    await tx.order.update({
-                      where: { id: ws.package.orderId },
-                      data: { status: OrderStatus.IN_TRANSIT },
-                    });
-                  }
+                  continue;
                 }
+
+                await this.applyToteLoad(tx, {
+                  toteId: lt.id,
+                  shipmentId: shipment.id,
+                  packages: lt.warehouseScans
+                    .filter((ws) => Boolean(ws.packageId))
+                    .map((ws) => ({
+                      packageId: ws.packageId!,
+                      orderId: ws.package?.orderId ?? null,
+                    })),
+                  markPackagesInTransit: true,
+                });
+                cumulativeLoadedTotes.push(check.incomingToteInput);
+                autoLoadLoadedToteCodes.push(lt.toteCode);
+              }
+
+              if (autoLoadSkippedTotes.length > 0) {
+                const groupedWarning = WarehouseMessages.autoLoadSkippedSummary(autoLoadSkippedTotes);
+                if (groupedWarning) {
+                  autoLoadWarnings.push(groupedWarning);
+                }
+                const skipSummary = autoLoadSkippedTotes
+                  .map((s) => `${s.shortCode} (${s.reasonCode}: ${s.message})`)
+                  .join('; ');
+                const auditMsg = `[BỎ QUA TỰ NẠP SỌT TRUNG CHUYỂN] Đã bỏ qua ${autoLoadSkippedTotes.length} sọt không đủ điều kiện lên xe: ${skipSummary}`;
+                console.warn(`[TruckLoad] ${auditMsg} shipment=${shipment.shipmentCode}`);
+                await tx.trackingEvent.create({
+                  data: {
+                    shipmentId: shipment.id,
+                    eventType: TrackingEventType.EXCEPTION_OCCURRED,
+                    description: auditMsg,
+                    latitude: dto.latitude || null,
+                    longitude: dto.longitude || null,
+                    createdAt: new Date(),
+                    createdBy: userId,
+                  },
+                });
               }
             }
           } else {
@@ -641,8 +1327,16 @@ export class ShipmentService {
             const toteIds = new Set(scans.map(s => s.toteBagId));
             const loadedTotesCount = toteIds.size;
 
-            // Threshold: Capacity < 80% (<= 4 totes out of 8 max capacity)
-            if (loadedTotesCount < 4) {
+            // Threshold: use actual vehicle weightRatio < TRUCK_MIN_LOAD_RATIO (default 80%);
+            // fallback to legacy `loadedTotesCount < 4` when vehicle has no maxWeight configured.
+            const isUnderloadedForMidRoute =
+              preDispatchLoadSummary?.evaluation.weightRatio !== null &&
+              preDispatchLoadSummary?.evaluation.weightRatio !== undefined
+                ? preDispatchLoadSummary.evaluation.weightRatio <
+                  runtimeConfig.truckLoadConfig.minLoadRatio - 1e-6
+                : loadedTotesCount < 4;
+
+            if (isUnderloadedForMidRoute) {
               const intermediateHubs = await tx.facility.findMany({
                 where: {
                   facilityType: { typeCode: 'SORTING_CENTER' },
@@ -701,12 +1395,37 @@ export class ShipmentService {
         }
       }
 
+      const finalLoadSummary =
+        dto.status === 'IN_TRANSIT' && autoLoadLoadedToteCodes.length > 0
+          ? await this.getShipmentLoadSummary(shipment.id, tx, runtimeConfig)
+          : preDispatchLoadSummary;
+
+      const mergedWarnings = [
+        ...(finalLoadSummary?.evaluation.warnings || []),
+        ...autoLoadWarnings,
+      ];
+
       return {
         ...updatedShipment,
+        ...(dto.status === 'IN_TRANSIT'
+          ? { message: WarehouseMessages.dispatchSuccess(shipment.shipmentCode) }
+          : {}),
+        requiresUnderloadConfirm: false as const,
         consolidatedAdded,
         intermediateFacilityName,
+        ...(finalLoadSummary
+          ? {
+              loadSummary: finalLoadSummary,
+              warnings: mergedWarnings,
+              underloadConfirmed,
+              underloadConfirmedBy: underloadConfirmed ? userId : null,
+              unconfirmedUnderload,
+              autoLoadLoadedToteCodes,
+              autoLoadSkippedTotes,
+            }
+          : {}),
       };
-    });
+    }), 3);
 
     try {
       const trackingGateway = getTrackingGateway();
@@ -735,21 +1454,36 @@ export class ShipmentService {
   }
 
   /**
-   * Driver scans Tote Bag QR Code to load Tote into Shipment and confirm transit
+   * Driver scans Tote Bag QR Code to load Tote into Shipment and confirm transit.
+   * Enforces:
+   * - Tote must be SEALED (blocks OPEN and already LOADED totes).
+   * - Transaction + vehicle/shipment/tote row locking (`FOR UPDATE` + advisory lock) with deadlock retry.
+   * - Blocks FROZEN totes onto non-refrigerated vehicles (`isRefrigerated = false`).
+   * - Blocks exceeding 100% vehicle maxWeight or 100% maxVolume (using `getEffectiveToteLoad` = goods + tare).
+   * - Returns loadMetrics, warnings (<80%, bulky cargo, missing maxWeight), smaller vehicle suggestion & LIFO loading order.
    */
   public async loadToteIntoShipment(driverUserId: string, toteCode: string) {
-    const cleanToteCode = toteCode.trim();
+    const cleanToteCode = (toteCode || '').trim();
 
     const tote = await prisma.toteBag.findUnique({
       where: { toteCode: cleanToteCode },
     });
 
     if (!tote) {
-      throw new NotFoundException(`Không tìm thấy Sọt Hàng [${cleanToteCode}] trong CSDL`);
+      const formatted = formatWarehouseErrorMessage('TOTE_NOT_FOUND', { rawCode: cleanToteCode });
+      throw new NotFoundException(formatted.message, 'TOTE_NOT_FOUND', formatted.details);
     }
 
+    const shortToteCode = extractShortToteCode(cleanToteCode);
+
     if (tote.status === 'LOADED') {
-      throw new BadRequestException(`Sọt Hàng [${cleanToteCode}] đã được xếp lên xe tải trước đó`);
+      const formatted = formatWarehouseErrorMessage('TOTE_ALREADY_LOADED', { shortCode: shortToteCode });
+      throw new BadRequestException(formatted.message, [], 'TOTE_ALREADY_LOADED');
+    }
+
+    if (tote.status !== 'SEALED') {
+      const formatted = formatWarehouseErrorMessage('TOTE_NOT_SEALED', { shortCode: shortToteCode });
+      throw new BadRequestException(formatted.message, [], 'TOTE_NOT_SEALED');
     }
 
     const scans = await prisma.warehouseScan.findMany({
@@ -757,10 +1491,13 @@ export class ShipmentService {
       select: { packageId: true },
     });
 
-    const packageIds = scans.map((s) => s.packageId).filter((id): id is string => id !== null);
+    const packageIds = Array.from(
+      new Set(scans.map((s) => s.packageId).filter((id): id is string => id !== null))
+    );
 
     if (packageIds.length === 0) {
-      throw new BadRequestException(`Sọt Hàng [${cleanToteCode}] hiện chưa chứa bưu kiện nào`);
+      const formatted = formatWarehouseErrorMessage('TOTE_EMPTY', { shortCode: shortToteCode });
+      throw new BadRequestException(formatted.message, [], 'TOTE_EMPTY');
     }
 
     const packages = await prisma.package.findMany({
@@ -826,17 +1563,18 @@ export class ShipmentService {
         staff.driverLicenseClass !== 'A1' &&
         staff.driverLicenseClass !== 'A2';
       if (!isLinehaul) {
-        throw new ForbiddenException('Chỉ Tài xế trung chuyển (Linehaul) mới có quyền quét nạp sọt hàng lên xe tải');
+        throw new ForbiddenException('Chỉ tài xế xe tải trung chuyển mới có quyền bốc sọt lên xe.');
       }
     }
 
     const driverName = staff?.fullName || 'Tài xế xe tải';
 
-    // Find or auto-create active DriverVehicleAssignment for this driver
+    // Find or auto-create active DriverVehicleAssignment for this driver (include vehicle specs)
     let dva = staff
       ? await prisma.driverVehicleAssignment.findFirst({
-        where: { driverId: staff.id, isActive: true },
-      })
+          where: { driverId: staff.id, isActive: true },
+          include: { vehicle: true },
+        })
       : null;
 
     if (staff && !dva) {
@@ -857,6 +1595,7 @@ export class ShipmentService {
             assignedFrom: new Date(),
             isActive: true,
           },
+          include: { vehicle: true },
         });
       }
     }
@@ -960,62 +1699,136 @@ export class ShipmentService {
       }
     }
 
-    let shipment = await prisma.shipment.findFirst({
-      where: {
-        createdBy: driverUserId,
-        status: { in: [ShipmentStatus.CREATED, ShipmentStatus.ASSIGNED, ShipmentStatus.IN_TRANSIT] },
-      },
-      orderBy: { createdAt: 'desc' },
-    });
+    const runtimeConfig = await warehouseConfigService.getRuntimeConfig();
 
-    let isMidRouteIntermediatePickup = false;
-    if (shipment) {
-      // If shipment is already in progress and the truck is picking up at an intermediate stop
-      if (shipment.routeId && tote.facilityId) {
-        const interStop = await prisma.routeStop.findFirst({
-          where: { routeId: shipment.routeId, facilityId: tote.facilityId, sequence: { gte: 2 }, stopType: 'PICKUP' },
-        });
-        if (interStop) {
-          isMidRouteIntermediatePickup = true;
-        }
-      }
+    const result = await withDbRetry(
+      () =>
+        prisma.$transaction(async (tx) => {
+          // 1. Acquire shared vehicle/driver-scoped advisory lock + vehicle row lock
+          await this.acquireTruckLoadLock(tx, dva?.vehicleId, driverUserId);
 
-      if (!isMidRouteIntermediatePickup) {
-        const isDifferentFacility = tote.facilityId && shipment.originFacilityId && tote.facilityId !== shipment.originFacilityId && shipment.status !== ShipmentStatus.IN_TRANSIT;
-        if (isDifferentFacility) {
-          shipment = null; // Force creation of a NEW shipment code for new facility
-        }
-      }
-    }
-
-    const result = await prisma.$transaction(async (tx) => {
-      if (!shipment) {
-        const count = await tx.shipment.count();
-        const shipmentCode = `SHP-LH-${Date.now().toString().slice(-4)}${String(count + 1).padStart(4, '0')}`;
-        shipment = await tx.shipment.create({
-          data: {
-            shipmentCode,
-            status: ShipmentStatus.ASSIGNED,
-            createdBy: driverUserId,
-            originFacilityId: tote.facilityId || staff?.assignedFacilityId || null,
-            destinationFacilityId: targetDestFacilityId,
-          },
-        });
-      } else {
-        const updateData: any = {};
-        if (shipment.status === ShipmentStatus.CREATED) {
-          updateData.status = ShipmentStatus.ASSIGNED;
-        }
-        if (targetDestFacilityId && shipment.destinationFacilityId !== targetDestFacilityId) {
-          updateData.destinationFacilityId = targetDestFacilityId;
-        }
-        if (Object.keys(updateData).length > 0) {
-          shipment = await tx.shipment.update({
-            where: { id: shipment.id },
-            data: updateData,
+          // Re-fetch active shipment inside lock (by driver OR same vehicle so 2 drivers on same truck share load guard)
+          let shipment = await tx.shipment.findFirst({
+            where: {
+              status: { in: [ShipmentStatus.CREATED, ShipmentStatus.ASSIGNED, ShipmentStatus.IN_TRANSIT] },
+              OR: [
+                { createdBy: driverUserId },
+                ...(dva?.vehicleId
+                  ? [{ route: { driverVehicleAssignment: { vehicleId: dva.vehicleId } } }]
+                  : []),
+              ],
+            },
+            orderBy: { createdAt: 'desc' },
           });
-        }
-      }
+
+          let isMidRouteIntermediatePickup = false;
+          if (shipment) {
+            await tx.$queryRaw`SELECT id FROM "shipments" WHERE id = ${shipment.id}::uuid FOR UPDATE`;
+
+            if (shipment.routeId && tote.facilityId) {
+              const interStop = await tx.routeStop.findFirst({
+                where: {
+                  routeId: shipment.routeId,
+                  facilityId: tote.facilityId,
+                  sequence: { gte: 2 },
+                  stopType: 'PICKUP',
+                },
+              });
+              if (interStop) {
+                isMidRouteIntermediatePickup = true;
+              }
+            }
+
+            if (!isMidRouteIntermediatePickup) {
+              const isDifferentFacility =
+                tote.facilityId &&
+                shipment.originFacilityId &&
+                tote.facilityId !== shipment.originFacilityId &&
+                shipment.status !== ShipmentStatus.IN_TRANSIT;
+              if (isDifferentFacility) {
+                shipment = null; // Force creation of a NEW shipment code for new facility
+              }
+            }
+          }
+
+          // 2. Shared guard (assertToteCanBeLoaded): lock ToteBag, verify SEALED, check refrigeration + <=100% weight + <=100% outer volume
+          const currentlyLoadedToteInputs = shipment
+            ? await this.buildLoadedTruckTotes(tx, shipment.id, runtimeConfig, tote.id)
+            : [];
+
+          const vehicleRow = dva?.vehicle || null;
+          const vehicleInput: TruckVehicleInput = vehicleRow
+            ? {
+                vehicleId: vehicleRow.id,
+                vehicleCode: vehicleRow.vehicleCode,
+                plateNumber: vehicleRow.plateNumber,
+                maxWeightKg: vehicleRow.maxWeight !== null ? Number(vehicleRow.maxWeight) : null,
+                maxVolumeM3: vehicleRow.maxVolume !== null ? Number(vehicleRow.maxVolume) : null,
+                isRefrigerated: Boolean(vehicleRow.isRefrigerated),
+              }
+            : {
+                vehicleId: null,
+                vehicleCode: null,
+                plateNumber: null,
+                maxWeightKg: null,
+                maxVolumeM3: null,
+                isRefrigerated: null,
+              };
+
+          const availableVehicles = await this.findIdleFacilityVehicles(
+            originFacIdForRouting || vehicleRow?.assignedFacilityId,
+            vehicleRow?.id,
+            tx
+          );
+
+          const truckCheck = await this.assertToteCanBeLoaded(tx, {
+            tote,
+            vehicleInput,
+            currentlyLoadedTotes: currentlyLoadedToteInputs,
+            runtimeConfig,
+            availableVehicles,
+          });
+          const incomingEff = truckCheck.incomingEff;
+
+          if (!truckCheck.allowed) {
+            const fallback = formatWarehouseErrorMessage('TRUCK_LOAD_BLOCKED', {
+              shortCode: shortToteCode,
+            });
+            throw new BadRequestException(
+              truckCheck.blockMessage || fallback.message,
+              [],
+              truckCheck.blockReasonCode,
+              truckCheck.blockDetails
+            );
+          }
+
+          if (!shipment) {
+            const count = await tx.shipment.count();
+            const shipmentCode = `SHP-LH-${Date.now().toString().slice(-4)}${String(count + 1).padStart(4, '0')}`;
+            shipment = await tx.shipment.create({
+              data: {
+                shipmentCode,
+                status: ShipmentStatus.ASSIGNED,
+                createdBy: driverUserId,
+                originFacilityId: tote.facilityId || staff?.assignedFacilityId || null,
+                destinationFacilityId: targetDestFacilityId,
+              },
+            });
+          } else {
+            const updateData: any = {};
+            if (shipment.status === ShipmentStatus.CREATED) {
+              updateData.status = ShipmentStatus.ASSIGNED;
+            }
+            if (targetDestFacilityId && shipment.destinationFacilityId !== targetDestFacilityId) {
+              updateData.destinationFacilityId = targetDestFacilityId;
+            }
+            if (Object.keys(updateData).length > 0) {
+              shipment = await tx.shipment.update({
+                where: { id: shipment.id },
+                data: updateData,
+              });
+            }
+          }
 
       // Create or update assigned Route for Linehaul Transfer Driver
       const originFacId = tote.facilityId || staff?.assignedFacilityId || shipment.originFacilityId;
@@ -1149,38 +1962,11 @@ export class ShipmentService {
         }
       }
 
-      for (const pkgId of packageIds) {
-        const existingSP = await tx.shipmentPackage.findFirst({
-          where: { packageId: pkgId },
-        });
-
-        if (existingSP) {
-          await tx.shipmentPackage.update({
-            where: { id: existingSP.id },
-            data: { shipmentId: shipment.id },
-          });
-        } else {
-          await tx.shipmentPackage.create({
-            data: {
-              shipmentId: shipment.id,
-              packageId: pkgId,
-            },
-          });
-        }
-      }
-
-      await tx.toteBag.update({
-        where: { id: tote.id },
-        data: {
-          status: 'LOADED',
-        },
-      });
-
-      await tx.warehouseScan.updateMany({
-        where: { toteBagId: tote.id },
-        data: {
-          shipmentId: shipment.id,
-        },
+      await this.applyToteLoad(tx, {
+        toteId: tote.id,
+        shipmentId: shipment.id,
+        packages: packageIds.map((pkgId) => ({ packageId: pkgId })),
+        markPackagesInTransit: false,
       });
 
       // Nếu đang bốc hàng tại Trạm Ghé Trung Chuyển (Đà Nẵng), hoàn tất trạm dừng đó
@@ -1236,7 +2022,11 @@ export class ShipmentService {
         where: { shipmentId: shipment.id },
       });
 
+      const evalRes = truckCheck.evaluation;
+      const readableMessage = WarehouseMessages.loadToteSuccess(shortToteCode, evalRes.weightRatio);
+
       return {
+        // Legacy fields preserved
         shipmentCode: shipment.shipmentCode,
         routeCode: route.routeCode,
         routeId: route.id,
@@ -1247,8 +2037,34 @@ export class ShipmentService {
         loadedTotesCount: loadedTotes.length,
         loadedTotes,
         driverName,
+        // Enriched Step 3 fields
+        shipmentId: shipment.id,
+        shortCode: shortToteCode,
+        storageType: incomingEff.storageType,
+        storageTypeLabel: STORAGE_TYPE_LABEL_VI[incomingEff.storageType] || 'Thường',
+        toteLoadKg: incomingEff.grossWeightKg,
+        message: readableMessage,
+        loadMetrics: {
+          status: evalRes.status,
+          totalGoodsWeightKg: evalRes.totalGoodsWeightKg,
+          totalTareWeightKg: evalRes.totalTareWeightKg,
+          totalLoadedWeightKg: evalRes.totalLoadedWeightKg,
+          totalLoadedVolumeM3: evalRes.totalLoadedVolumeM3,
+          vehicleMaxWeightKg: evalRes.vehicleMaxWeightKg,
+          vehicleMaxVolumeM3: evalRes.vehicleMaxVolumeM3,
+          weightRatio: evalRes.weightRatio,
+          volumeRatio: evalRes.volumeRatio,
+          missingWeightToMinKg: evalRes.missingWeightToMinKg,
+          isUnderloaded: evalRes.isUnderloaded,
+          isBulkyFullVolume: evalRes.isBulkyFullVolume,
+        },
+        warnings: evalRes.warnings,
+        suggestedSmallerVehicle: evalRes.suggestedSmallerVehicle,
+        suggestedLoadingOrder: evalRes.loadingOrder,
       };
-    });
+    }),
+      3
+    );
 
     try {
       getTrackingGateway()?.broadcastRoutesUpdated();

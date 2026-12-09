@@ -2,6 +2,8 @@ import { Response, NextFunction } from 'express';
 import { OrderService } from '../services/order.service';
 import { PricingService } from '../services/pricing/pricing.service';
 import { CloudinaryService } from '../services/cloudinary.service';
+import { cratePackingService } from '../services/warehouse/crate-packing.service';
+import { WarehouseMessages } from '../services/warehouse/warehouse-messages';
 import { RequestWithUser } from '../middlewares/auth.middleware';
 import { prisma } from '../config/prisma';
 import {
@@ -103,6 +105,21 @@ export class OrderController {
       res.status(200).json({
         success: true,
         message: 'Cập nhật trạng thái đơn hàng thành công',
+        data: result,
+      });
+    } catch (error) {
+      next(error);
+    }
+  };
+
+  public update = async (req: RequestWithUser, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const userId = req.user?.id!;
+      const roles = req.user?.roles || [];
+      const result = await this.orderService.updateOrder(req.params.id, req.body, userId, roles);
+      res.status(200).json({
+        success: true,
+        message: 'Cập nhật thông tin đơn hàng thành công',
         data: result,
       });
     } catch (error) {
@@ -271,14 +288,10 @@ export class OrderController {
   public assignZone = async (req: RequestWithUser, res: Response, next: NextFunction): Promise<void> => {
     try {
       const code = req.body?.code || req.params?.code;
-      const { zoneId, toteCode, expectedRouteId, expectedRouteCode } = req.body;
+      const { zoneId, toteCode, facilityId, expectedRouteId, expectedRouteCode } = req.body || {};
       const userId = req.user?.id!;
       if (!code) {
-        res.status(400).json({ success: false, message: 'Thiếu mã bưu kiện (code).' });
-        return;
-      }
-      if (!zoneId) {
-        res.status(400).json({ success: false, message: 'Thiếu mã Phân Khu Kho (zoneId).' });
+        res.status(400).json({ success: false, message: 'Vui lòng quét hoặc nhập mã bưu kiện.' });
         return;
       }
       const result = await this.orderService.assignPackageToZone(
@@ -286,11 +299,76 @@ export class OrderController {
         zoneId,
         userId,
         toteCode,
-        expectedRouteId || expectedRouteCode
+        expectedRouteId || expectedRouteCode,
+        facilityId
       );
+
+      if (result.isException) {
+        res.status(422).json({
+          success: false,
+          errorCode: 'PACKING_EXCEPTION',
+          message: result.message,
+          ...(result.details ? { details: result.details } : {}),
+          data: result,
+        });
+        return;
+      }
+
       res.status(200).json({
         success: true,
-        message: 'Phân loại bưu kiện vào Phân Khu Kho thành công',
+        message: result.instruction || WarehouseMessages.sortInstruction(result.shortCode),
+        data: result,
+      });
+    } catch (error) {
+      next(error);
+    }
+  };
+
+  public getPackingExceptions = async (req: RequestWithUser, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const userId = req.user?.id!;
+      let facilityId = req.query.facilityId as string | undefined;
+      const includeResolved = req.query.includeResolved === 'true' || req.query.includeResolved === '1';
+      if (!facilityId) {
+        const staff = await prisma.staff.findUnique({ where: { userId } });
+        facilityId = staff?.assignedFacilityId || undefined;
+      }
+      const result = await cratePackingService.getPackingExceptions(facilityId, includeResolved);
+      res.status(200).json({
+        success: true,
+        message: 'Lấy danh sách kiện hàng ngoại lệ thành công',
+        data: result,
+      });
+    } catch (error) {
+      next(error);
+    }
+  };
+
+  public resolvePackingException = async (req: RequestWithUser, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const result = await cratePackingService.resolvePackingException(req.params.id);
+      res.status(200).json({
+        success: true,
+        message: 'Đã đánh dấu ngoại lệ đã xử lý.',
+        data: result,
+      });
+    } catch (error) {
+      next(error);
+    }
+  };
+
+  public getFrozenCrateAlerts = async (req: RequestWithUser, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const userId = req.user?.id!;
+      let facilityId = req.query.facilityId as string | undefined;
+      if (!facilityId) {
+        const staff = await prisma.staff.findUnique({ where: { userId } });
+        facilityId = staff?.assignedFacilityId || undefined;
+      }
+      const result = await cratePackingService.getFrozenCrateAlerts(facilityId, true);
+      res.status(200).json({
+        success: true,
+        message: 'Lấy cảnh báo sọt Đông lạnh thành công',
         data: result,
       });
     } catch (error) {
@@ -357,7 +435,7 @@ export class OrderController {
       const result = await this.orderService.sealToteBag(toteCode);
       res.status(200).json({
         success: true,
-        message: 'Chốt niêm phong Sọt Hàng thành công',
+        message: result.message || WarehouseMessages.crateManualSealed(result.shortCode),
         data: result,
       });
     } catch (error) {

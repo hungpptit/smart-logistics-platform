@@ -292,6 +292,12 @@ export const CUSTOMER_TOOLS: ChatTool[] = [
             type: 'boolean',
             description: 'Hàng hóa có dễ vỡ không (mặc định: false)',
           },
+          storageType: {
+            type: 'string',
+            enum: ['NORMAL', 'FRAGILE', 'FROZEN'],
+            description:
+              'Loại bảo quản / phân loại sọt hàng hóa: "NORMAL" (Thường), "FRAGILE" (Dễ vỡ), "FROZEN" (Đông lạnh). Nếu không truyền, hệ thống tự suy ra theo COLD_CHAIN hoặc isFragile.',
+          },
           feePayer: {
             type: 'string',
             description: 'Người thanh toán cước phí: "SENDER" (Người gửi trả) hoặc "RECEIVER" (Người nhận trả cước, mặc định: "SENDER")',

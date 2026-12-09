@@ -1020,6 +1020,7 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
       context,
       loadedTotes: _loadedTotes,
       totalPackageCount: _totalPackageCount,
+      shipmentIdOrCode: _activeRouteId ?? _activeRouteCode,
     );
   }
 

@@ -25,14 +25,16 @@ interface VehicleType {
 interface Vehicle {
   id: string;
   vehicleCode: string;
-  licensePlate: string;
+  plateNumber?: string;
+  licensePlate?: string;
   vehicleTypeId: string;
   assignedFacilityId?: string | null;
   homeFacilityId?: string | null;
   maxWeight: number;
   maxVolume: number;
   maxLength?: number | null;
-  refrigerationSupported: boolean;
+  isRefrigerated?: boolean;
+  refrigerationSupported?: boolean;
   gpsDeviceId?: string | null;
   operatingStatus: 'ACTIVE' | 'MAINTENANCE' | 'RETIRED';
   vehicleType: VehicleType;
@@ -74,9 +76,36 @@ interface ActiveAssignment {
   vehicle: {
     id: string;
     vehicleCode: string;
-    licensePlate: string;
+    plateNumber?: string;
+    licensePlate?: string;
   };
 }
+
+const getVehiclePlate = (v?: { plateNumber?: string | null; licensePlate?: string | null } | null): string =>
+  v?.plateNumber || v?.licensePlate || '—';
+
+const getVehicleRefrigerated = (v?: { isRefrigerated?: boolean | null; refrigerationSupported?: boolean | null } | null): boolean =>
+  Boolean(v?.isRefrigerated ?? v?.refrigerationSupported);
+
+const formatApiValidationError = (data: any, fallback: string): string => {
+  const details = Array.isArray(data?.errors)
+    ? data.errors
+        .flatMap((err: any) => {
+          if (typeof err === 'string') return [err];
+          if (Array.isArray(err?.constraints) && err.constraints.length > 0) {
+            return err.constraints;
+          }
+          if (err?.field && err?.message) return [`${err.field}: ${err.message}`];
+          return [];
+        })
+        .filter(Boolean)
+    : [];
+  const baseMessage = data?.message || fallback;
+  if (details.length > 0) {
+    return `${baseMessage}: ${details.join(' · ')}`;
+  }
+  return baseMessage;
+};
 
 export const VehicleTab: React.FC = () => {
   const { token, user: currentUser } = useAuth();
@@ -268,7 +297,7 @@ export const VehicleTab: React.FC = () => {
       maxWeight: 1000,
       maxVolume: 5,
       maxLength: 3,
-      refrigerationSupported: false,
+      refrigerationSupported: firstNonMotorbike?.typeCode?.toUpperCase() === 'REFRIGERATED_TRUCK',
       gpsDeviceId: '',
       operatingStatus: 'ACTIVE'
     });
@@ -279,15 +308,16 @@ export const VehicleTab: React.FC = () => {
   const handleOpenEditModal = (vehicle: Vehicle) => {
     setIsEditing(true);
     setSelectedVehicleId(vehicle.id);
+    const isRefrigType = vehicle.vehicleType?.typeCode?.toUpperCase() === 'REFRIGERATED_TRUCK';
     setFormData({
       vehicleCode: vehicle.vehicleCode,
-      licensePlate: vehicle.licensePlate,
+      licensePlate: getVehiclePlate(vehicle) === '—' ? '' : getVehiclePlate(vehicle),
       vehicleTypeId: vehicle.vehicleTypeId,
       homeFacilityId: vehicle.assignedFacilityId || vehicle.homeFacilityId || '',
-      maxWeight: vehicle.maxWeight,
-      maxVolume: vehicle.maxVolume,
-      maxLength: vehicle.maxLength || 0,
-      refrigerationSupported: vehicle.refrigerationSupported,
+      maxWeight: Number(vehicle.maxWeight),
+      maxVolume: Number(vehicle.maxVolume),
+      maxLength: vehicle.maxLength ? Number(vehicle.maxLength) : 0,
+      refrigerationSupported: isRefrigType || getVehicleRefrigerated(vehicle),
       gpsDeviceId: vehicle.gpsDeviceId || '',
       operatingStatus: vehicle.operatingStatus
     });
@@ -303,20 +333,36 @@ export const VehicleTab: React.FC = () => {
     setActionError(null);
 
     const selectedType = vehicleTypes.find((t) => t.id === formData.vehicleTypeId);
-    if (selectedType && selectedType.maxDefaultWeight && Number(formData.maxWeight) > selectedType.maxDefaultWeight) {
+    if (!selectedType) {
+      setActionError('Vui lòng chọn loại phương tiện.');
+      setActionLoading(false);
+      return;
+    }
+
+    const cleanPlate = formData.licensePlate.trim().toUpperCase();
+    if (!cleanPlate) {
+      setActionError('Biển kiểm soát không được để trống.');
+      setActionLoading(false);
+      return;
+    }
+
+    if (selectedType.maxDefaultWeight && Number(formData.maxWeight) > selectedType.maxDefaultWeight) {
       setActionError(`Tải trọng tối đa (${Number(formData.maxWeight).toLocaleString('vi-VN')} kg) không được vượt quá giới hạn tải trọng của loại xe này (${selectedType.maxDefaultWeight.toLocaleString('vi-VN')} kg).`);
       setActionLoading(false);
       return;
     }
 
+    const isRefrigeratedType = selectedType.typeCode.toUpperCase() === 'REFRIGERATED_TRUCK';
     const payload = {
-      ...formData,
+      vehicleCode: formData.vehicleCode.trim(),
+      plateNumber: cleanPlate,
+      vehicleTypeId: formData.vehicleTypeId,
       assignedFacilityId: formData.homeFacilityId === '' ? undefined : formData.homeFacilityId,
-      homeFacilityId: formData.homeFacilityId === '' ? undefined : formData.homeFacilityId,
-      maxLength: formData.maxLength ? Number(formData.maxLength) : undefined,
       maxWeight: Number(formData.maxWeight),
       maxVolume: Number(formData.maxVolume),
-      gpsDeviceId: formData.gpsDeviceId === '' ? undefined : formData.gpsDeviceId
+      maxLength: formData.maxLength ? Number(formData.maxLength) : undefined,
+      isRefrigerated: isRefrigeratedType ? true : Boolean(formData.refrigerationSupported),
+      operatingStatus: formData.operatingStatus,
     };
 
     try {
@@ -339,7 +385,7 @@ export const VehicleTab: React.FC = () => {
         setShowVehicleModal(false);
         fetchVehicles(currentPage);
       } else {
-        setActionError(data.message || 'Có lỗi xảy ra trong quá trình xử lý.');
+        setActionError(formatApiValidationError(data, 'Có lỗi xảy ra trong quá trình xử lý.'));
       }
     } catch (err) {
       console.error(err);
@@ -439,7 +485,7 @@ export const VehicleTab: React.FC = () => {
         fetchAssignments();
         fetchVehicles(currentPage);
       } else {
-        setActionError(data.message || 'Lỗi khi thực hiện phân công xe.');
+        setActionError(formatApiValidationError(data, 'Lỗi khi thực hiện phân công xe.'));
       }
     } catch (err) {
       console.error(err);
@@ -636,7 +682,7 @@ export const VehicleTab: React.FC = () => {
                       {/* Code & Plate */}
                       <td className="p-4">
                         <div className="flex flex-col gap-0.5">
-                          <span className="font-bold text-[#161D25]">{vh.licensePlate}</span>
+                          <span className="font-bold text-[#161D25]">{getVehiclePlate(vh)}</span>
                           <span className="text-[10px] font-mono text-gray-500">{vh.vehicleCode}</span>
                           {vh.gpsDeviceId && (
                             <span className="text-[9px] text-gray-400 font-mono mt-0.5">
@@ -709,10 +755,10 @@ export const VehicleTab: React.FC = () => {
                       {/* Capacities */}
                       <td className="p-4">
                         <div className="flex flex-col gap-0.5 text-gray-600 font-mono text-[11px]">
-                          <span>⚖️ {vh.maxWeight.toLocaleString('vi-VN')} kg</span>
-                          <span>📦 {vh.maxVolume.toLocaleString('vi-VN')} m³</span>
+                          <span>⚖️ {vh.maxWeight != null ? Number(vh.maxWeight).toLocaleString('vi-VN') : '—'} kg</span>
+                          <span>📦 {vh.maxVolume != null ? Number(vh.maxVolume).toLocaleString('vi-VN') : '—'} m³</span>
                           {vh.maxLength && <span>📏 Dài: {vh.maxLength}m</span>}
-                          {vh.refrigerationSupported && (
+                          {(getVehicleRefrigerated(vh) || vh.vehicleType?.typeCode?.toUpperCase() === 'REFRIGERATED_TRUCK') && (
                             <span className="text-[8px] font-bold text-blue-600 bg-blue-50 px-1 py-0.5 rounded self-start mt-0.5 uppercase">
                               ❄️ Bảo quản lạnh
                             </span>
@@ -848,10 +894,12 @@ export const VehicleTab: React.FC = () => {
                     value={formData.vehicleTypeId}
                     onChange={(selectedId) => {
                       const selectedType = vehicleTypes.find((t) => t.id === selectedId);
+                      const isRefrigType = selectedType?.typeCode?.toUpperCase() === 'REFRIGERATED_TRUCK';
                       setFormData({
                         ...formData,
                         vehicleTypeId: selectedId,
-                        maxWeight: selectedType?.maxDefaultWeight || formData.maxWeight
+                        maxWeight: selectedType?.maxDefaultWeight || formData.maxWeight,
+                        refrigerationSupported: isRefrigType ? true : formData.refrigerationSupported
                       });
                     }}
                     placeholder="-- Chọn loại phương tiện --"
@@ -921,9 +969,9 @@ export const VehicleTab: React.FC = () => {
                     className="w-full px-3 py-2 border border-gray-300 rounded text-xs focus:outline-none focus:ring-1 focus:ring-[#bc0100] focus:border-[#bc0100]"
                     placeholder="Khả năng tải (VD: 1500)"
                   />
-                  {selectedVehicleType && selectedVehicleType.maxDefaultWeight && (
+                  {selectedVehicleType && selectedVehicleType.maxDefaultWeight != null && (
                     <p className="text-[9px] text-[#bc0100] mt-1 font-medium italic">
-                      * Giới hạn cho phép: tối đa {selectedVehicleType.maxDefaultWeight.toLocaleString('vi-VN')} kg
+                      * Giới hạn cho phép: tối đa {Number(selectedVehicleType.maxDefaultWeight).toLocaleString('vi-VN')} kg
                     </p>
                   )}
                 </div>
@@ -954,18 +1002,34 @@ export const VehicleTab: React.FC = () => {
                 </div>
 
                 {/* Refrigeration support */}
-                <div className="flex items-center gap-2 pt-5">
-                  <input
-                    type="checkbox"
-                    id="refrigCheckbox"
-                    checked={formData.refrigerationSupported}
-                    onChange={(e) => setFormData({ ...formData, refrigerationSupported: e.target.checked })}
-                    className="w-4 h-4 text-[#bc0100] border-gray-300 rounded focus:ring-[#bc0100] cursor-pointer"
-                  />
-                  <label htmlFor="refrigCheckbox" className="font-bold text-gray-700 cursor-pointer select-none text-[10px] uppercase">
-                    Hỗ trợ bảo quản lạnh (Refrigerated)
-                  </label>
-                </div>
+                {(() => {
+                  const isRefrigType = selectedVehicleType?.typeCode?.toUpperCase() === 'REFRIGERATED_TRUCK';
+                  return (
+                    <div className="flex flex-col justify-center gap-1 pt-4">
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="checkbox"
+                          id="refrigCheckbox"
+                          disabled={isRefrigType}
+                          checked={isRefrigType || formData.refrigerationSupported}
+                          onChange={(e) => setFormData({ ...formData, refrigerationSupported: e.target.checked })}
+                          className="w-4 h-4 text-[#bc0100] border-gray-300 rounded focus:ring-[#bc0100] cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
+                        />
+                        <label
+                          htmlFor="refrigCheckbox"
+                          className={`font-bold text-gray-700 select-none text-[10px] uppercase ${isRefrigType ? 'cursor-not-allowed opacity-80' : 'cursor-pointer'}`}
+                        >
+                          Có thùng lạnh / Bảo quản lạnh (Refrigerated)
+                        </label>
+                      </div>
+                      <p className="text-[9px] text-gray-500 leading-tight pl-6">
+                        {isRefrigType
+                          ? 'Tự động bật bắt buộc với loại Xe tải đông lạnh.'
+                          : 'Tích nếu xe tải/container có gắn thùng lạnh (cho phép bốc sọt Đông lạnh DL).'}
+                      </p>
+                    </div>
+                  );
+                })()}
               </div>
 
               <div className="pt-4 border-t border-[#e2e8f0] flex justify-end gap-2 bg-gray-50 -mx-6 -mb-6 p-4">
@@ -1019,7 +1083,7 @@ export const VehicleTab: React.FC = () => {
               <div className="bg-[#bc0100]/5 border border-[#bc0100]/15 rounded-xl p-3.5 text-xs space-y-2">
                 <div className="flex justify-between items-center">
                   <span className="text-gray-500 font-bold uppercase text-[10px]">Phương tiện:</span>
-                  <span className="font-bold text-[#161D25] text-sm">{selectedVehicleForAssign.licensePlate} <span className="text-xs font-normal text-gray-500">({selectedVehicleForAssign.vehicleCode})</span></span>
+                  <span className="font-bold text-[#161D25] text-sm">{getVehiclePlate(selectedVehicleForAssign)} <span className="text-xs font-normal text-gray-500">({selectedVehicleForAssign.vehicleCode})</span></span>
                 </div>
                 <div className="flex justify-between items-center">
                   <span className="text-gray-500 font-bold uppercase text-[10px]">Loại phương tiện:</span>
@@ -1052,7 +1116,7 @@ export const VehicleTab: React.FC = () => {
                   let label = `${drv.fullName} (${drv.employeeCode}) - Bằng ${drv.driverLicenseClass || 'A1'}`;
                   if (isAssigned) {
                     const prevAssign = activeAssignments.find((a) => a.driverId === drv.id);
-                    label += ` [Đang gán xe ${prevAssign?.vehicle.licensePlate}]`;
+                    label += ` [Đang gán xe ${getVehiclePlate(prevAssign?.vehicle)}]`;
                   }
                   return {
                     value: drv.id,

@@ -781,182 +781,213 @@ export class RoutingService {
         routeType
       );
 
-      totalOptimizationDistanceKm += plannedDistanceKm;
-      totalOptimizationDurationMin += plannedDurationMin;
-
-      // 2. Create Route record
-      const routeCode = `RT-${Date.now().toString().slice(-4)}${Math.floor(1000 + Math.random() * 9000)}`;
-      const route = await prisma.route.create({
-        data: {
-          routeCode,
-          driverVehicleAssignmentId: activeAssignment?.id || null,
-          startFacilityId: facilityId,
-          endFacilityId: facilityId,
-          optimizationId: optimization.id,
-          plannedDistanceKm,
-          plannedDurationMin,
-          totalStops: sortedOrders.length,
-          status: 'PLANNED',
-        },
-      });
-
-      // 2b. Automatically create a DispatchTask for the assigned driver
-      const taskCode = `TSK-${Date.now().toString().slice(-4)}${Math.floor(1000 + Math.random() * 9000)}`;
-      await prisma.dispatchTask.create({
-        data: {
-          taskCode,
-          routeId: route.id,
-          assignedBy: creatorId || driver.userId,
-          assignedTo: driver.id,
-          taskType: 'ASSIGN_ROUTE',
-          priority: 1,
-          status: 'PENDING',
-        },
-      });
-      const orderIds = sortedOrders.map((o: any) => o.id);
-      const allPackages = await prisma.package.findMany({
-        where: { orderId: { in: orderIds } },
-      });
-      
-      const existingShipmentPackages = await prisma.shipmentPackage.findMany({
-        where: { packageId: { in: allPackages.map((p) => p.id) } },
-        select: { packageId: true },
-      });
-      const assignedPkgIds = new Set(existingShipmentPackages.map((sp) => sp.packageId));
-
-      const packagesByOrderId = new Map<string, typeof allPackages>();
-      for (const pkg of allPackages) {
-        if (!packagesByOrderId.has(pkg.orderId)) {
-          packagesByOrderId.set(pkg.orderId, []);
+      // Bảo vệ song song: khóa advisory theo orderId (theo thứ tự tăng dần tránh deadlock)
+      // để đồng bộ với OrderService.updateOrder / cancelOrder / updateStatus trên đơn CREATED.
+      const createdRoute = await prisma.$transaction(async (tx) => {
+        const sortedLockIds: string[] = Array.from(
+          new Set<string>(sortedOrders.map((o: any) => String(o.id)))
+        ).sort();
+        for (const oid of sortedLockIds) {
+          await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${oid}))`;
         }
-        packagesByOrderId.get(pkg.orderId)!.push(pkg);
-      }
 
-      // 4. Create Shipments and RouteStops, then perform batch updates
-      const pickupOrderIds: string[] = [];
-      const deliveryOrderIds: string[] = [];
-      const historyData: any[] = [];
-      const shipmentPackagesData: any[] = [];
+        const freshOrderRows = await tx.order.findMany({
+          where: { id: { in: sortedLockIds } },
+        });
+        const freshOrderMap = new Map(freshOrderRows.map((fo) => [fo.id, fo]));
 
-      let sequenceIndex = 1;
-      for (const order of sortedOrders) {
-        // Create Shipment record
-        const shipmentCode = `SH-${Date.now().toString().slice(-4)}${Math.floor(1000 + Math.random() * 9000)}`;
-        const originFacId = order.originFacilityId || facilityId;
-        const destFacId = order.destinationFacilityId || facilityId;
+        const eligibleOrders = sortedOrders
+          .map((o: any) => freshOrderMap.get(o.id))
+          .filter((fo: any): fo is NonNullable<typeof fo> => {
+            if (!fo) return false;
+            const isValidDelivery = fo.status === OrderStatus.AT_HUB;
+            const isValidPickup =
+              fo.pickupType === 'PICKUP' &&
+              (fo.status === OrderStatus.CREATED || fo.status === OrderStatus.READY_FOR_PICKUP);
+            return isValidDelivery || isValidPickup;
+          });
 
-        const shipment = await prisma.shipment.create({
+        if (eligibleOrders.length === 0) {
+          return null;
+        }
+
+        const routeCode = `RT-${Date.now().toString().slice(-4)}${Math.floor(1000 + Math.random() * 9000)}`;
+        const route = await tx.route.create({
           data: {
-            shipmentCode,
-            status: 'ASSIGNED',
-            routeId: route.id,
-            originFacilityId: originFacId,
-            destinationFacilityId: destFacId,
-            createdBy: creatorId || null,
+            routeCode,
+            driverVehicleAssignmentId: activeAssignment?.id || null,
+            startFacilityId: facilityId,
+            endFacilityId: facilityId,
+            optimizationId: optimization.id,
+            plannedDistanceKm,
+            plannedDurationMin,
+            totalStops: eligibleOrders.length,
+            status: 'PLANNED',
           },
         });
 
-        if (originFacId && destFacId && originFacId !== destFacId) {
-          await prisma.shipmentTransfer.create({
-            data: {
-              shipmentId: shipment.id,
-              fromFacilityId: originFacId,
-              toFacilityId: destFacId,
-              status: TransferStatus.PENDING,
-            },
-          });
-        }
-
-        const isPickup = order.status !== OrderStatus.AT_HUB && order.status !== OrderStatus.OUT_FOR_DELIVERY && order.status !== OrderStatus.DELIVERED;
-        const nextStatus = isPickup ? OrderStatus.PICKUP_ASSIGNED : OrderStatus.READY_FOR_DISPATCH;
-
-        if (isPickup) {
-          pickupOrderIds.push(order.id);
-        } else {
-          deliveryOrderIds.push(order.id);
-        }
-
-        // Create RouteStop record first
-        const routeStop = await prisma.routeStop.create({
+        const taskCode = `TSK-${Date.now().toString().slice(-4)}${Math.floor(1000 + Math.random() * 9000)}`;
+        await tx.dispatchTask.create({
           data: {
+            taskCode,
             routeId: route.id,
-            shipmentId: shipment.id,
-            orderId: order.id,
-            stopType: isPickup ? 'PICKUP' : 'DELIVERY',
-            sequence: sequenceIndex++,
-            addressSnapshot: (isPickup ? order.pickupAddressText : order.deliveryAddressText) || 'Unknown Address',
-            latitude: (isPickup ? order.pickupLatitude : order.deliveryLatitude) || facilityLocation.lat,
-            longitude: (isPickup ? order.pickupLongitude : order.deliveryLongitude) || facilityLocation.lng,
+            assignedBy: creatorId || driver.userId,
+            assignedTo: driver.id,
+            taskType: 'ASSIGN_ROUTE',
+            priority: 1,
             status: 'PENDING',
           },
         });
 
-        // Insert initial TrackingEvent log with routeStopId linked
-        await prisma.trackingEvent.create({
-          data: {
-            shipmentId: shipment.id,
-            routeStopId: routeStop.id,
-            eventType: 'DRIVER_ASSIGNED',
-            description: isPickup
-              ? `Đơn hàng đã được bưu cục phân công tài xế đến lấy hàng`
-              : `Đơn hàng đã được bưu cục phân công tài xế giao hàng`,
-            latitude: facilityLocation.lat,
-            longitude: facilityLocation.lng,
-            createdBy: creatorId || null,
-          },
+        const orderIds: string[] = eligibleOrders.map((o: any) => String(o.id));
+        const allPackages = await tx.package.findMany({
+          where: { orderId: { in: orderIds } },
         });
 
-        // Collect shipment package mappings (only for packages not yet assigned to any shipment)
-        const orderPkgs = packagesByOrderId.get(order.id) || [];
-        for (const pkg of orderPkgs) {
-          if (!assignedPkgIds.has(pkg.id)) {
-            shipmentPackagesData.push({
-              shipmentId: shipment.id,
-              packageId: pkg.id,
-            });
-            assignedPkgIds.add(pkg.id);
+        const existingShipmentPackages = await tx.shipmentPackage.findMany({
+          where: { packageId: { in: allPackages.map((p) => p.id) } },
+          select: { packageId: true },
+        });
+        const assignedPkgIds = new Set(existingShipmentPackages.map((sp) => sp.packageId));
+
+        const packagesByOrderId = new Map<string, typeof allPackages>();
+        for (const pkg of allPackages) {
+          if (!packagesByOrderId.has(pkg.orderId)) {
+            packagesByOrderId.set(pkg.orderId, []);
           }
+          packagesByOrderId.get(pkg.orderId)!.push(pkg);
         }
 
-        // Collect order status history
-        historyData.push({
-          orderId: order.id,
-          status: nextStatus,
-          changedByUserId: creatorId || null,
-          reason: isPickup
-            ? `Đơn hàng đã được bưu cục tiếp nhận và phân công tài xế đến lấy hàng (Chuyến ${routeCode}${bucket.pickupShiftLabel ? ` · ${bucket.pickupShiftLabel}` : ''})`
-            : `Đơn hàng đã được bưu cục phân loại vào khu vực giao hàng, sẵn sàng xuất kho đi giao (Chuyến ${routeCode})`,
-        });
-      }
+        const pickupOrderIds: string[] = [];
+        const deliveryOrderIds: string[] = [];
+        const historyData: any[] = [];
+        const shipmentPackagesData: any[] = [];
 
-      // Batch insert shipment packages securely with skipDuplicates
-      if (shipmentPackagesData.length > 0) {
-        await prisma.shipmentPackage.createMany({
-          data: shipmentPackagesData,
-          skipDuplicates: true,
-        });
-      }
+        let sequenceIndex = 1;
+        for (const order of eligibleOrders) {
+          const shipmentCode = `SH-${Date.now().toString().slice(-4)}${Math.floor(1000 + Math.random() * 9000)}`;
+          const originFacId = order.originFacilityId || facilityId;
+          const destFacId = order.destinationFacilityId || facilityId;
 
-      // Batch update order statuses
-      if (pickupOrderIds.length > 0) {
-        await prisma.order.updateMany({
-          where: { id: { in: pickupOrderIds } },
-          data: { status: OrderStatus.PICKUP_ASSIGNED },
-        });
-      }
-      if (deliveryOrderIds.length > 0) {
-        await prisma.order.updateMany({
-          where: { id: { in: deliveryOrderIds } },
-          data: { status: OrderStatus.READY_FOR_DISPATCH },
-        });
-      }
+          const shipment = await tx.shipment.create({
+            data: {
+              shipmentCode,
+              status: 'ASSIGNED',
+              routeId: route.id,
+              originFacilityId: originFacId,
+              destinationFacilityId: destFacId,
+              createdBy: creatorId || null,
+            },
+          });
 
-      // Batch insert order status history logs
-      if (historyData.length > 0) {
-        await prisma.orderStatusHistory.createMany({ data: historyData });
-      }
+          if (originFacId && destFacId && originFacId !== destFacId) {
+            await tx.shipmentTransfer.create({
+              data: {
+                shipmentId: shipment.id,
+                fromFacilityId: originFacId,
+                toFacilityId: destFacId,
+                status: TransferStatus.PENDING,
+              },
+            });
+          }
 
-      createdRoutes.push(route);
+          const isPickup = order.status !== OrderStatus.AT_HUB;
+          const nextStatus = isPickup ? OrderStatus.PICKUP_ASSIGNED : OrderStatus.READY_FOR_DISPATCH;
+
+          if (isPickup) {
+            pickupOrderIds.push(order.id);
+          } else {
+            deliveryOrderIds.push(order.id);
+          }
+
+          const routeStop = await tx.routeStop.create({
+            data: {
+              routeId: route.id,
+              shipmentId: shipment.id,
+              orderId: order.id,
+              stopType: isPickup ? 'PICKUP' : 'DELIVERY',
+              sequence: sequenceIndex++,
+              addressSnapshot: (isPickup ? order.pickupAddressText : order.deliveryAddressText) || 'Unknown Address',
+              latitude: (isPickup ? order.pickupLatitude : order.deliveryLatitude) || facilityLocation.lat,
+              longitude: (isPickup ? order.pickupLongitude : order.deliveryLongitude) || facilityLocation.lng,
+              status: 'PENDING',
+            },
+          });
+
+          await tx.trackingEvent.create({
+            data: {
+              shipmentId: shipment.id,
+              routeStopId: routeStop.id,
+              eventType: 'DRIVER_ASSIGNED',
+              description: isPickup
+                ? `Đơn hàng đã được bưu cục phân công tài xế đến lấy hàng`
+                : `Đơn hàng đã được bưu cục phân công tài xế giao hàng`,
+              latitude: facilityLocation.lat,
+              longitude: facilityLocation.lng,
+              createdBy: creatorId || null,
+            },
+          });
+
+          const orderPkgs = packagesByOrderId.get(order.id) || [];
+          for (const pkg of orderPkgs) {
+            if (!assignedPkgIds.has(pkg.id)) {
+              shipmentPackagesData.push({
+                shipmentId: shipment.id,
+                packageId: pkg.id,
+              });
+              assignedPkgIds.add(pkg.id);
+            }
+          }
+
+          historyData.push({
+            orderId: order.id,
+            status: nextStatus,
+            changedByUserId: creatorId || null,
+            reason: isPickup
+              ? `Đơn hàng đã được bưu cục tiếp nhận và phân công tài xế đến lấy hàng (Chuyến ${routeCode}${bucket.pickupShiftLabel ? ` · ${bucket.pickupShiftLabel}` : ''})`
+              : `Đơn hàng đã được bưu cục phân loại vào khu vực giao hàng, sẵn sàng xuất kho đi giao (Chuyến ${routeCode})`,
+          });
+        }
+
+        if (shipmentPackagesData.length > 0) {
+          await tx.shipmentPackage.createMany({
+            data: shipmentPackagesData,
+            skipDuplicates: true,
+          });
+        }
+
+        if (pickupOrderIds.length > 0) {
+          await tx.order.updateMany({
+            where: {
+              id: { in: pickupOrderIds },
+              status: { in: [OrderStatus.CREATED, OrderStatus.READY_FOR_PICKUP] },
+              pickupType: 'PICKUP',
+            },
+            data: { status: OrderStatus.PICKUP_ASSIGNED },
+          });
+        }
+        if (deliveryOrderIds.length > 0) {
+          await tx.order.updateMany({
+            where: {
+              id: { in: deliveryOrderIds },
+              status: OrderStatus.AT_HUB,
+            },
+            data: { status: OrderStatus.READY_FOR_DISPATCH },
+          });
+        }
+
+        if (historyData.length > 0) {
+          await tx.orderStatusHistory.createMany({ data: historyData });
+        }
+
+        return route;
+      });
+
+      if (createdRoute) {
+        totalOptimizationDistanceKm += plannedDistanceKm;
+        totalOptimizationDurationMin += plannedDurationMin;
+        createdRoutes.push(createdRoute);
+      }
       }
     }
 

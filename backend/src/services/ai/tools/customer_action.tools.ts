@@ -6,6 +6,9 @@ import { actionTokenService, ActionType } from '../action_token.service';
 import { ToolContext } from './customer_read.tools';
 import { BadRequestException } from '../../../middlewares/error.middleware';
 import { resolvePickupShiftInfo } from '../../routing/vrp.service';
+import { resolveStorageType } from '../../warehouse/packing.engine';
+import { STORAGE_TYPE_LABEL_VI, StorageType } from '../../warehouse/packing.types';
+import { hasPaymentLockedOrderEdit } from '../../../utils/payment-eligibility';
 
 const pricingService = new PricingService();
 const orderService = new OrderService();
@@ -176,6 +179,13 @@ export async function requestUpdateDeliveryInfo(
         orderCode,
         customerId: ctx.customerId,
       },
+      include: {
+        payment: true,
+        routeStops: {
+          where: { status: { in: ['PENDING', 'ARRIVED'] } },
+          select: { id: true },
+        },
+      },
     });
 
     if (!order) {
@@ -185,14 +195,13 @@ export async function requestUpdateDeliveryInfo(
       };
     }
 
-    // KHÓA NGHIỆP VỤ: Đã vào kho AT_HUB hoặc đang đi giao thì KHÓA SỬA
-    const editableStatuses = ['CREATED', 'READY_FOR_PICKUP'];
-    if (!editableStatuses.includes(order.status)) {
+    // KHÓA NGHIỆP VỤ: Chỉ cho phép chỉnh sửa khi đơn còn ở CREATED (trước READY_FOR_PICKUP) và chưa điều phối
+    if (order.status !== 'CREATED' || order.routeStops.length > 0) {
       return {
         success: false,
         allowed: false,
         currentStatus: order.status,
-        message: `Đơn hàng ${order.orderCode} hiện đang ở trạng thái "${order.status}" (hàng đã vào kho trung chuyển phân loại tự động hoặc đang xuất tuyến đi giao). Để tránh thất lạc và sai lệch mã barcode luồng phân tuyến, hệ thống đã khóa việc sửa đổi địa chỉ. Quý khách vui lòng liên hệ bộ phận CSKH qua kênh hỗ trợ chính thức nếu cần hỗ trợ đổi tuyến khẩn cấp.`,
+        message: `Đơn hàng ${order.orderCode} hiện đang ở trạng thái "${order.status}" (không còn ở trạng thái Đã tạo đơn CREATED). Để tránh sai lệch lộ trình và phân loại tại bưu cục, hệ thống đã khóa chỉnh sửa địa chỉ giao nhận. Quý khách có thể hủy đơn (nếu chưa điều phối) hoặc liên hệ bộ phận CSKH qua kênh hỗ trợ chính thức.`,
       };
     }
 
@@ -207,6 +216,15 @@ export async function requestUpdateDeliveryInfo(
       };
     }
 
+    if (hasPaymentLockedOrderEdit(order.payment) && newAddress) {
+      return {
+        success: false,
+        allowed: false,
+        currentStatus: order.status,
+        message: `Đơn hàng ${order.orderCode} đã thanh toán cước nên hệ thống không hỗ trợ thay đổi địa chỉ nhận hàng làm thay đổi cước phí/kho xử lý. Quý khách vẫn có thể cập nhật số điện thoại người nhận hoặc ghi chú nhé.`,
+      };
+    }
+
     const token = await actionTokenService.createToken(
       {
         actionType: 'UPDATE_DELIVERY_INFO',
@@ -216,7 +234,8 @@ export async function requestUpdateDeliveryInfo(
         summary: `Cập nhật thông tin nhận hàng đơn ${order.orderCode}`,
         details: {
           receiverPhone: newPhone || order.receiverPhone,
-          deliveryAddressText: newAddress || order.deliveryAddressText,
+          receiverName: order.receiverName,
+          deliveryAddressText: newAddress || undefined,
           note,
         },
       },
@@ -409,6 +428,7 @@ export async function createDraftOrder(
     codAmount?: number;
     description?: string;
     isFragile?: boolean;
+    storageType?: StorageType | string;
     feePayer?: 'SENDER' | 'RECEIVER';
     pickupAddressText?: string;
     senderName?: string;
@@ -456,7 +476,17 @@ export async function createDraftOrder(
 
     const codAmount = Number(args?.codAmount) || 0;
     const description = args?.description?.trim() || 'Hàng hóa thông thường';
-    const isFragile = Boolean(args?.isFragile);
+    const rawFragile = Boolean(args?.isFragile);
+    const resolvedStorage = resolveStorageType(
+      {
+        storageType: args?.storageType ?? null,
+        isFragile: rawFragile,
+      },
+      { serviceCode }
+    );
+    const storageType = resolvedStorage.storageType;
+    const storageTypeLabel = STORAGE_TYPE_LABEL_VI[storageType];
+    const isFragile = rawFragile || storageType === 'FRAGILE';
     const feePayer = args?.feePayer === 'RECEIVER' ? 'RECEIVER' : 'SENDER';
     const feePayerText = feePayer === 'RECEIVER' ? 'Người nhận trả cước' : 'Người gửi trả cước';
 
@@ -586,6 +616,8 @@ export async function createDraftOrder(
         feePayerText,
         description,
         isFragile,
+        storageType,
+        storageTypeLabel,
         senderName,
         senderPhone,
         pickupAddressText,
@@ -635,6 +667,8 @@ export async function createDraftOrder(
         feePayerText,
         description,
         isFragile,
+        storageType,
+        storageTypeLabel,
         senderName,
         senderPhone,
         pickupAddressText,
@@ -664,6 +698,8 @@ export async function createDraftOrder(
         feePayerText,
         description,
         isFragile,
+        storageType,
+        storageTypeLabel,
         senderName,
         senderPhone,
         pickupAddressText,
@@ -675,7 +711,7 @@ export async function createDraftOrder(
         estimatedTotalFee: totalShippingFee,
         formattedEta: priceResult.formattedDeliveryEta,
       },
-      message: `Em đã tạo đơn hàng nháp và chuẩn bị thẻ xác nhận đặt đơn với thông tin sau:\n- Người gửi: **${senderName}** (${senderPhone})\n- Điểm lấy hàng: **${pickupAddressText}**\n- Hình thức gửi: **${pickupTypeText}**${pickupScheduleText}\n- Người nhận: **${receiverName}** (${receiverPhone})\n- Địa chỉ giao: **${deliveryAddress}**\n- Kiện hàng: **${description}** (${weightKg} kg, ${isFragile ? 'Dễ vỡ' : 'Tiêu chuẩn'})\n- Gói dịch vụ: **${serviceName}** (${feePayerText})${codText}${feeText}${totalText}\n\nQuý khách vui lòng kiểm tra lại thông tin và bấm nút **[Xác nhận đặt đơn hàng]** bên dưới trong vòng 5 phút để hệ thống tạo đơn ngay nhé!`,
+      message: `Em đã tạo đơn hàng nháp và chuẩn bị thẻ xác nhận đặt đơn với thông tin sau:\n- Người gửi: **${senderName}** (${senderPhone})\n- Điểm lấy hàng: **${pickupAddressText}**\n- Hình thức gửi: **${pickupTypeText}**${pickupScheduleText}\n- Người nhận: **${receiverName}** (${receiverPhone})\n- Địa chỉ giao: **${deliveryAddress}**\n- Kiện hàng: **${description}** (${weightKg} kg, Bảo quản: **${storageTypeLabel}**${isFragile && storageType !== 'FRAGILE' ? ' - Dễ vỡ' : ''})\n- Gói dịch vụ: **${serviceName}** (${feePayerText})${codText}${feeText}${totalText}\n\nQuý khách vui lòng kiểm tra lại thông tin và bấm nút **[Xác nhận đặt đơn hàng]** bên dưới trong vòng 5 phút để hệ thống tạo đơn ngay nhé!`,
     };
   } catch (error: any) {
     console.error('[Tool: create_draft_order] Lỗi:', error);
@@ -767,33 +803,48 @@ export async function executeConfirmedAction(
     if (!payload.orderId) {
       return { success: false, message: 'Không tìm thấy thông tin đơn hàng cần cập nhật.' };
     }
-    const updatedOrder = await prisma.order.update({
-      where: { id: payload.orderId },
-      data: {
-        deliveryAddressText: payload.details.deliveryAddressText,
-        receiverPhone: payload.details.receiverPhone,
-        updatedBy: userId,
-      },
-    });
+    try {
+      const updateDto: any = {};
+      if (payload.details.receiverPhone) {
+        updateDto.receiverContact = {
+          fullName: payload.details.receiverName || 'Người nhận',
+          phone: String(payload.details.receiverPhone).replace(/[\s\.\-\(\)]/g, ''),
+        };
+      }
+      if (payload.details.deliveryAddressText) {
+        const parsedDelivery = await parseAddressToDto(payload.details.deliveryAddressText);
+        updateDto.deliveryAddress = {
+          addressLine1: parsedDelivery.addressLine1,
+          ward: parsedDelivery.ward,
+          province: parsedDelivery.province,
+          wardCode: parsedDelivery.wardCode,
+          country: 'Vietnam',
+        };
+      }
 
-    await prisma.orderStatusHistory.create({
-      data: {
-        orderId: updatedOrder.id,
-        status: updatedOrder.status,
-        changedByUserId: userId,
-        reason: `Cập nhật thông tin giao nhận qua Trợ lý AI: SĐT ${payload.details.receiverPhone}, Địa chỉ: ${payload.details.deliveryAddressText}`,
-      },
-    });
+      const updatedOrder = await orderService.updateOrder(
+        payload.orderId,
+        updateDto,
+        userId,
+        ['CUSTOMER']
+      );
 
-    return {
-      success: true,
-      message: `Đã cập nhật thông tin nhận hàng thành công cho đơn ${updatedOrder.orderCode}.`,
-      data: {
-        orderCode: updatedOrder.orderCode,
-        receiverPhone: updatedOrder.receiverPhone,
-        deliveryAddressText: updatedOrder.deliveryAddressText,
-      },
-    };
+      return {
+        success: true,
+        message: `Đã cập nhật thông tin nhận hàng thành công cho đơn ${updatedOrder.orderCode}.`,
+        data: {
+          orderCode: updatedOrder.orderCode,
+          receiverPhone: updatedOrder.receiverPhone,
+          deliveryAddressText: updatedOrder.deliveryAddressText,
+          destinationFacilityId: updatedOrder.destinationFacilityId,
+        },
+      };
+    } catch (updateErr: any) {
+      return {
+        success: false,
+        message: updateErr?.message || 'Không thể cập nhật thông tin giao nhận lúc này.',
+      };
+    }
   }
 
   if (actionType === 'RESCHEDULE_DELIVERY') {
@@ -887,6 +938,7 @@ export async function executeConfirmedAction(
             width: 15,
             height: 10,
             isFragile: Boolean(details.isFragile),
+            storageType: details.storageType || undefined,
             description: details.description || 'Hàng hóa thông thường',
           },
         ],

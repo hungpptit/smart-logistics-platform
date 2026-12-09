@@ -1,4 +1,4 @@
-import { IsArray, IsUUID, IsEnum, IsNotEmpty, IsOptional, IsString, IsNumber } from 'class-validator';
+import { IsArray, IsUUID, IsEnum, IsNotEmpty, IsOptional, IsString, IsNumber, IsBoolean } from 'class-validator';
 import { ShipmentStatus } from '@prisma/client';
 
 export class CreateShipmentDto {
@@ -39,4 +39,8 @@ export class UpdateShipmentStatusDto {
 
   @IsOptional()
   isGateOutApproval?: boolean;
+
+  @IsBoolean({ message: 'Trường confirmUnderload phải là boolean' })
+  @IsOptional()
+  confirmUnderload?: boolean;
 }

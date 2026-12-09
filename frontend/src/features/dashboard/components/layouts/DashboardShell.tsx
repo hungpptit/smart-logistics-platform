@@ -4,6 +4,7 @@ import { Sidebar } from './Sidebar';
 import type { MenuItem } from './Sidebar';
 import { MobileHeader } from './MobileHeader';
 import { ProfileTab } from '../profile/ProfileTab';
+import { DashboardTabErrorBoundary } from './DashboardTabErrorBoundary';
 
 /** Context label shown next to the role badge, adapted to who is signed in. */
 const getWorkspaceLabel = (roles: string[]): string => {
@@ -94,12 +95,17 @@ export const DashboardShell: React.FC<DashboardShellProps> = ({
           </div>
         )}
 
-        {/* Dynamic Tab Body */}
-        {resolvedActiveTab === 'profile' ? (
-          <ProfileTab />
-        ) : (
-          CurrentTabComponent && <CurrentTabComponent />
-        )}
+        {/* Dynamic Tab Body (isolated per tab by Error Boundary) */}
+        <DashboardTabErrorBoundary
+          key={resolvedActiveTab}
+          tabLabel={currentTabItem?.label || (resolvedActiveTab === 'profile' ? 'Hồ sơ cá nhân' : undefined)}
+        >
+          {resolvedActiveTab === 'profile' ? (
+            <ProfileTab />
+          ) : (
+            CurrentTabComponent && <CurrentTabComponent />
+          )}
+        </DashboardTabErrorBoundary>
       </main>
     </div>
   );

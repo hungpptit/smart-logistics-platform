@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
@@ -7,6 +8,72 @@ import '../core/constants/api_constants.dart';
 import '../navigation/polyline_codec.dart';
 import '../navigation/route_model.dart';
 import 'auth_service.dart';
+
+/// Structured response for POST /shipments/load-tote preserving server Vietnamese messages,
+/// error codes (HTTP 400/409/422), optional details, load metrics, warnings, and loading order hints.
+class ToteLoadResult {
+  final bool success;
+  final int? statusCode;
+  final String? errorCode;
+  final String message;
+  final String? details;
+  final bool isNetworkOrTimeout;
+  final Map<String, dynamic>? data;
+
+  const ToteLoadResult({
+    required this.success,
+    required this.message,
+    this.details,
+    this.statusCode,
+    this.errorCode,
+    this.isNetworkOrTimeout = false,
+    this.data,
+  });
+
+  static String extractShortCode(String rawCode) {
+    final clean = rawCode.trim();
+    final match = RegExp(r'-(DL|DV|TH)-(\d{3,})$', caseSensitive: false).firstMatch(clean);
+    if (match != null) {
+      return '${match.group(1)!.toUpperCase()}-${match.group(2)!}';
+    }
+    return clean;
+  }
+
+  String get shortCode {
+    final fromServer = data?['shortCode']?.toString().trim() ?? '';
+    if (fromServer.isNotEmpty) return fromServer;
+    final raw = data?['toteCode']?.toString().trim() ?? '';
+    return raw.isNotEmpty ? extractShortCode(raw) : '';
+  }
+  String get toteCode => data?['toteCode']?.toString() ?? '';
+  String get storageType => (data?['storageType']?.toString() ?? 'NORMAL').toUpperCase();
+  String get storageTypeLabel => data?['storageTypeLabel']?.toString() ?? 'Thường';
+  String get routeId => data?['routeId']?.toString() ?? '';
+  String get routeCode => data?['routeCode']?.toString() ?? '';
+  bool get consolidatedAdded => data?['consolidatedAdded'] == true;
+  String get intermediateFacilityName => data?['intermediateFacilityName']?.toString() ?? '';
+
+  Map<String, dynamic>? get loadMetrics {
+    final raw = data?['loadMetrics'];
+    return raw is Map ? Map<String, dynamic>.from(raw) : null;
+  }
+
+  List<String> get warnings {
+    final raw = data?['warnings'];
+    if (raw is List) {
+      return raw.map((e) => e.toString()).where((s) => s.trim().isNotEmpty).toList();
+    }
+    return const [];
+  }
+
+  List<Map<String, dynamic>> get suggestedLoadingOrder {
+    final raw = data?['suggestedLoadingOrder'];
+    if (raw is List) {
+      return raw.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList();
+    }
+    return const [];
+  }
+}
 
 class DriverService {
   static const String goongApiKey = ApiConstants.goongApiKey;
@@ -535,32 +602,139 @@ class DriverService {
     return false;
   }
 
-  /// Load Tote Bag into Shipment and confirm transit (POST /shipments/load-tote)
-  static Future<Map<String, dynamic>?> loadToteIntoShipment(String toteCode) async {
+  /// Load Tote Bag into Shipment (POST /shipments/load-tote).
+  /// Returns structured [ToteLoadResult] preserving exact server Vietnamese message & errorCode.
+  static Future<ToteLoadResult> loadToteIntoShipment(String toteCode) async {
     try {
+      final token = await AuthService.getToken();
+      if (token == null || token.isEmpty) {
+        return const ToteLoadResult(
+          success: false,
+          statusCode: 401,
+          errorCode: 'UNAUTHORIZED',
+          message: 'Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.',
+        );
+      }
+
+      final url = Uri.parse(ApiConstants.loadTote);
+      final response = await http
+          .post(
+            url,
+            headers: {
+              'Content-Type': 'application/json',
+              'Authorization': 'Bearer $token',
+              'ngrok-skip-browser-warning': 'true',
+            },
+            body: jsonEncode({'toteCode': toteCode}),
+          )
+          .timeout(const Duration(seconds: 12));
+
+      debugPrint('📡 [DriverService] Load tote ($toteCode): ${response.statusCode} - ${response.body}');
+
+      Map<String, dynamic>? body;
+      try {
+        final decoded = jsonDecode(response.body);
+        if (decoded is Map) {
+          body = Map<String, dynamic>.from(decoded);
+        }
+      } catch (_) {
+        body = null;
+      }
+
+      final serverMessage = body?['message']?.toString().trim();
+      final serverErrorCode = body?['errorCode']?.toString().trim();
+      final serverDetails = body?['details']?.toString().trim();
+      final shortFallback = ToteLoadResult.extractShortCode(toteCode);
+
+      if (response.statusCode == 200 && body?['success'] == true) {
+        final rawData = body?['data'];
+        final dataMap = rawData is Map ? Map<String, dynamic>.from(rawData) : <String, dynamic>{};
+        return ToteLoadResult(
+          success: true,
+          statusCode: response.statusCode,
+          message: (serverMessage != null && serverMessage.isNotEmpty)
+              ? serverMessage
+              : 'Đã bốc sọt $shortFallback lên xe.',
+          details: (serverDetails != null && serverDetails.isNotEmpty) ? serverDetails : null,
+          data: dataMap,
+        );
+      }
+
+      // Preserve exact HTTP 400/409/422 server Vietnamese message, details & errorCode (errorCode stays in logs/model only)
+      return ToteLoadResult(
+        success: false,
+        statusCode: response.statusCode,
+        errorCode: (serverErrorCode != null && serverErrorCode.isNotEmpty)
+            ? serverErrorCode
+            : 'HTTP_${response.statusCode}',
+        message: (serverMessage != null && serverMessage.isNotEmpty)
+            ? serverMessage
+            : 'Đã có lỗi xảy ra. Vui lòng thử lại hoặc báo quản lý kho.',
+        details: (serverDetails != null && serverDetails.isNotEmpty) ? serverDetails : null,
+        data: body?['data'] is Map ? Map<String, dynamic>.from(body!['data']) : null,
+      );
+    } on TimeoutException {
+      debugPrint('⏱️ [DriverService] Timeout loadToteIntoShipment ($toteCode)');
+      return const ToteLoadResult(
+        success: false,
+        errorCode: 'TIMEOUT',
+        isNetworkOrTimeout: true,
+        message: 'Không kết nối được máy chủ. Kiểm tra mạng và thử lại.',
+      );
+    } on SocketException {
+      debugPrint('📵 [DriverService] SocketException loadToteIntoShipment ($toteCode)');
+      return const ToteLoadResult(
+        success: false,
+        errorCode: 'NETWORK_ERROR',
+        isNetworkOrTimeout: true,
+        message: 'Không kết nối được máy chủ. Kiểm tra mạng và thử lại.',
+      );
+    } on http.ClientException {
+      debugPrint('📵 [DriverService] ClientException loadToteIntoShipment ($toteCode)');
+      return const ToteLoadResult(
+        success: false,
+        errorCode: 'NETWORK_ERROR',
+        isNetworkOrTimeout: true,
+        message: 'Không kết nối được máy chủ. Kiểm tra mạng và thử lại.',
+      );
+    } catch (e) {
+      debugPrint('💥 [DriverService] Lỗi loadToteIntoShipment: $e');
+      return const ToteLoadResult(
+        success: false,
+        errorCode: 'CLIENT_ERROR',
+        message: 'Đã có lỗi xảy ra. Vui lòng thử lại hoặc báo quản lý kho.',
+      );
+    }
+  }
+
+  /// Fetch truck load summary (GET /shipments/:idOrCode/load-summary)
+  static Future<Map<String, dynamic>?> fetchShipmentLoadSummary(String shipmentIdOrCode) async {
+    try {
+      final clean = shipmentIdOrCode.trim();
+      if (clean.isEmpty) return null;
       final token = await AuthService.getToken();
       if (token == null || token.isEmpty) return null;
 
-      final url = Uri.parse(ApiConstants.loadTote);
-      final response = await http.post(
-        url,
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': 'Bearer $token',
-          'ngrok-skip-browser-warning': 'true',
-        },
-        body: jsonEncode({'toteCode': toteCode}),
-      );
+      final url = Uri.parse(ApiConstants.shipmentLoadSummary(clean));
+      final response = await http
+          .get(
+            url,
+            headers: {
+              'Content-Type': 'application/json',
+              'Authorization': 'Bearer $token',
+              'ngrok-skip-browser-warning': 'true',
+            },
+          )
+          .timeout(const Duration(seconds: 8));
 
-      debugPrint('📡 [DriverService] Load tote ($toteCode): ${response.statusCode} - ${response.body}');
       if (response.statusCode == 200) {
         final body = jsonDecode(response.body);
-        if (body['success'] == true && body['data'] != null) {
+        if (body is Map && body['success'] == true && body['data'] is Map) {
           return Map<String, dynamic>.from(body['data']);
         }
       }
     } catch (e) {
-      debugPrint('💥 [DriverService] Lỗi loadToteIntoShipment: $e');
+      debugPrint('⚠️ [DriverService] Lỗi fetchShipmentLoadSummary: $e');
     }
     return null;
   }

@@ -153,6 +153,30 @@ export class TrackingGateway {
     }
   }
 
+  public broadcastFrozenCrateAlert(
+    facilityId: string | null,
+    alerts: Array<{
+      toteId: string;
+      toteCode: string;
+      shortCode: string;
+      zoneCode: string;
+      openMinutes: number;
+      maxOpenMinutes: number;
+      message: string;
+    }>
+  ): void {
+    if (this.io && alerts.length > 0) {
+      const payload = {
+        facilityId,
+        count: alerts.length,
+        alerts,
+        emittedAt: new Date().toISOString(),
+      };
+      this.io.emit('warehouse:frozen_crate_alert', payload);
+      this.io.to('admin:monitoring').emit('warehouse:frozen_crate_alert', payload);
+    }
+  }
+
   private setupListeners(): void {
     this.io.on('connection', (socket: Socket) => {
       console.log(`[Socket] Client connected: ${socket.id}`);

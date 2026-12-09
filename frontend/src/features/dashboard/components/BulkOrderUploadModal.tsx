@@ -1,40 +1,24 @@
 import React, { useState, useRef } from 'react';
-import { X, Upload, FileSpreadsheet, Download, Trash2, CheckCircle2, AlertCircle, Loader2, ArrowRight } from 'lucide-react';
+import {
+  X,
+  Upload,
+  FileSpreadsheet,
+  Download,
+  Trash2,
+  CheckCircle2,
+  AlertCircle,
+  Loader2,
+  ArrowRight,
+  AlertTriangle,
+} from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { CONFIG } from '../../../config';
 import { formatCurrency } from '../../../lib/utils';
-
-interface ParsedOrderRow {
-  senderName: string;
-  senderPhone: string;
-  senderAddress: string;
-  senderWard: string;
-  senderProvince: string;
-
-  receiverName: string;
-  receiverPhone: string;
-  deliveryAddressText: string;
-  receiverWard: string;
-  receiverProvince: string;
-
-  description: string;
-  weight: number;
-  length: number;
-  width: number;
-  height: number;
-  declaredValue: number;
-  isFragile: boolean;
-  temperatureRequirement?: string;
-
-  serviceCode: string;
-  pickupType: 'PICKUP' | 'DROP_OFF';
-  pickupDateStr: string;
-  pickupShiftStr: string;
-  feePayer: 'SENDER' | 'RECEIVER';
-  paymentMethod: 'CASH' | 'COD' | 'BANK_TRANSFER' | 'E_WALLET';
-  codAmount: number;
-  shipperNote: string;
-}
+import {
+  parseBulkOrderSheetRows,
+  type BulkStorageType,
+  type ParsedOrderRow,
+} from './bulkOrderParser';
 
 interface BulkOrderUploadModalProps {
   isOpen: boolean;
@@ -42,6 +26,142 @@ interface BulkOrderUploadModalProps {
   onSuccess: () => void;
   token: string | null;
 }
+
+const STORAGE_TYPE_LABELS_VI: Record<BulkStorageType, string> = {
+  NORMAL: 'Thường (TH)',
+  FRAGILE: 'Dễ vỡ (DV)',
+  FROZEN: 'Đông lạnh (DL)',
+};
+
+const STORAGE_TYPE_BADGE_CLS: Record<BulkStorageType, string> = {
+  NORMAL: 'bg-slate-100 text-slate-800 border-slate-300',
+  FRAGILE: 'bg-orange-100 text-orange-800 border-orange-300',
+  FROZEN: 'bg-sky-100 text-sky-800 border-sky-300',
+};
+
+const BULK_TEMPLATE_HEADERS = [
+  'Tên người gửi',
+  'SĐT người gửi',
+  'Địa chỉ người gửi',
+  'Phường/Xã gửi',
+  'Tỉnh/TP gửi',
+  'Tên người nhận',
+  'SĐT người nhận',
+  'Địa chỉ giao hàng',
+  'Phường/Xã nhận',
+  'Tỉnh/TP nhận',
+  'Mô tả hàng hóa',
+  'Cân nặng (kg)',
+  'Dài (cm)',
+  'Rộng (cm)',
+  'Cao (cm)',
+  'Giá trị khai báo',
+  'Hàng dễ vỡ (Có/Không)',
+  'Yêu cầu nhiệt độ',
+  'Gói dịch vụ (STANDARD/EXPRESS/COLD_CHAIN)',
+  'Hình thức lấy hàng (PICKUP/DROP_OFF)',
+  'Ngày lấy hàng',
+  'Ca lấy hàng',
+  'Người trả cước (SENDER/RECEIVER)',
+  'Thanh toán (CASH/COD/BANK_TRANSFER)',
+  'Tiền thu hộ COD',
+  'Ghi chú tài xế',
+  'Loại bảo quản (storageType)',
+  'Giữ thẳng đứng (Có/Không)',
+];
+
+const BULK_TEMPLATE_SAMPLE_ROWS = [
+  [
+    'Cửa hàng Thời trang A',
+    '0901000001',
+    '100 Nguyễn Du',
+    'Phường Bến Thành',
+    'Thành phố Hồ Chí Minh',
+    'Nguyễn Văn A',
+    '0902000001',
+    '25 Lê Lợi',
+    'Phường Bến Nghé',
+    'Thành phố Hồ Chí Minh',
+    'Quần áo đóng thùng',
+    2.5,
+    30,
+    25,
+    15,
+    500000,
+    'Không',
+    '',
+    'STANDARD',
+    'PICKUP',
+    'Hôm nay',
+    'Ca Sáng',
+    'SENDER',
+    'CASH',
+    0,
+    'Giao giờ hành chính',
+    'Thường',
+    'Không',
+  ],
+  [
+    'Gốm Sứ Bát Tràng',
+    '0901000002',
+    '50 Võ Văn Ngân',
+    'Phường Linh Chiểu',
+    'Thành phố Hồ Chí Minh',
+    'Trần Thị B',
+    '0902000002',
+    '88 Nguyễn Huệ',
+    'Phường Bến Nghé',
+    'Thành phố Hồ Chí Minh',
+    'Bộ ly gốm sứ cao cấp',
+    3.2,
+    28,
+    22,
+    20,
+    1200000,
+    'Có',
+    '',
+    'EXPRESS',
+    'PICKUP',
+    'Hôm nay',
+    'Ca Chiều',
+    'SENDER',
+    'COD',
+    1200000,
+    'Hàng dễ vỡ, nhẹ tay',
+    'Dễ vỡ',
+    'Có',
+  ],
+  [
+    'Thực phẩm Sạch C',
+    '0901000003',
+    '12 Phan Xích Long',
+    'Phường 2',
+    'Thành phố Hồ Chí Minh',
+    'Lê Văn C',
+    '0902000003',
+    '45 Hai Bà Trưng',
+    'Phường Bến Nghé',
+    'Thành phố Hồ Chí Minh',
+    'Cá hồi tươi đóng thùng xốp',
+    4.0,
+    35,
+    25,
+    20,
+    950000,
+    'Không',
+    '2-8 °C',
+    'COLD_CHAIN',
+    'DROP_OFF',
+    'Hôm nay',
+    'Ca Sáng',
+    'SENDER',
+    'BANK_TRANSFER',
+    0,
+    'Bảo quản lạnh liên tục',
+    'Đông lạnh',
+    'Có',
+  ],
+];
 
 export const BulkOrderUploadModal: React.FC<BulkOrderUploadModalProps> = ({
   isOpen,
@@ -61,6 +181,14 @@ export const BulkOrderUploadModal: React.FC<BulkOrderUploadModalProps> = ({
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   if (!isOpen) return null;
+
+  const handleDownloadTemplate = () => {
+    const ws = XLSX.utils.aoa_to_sheet([BULK_TEMPLATE_HEADERS, ...BULK_TEMPLATE_SAMPLE_ROWS]);
+    ws['!cols'] = BULK_TEMPLATE_HEADERS.map((h) => ({ wch: Math.max(16, h.length + 2) }));
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'DonHangMau');
+    XLSX.writeFile(wb, 'MAU_FILE_TAO_DON_HANG_LOAT_SLP.xlsx');
+  };
 
   const handleDrag = (e: React.DragEvent) => {
     e.preventDefault();
@@ -91,58 +219,7 @@ export const BulkOrderUploadModal: React.FC<BulkOrderUploadModalProps> = ({
           return;
         }
 
-        const rows: ParsedOrderRow[] = [];
-        for (let i = 1; i < jsonRows.length; i++) {
-          const r = jsonRows[i];
-          if (!r || r.length < 5) continue;
-
-          // Resolve Receiver details (Step 2)
-          const rName = r[5] ? String(r[5]).trim() : (r[0] ? String(r[0]).trim() : '');
-          const rPhone = r[6] ? String(r[6]).trim() : (r[1] ? String(r[1]).trim() : '');
-          const rAddr = r[7] ? String(r[7]).trim() : (r[2] ? String(r[2]).trim() : '');
-          const rWard = r[8] ? String(r[8]).trim() : '';
-          const rProv = r[9] ? String(r[9]).trim() : 'Thành phố Hồ Chí Minh';
-
-          if (!rName || !rPhone || !rAddr) continue;
-
-          const fragileRaw = r[16] ? String(r[16]).trim().toLowerCase() : '';
-          const serviceRaw = r[18] ? String(r[18]).trim().toUpperCase() : '';
-          const pickupTypeRaw = r[19] ? String(r[19]).trim().toUpperCase() : '';
-          const feePayerRaw = r[22] ? String(r[22]).trim().toUpperCase() : '';
-          const paymentRaw = r[23] ? String(r[23]).trim().toUpperCase() : '';
-
-          rows.push({
-            senderName: r[0] ? String(r[0]).trim() : '',
-            senderPhone: r[1] ? String(r[1]).trim() : '',
-            senderAddress: r[2] ? String(r[2]).trim() : '',
-            senderWard: r[3] ? String(r[3]).trim() : '',
-            senderProvince: r[4] ? String(r[4]).trim() : '',
-
-            receiverName: rName,
-            receiverPhone: rPhone,
-            deliveryAddressText: rAddr,
-            receiverWard: rWard,
-            receiverProvince: rProv,
-
-            description: r[10] ? String(r[10]).trim() : 'Hàng hóa tổng hợp',
-            weight: parseFloat(r[11]) || 1.0,
-            length: parseFloat(r[12]) || 10.0,
-            width: parseFloat(r[13]) || 10.0,
-            height: parseFloat(r[14]) || 10.0,
-            declaredValue: parseFloat(r[15]) || 0.0,
-            isFragile: fragileRaw === 'có' || fragileRaw === 'true' || fragileRaw === '1',
-            temperatureRequirement: r[17] ? String(r[17]).trim() : undefined,
-
-            serviceCode: serviceRaw.includes('EXPRESS') ? 'EXPRESS' : 'STANDARD',
-            pickupType: pickupTypeRaw.includes('DROP_OFF') ? 'DROP_OFF' : 'PICKUP',
-            pickupDateStr: r[20] ? String(r[20]).trim() : 'Hôm nay',
-            pickupShiftStr: r[21] ? String(r[21]).trim() : 'Ca Sáng',
-            feePayer: feePayerRaw.includes('RECEIVER') ? 'RECEIVER' : 'SENDER',
-            paymentMethod: paymentRaw.includes('COD') ? 'COD' : (paymentRaw.includes('BANK') ? 'BANK_TRANSFER' : 'CASH'),
-            codAmount: parseFloat(r[24]) || 0.0,
-            shipperNote: r[25] ? String(r[25]).trim() : '',
-          });
-        }
+        const { rows } = parseBulkOrderSheetRows(jsonRows);
 
         if (rows.length === 0) {
           setErrorMessage('Không tìm thấy dòng đơn hàng hợp lệ nào trong file Excel.');
@@ -178,8 +255,17 @@ export const BulkOrderUploadModal: React.FC<BulkOrderUploadModalProps> = ({
     setParsedRows((prev) => prev.filter((_, i) => i !== index));
   };
 
+  const invalidRows = parsedRows.filter((r) => Boolean(r.rowError));
+  const inferredRowsCount = parsedRows.filter((r) => !r.rowError && r.storageTypeInferred).length;
+
   const handleBulkSubmit = async () => {
     if (parsedRows.length === 0 || !token) return;
+    if (invalidRows.length > 0) {
+      setErrorMessage(
+        `Có ${invalidRows.length} dòng bị lỗi dữ liệu (ví dụ Loại bảo quản không hợp lệ). Vui lòng xóa dòng lỗi hoặc sửa file Excel và tải lại.`
+      );
+      return;
+    }
 
     setSubmitting(true);
     setProgress({ current: 0, total: parsedRows.length });
@@ -220,6 +306,8 @@ export const BulkOrderUploadModal: React.FC<BulkOrderUploadModalProps> = ({
             width: row.width,
             height: row.height,
             isFragile: row.isFragile,
+            storageType: row.storageType,
+            keepUpright: row.keepUpright,
             description: row.description,
             declaredValue: row.declaredValue,
             temperatureRequirement: row.temperatureRequirement,
@@ -265,22 +353,25 @@ export const BulkOrderUploadModal: React.FC<BulkOrderUploadModalProps> = ({
               <FileSpreadsheet className="w-6 h-6" />
             </div>
             <div>
-              <h2 className="text-lg font-bold text-gray-900 dark:text-white">Tải Lên Đơn Hàng Loạt Bằng Excel</h2>
+              <h2 className="text-lg font-bold text-gray-900 dark:text-white">
+                Tải Lên Đơn Hàng Loạt Bằng Excel
+              </h2>
               <p className="text-xs text-gray-500 dark:text-gray-400">
-                Nạp danh sách hàng trăm đơn hàng tự động thông qua File Excel mẫu chuẩn
+                Hỗ trợ cột Loại bảo quản (<code>NORMAL / FRAGILE / FROZEN</code> hoặc <strong>Thường / Dễ vỡ / Đông lạnh</strong>) & Giữ thẳng đứng.
               </p>
             </div>
           </div>
           <button
+            type="button"
             onClick={onClose}
-            className="p-2 text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-800 rounded-xl transition-colors"
+            className="p-2 text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-800 rounded-xl transition-colors cursor-pointer"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
         {/* Modal Body */}
-        <div className="p-6 overflow-y-auto flex-1 space-y-6">
+        <div className="p-6 overflow-y-auto flex-1 space-y-5">
           {/* Download Template Banner */}
           <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between p-4 bg-gradient-to-r from-blue-50 to-indigo-50 dark:from-blue-950/30 dark:to-indigo-950/30 rounded-xl border border-blue-100 dark:border-blue-900/50 gap-4">
             <div className="flex items-center space-x-3">
@@ -288,21 +379,50 @@ export const BulkOrderUploadModal: React.FC<BulkOrderUploadModalProps> = ({
                 <Download className="w-5 h-5" />
               </div>
               <div>
-                <h4 className="text-sm font-bold text-gray-900 dark:text-white">Tải xuống File Excel Mẫu Chuẩn (26 Cột)</h4>
+                <h4 className="text-sm font-bold text-gray-900 dark:text-white">
+                  Tải xuống File Excel Mẫu Chuẩn (28 Cột — có Loại bảo quản)
+                </h4>
                 <p className="text-xs text-gray-600 dark:text-gray-300">
-                  Đã cài đặt sẵn danh sách xổ xuống Dropdown chọn Tỉnh/TP & Phường/Xã chuẩn từ CSDL
+                  Bao gồm 3 dòng mẫu: <strong>Thường</strong>, <strong>Dễ vỡ</strong>, <strong>Đông lạnh</strong> (cột <code>Loại bảo quản (storageType)</code>).
                 </p>
               </div>
             </div>
-            <a
-              href="/MAU_FILE_TAO_DON_HANG_LOAT_SLP.xlsx"
-              download="MAU_FILE_TAO_DON_HANG_LOAT_SLP.xlsx"
-              className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold rounded-lg shadow-sm transition-colors flex items-center space-x-2 shrink-0"
+            <button
+              type="button"
+              onClick={handleDownloadTemplate}
+              className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold rounded-lg shadow-sm transition-colors flex items-center space-x-2 shrink-0 cursor-pointer"
             >
               <Download className="w-4 h-4" />
-              <span>TẢI MAU EXCEL (.XLSX)</span>
-            </a>
+              <span>TẢI MẪU EXCEL (.XLSX)</span>
+            </button>
           </div>
+
+          {/* Inferred StorageType Info Banner (legacy Excel or blank storageType cells) */}
+          {inferredRowsCount > 0 && (
+            <div className="p-3.5 bg-amber-50 border border-amber-200 rounded-xl flex items-start gap-2.5 text-xs text-amber-900">
+              <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+              <span>
+                Có <strong>{inferredRowsCount} dòng</strong> được <strong>tự suy luận</strong> loại bảo quản (từ gói dịch vụ <code>COLD_CHAIN</code> / nhiệt độ / hàng dễ vỡ). Vui lòng kiểm tra cột <strong>Bảo quản</strong> bên dưới trước khi bấm tạo đơn.
+              </span>
+            </div>
+          )}
+
+          {/* Row-level validation errors banner */}
+          {invalidRows.length > 0 && (
+            <div className="p-4 bg-red-50 border border-red-300 rounded-xl space-y-2 text-xs text-red-800">
+              <div className="flex items-center gap-2 font-black text-red-700">
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+                <span>Phát hiện {invalidRows.length} dòng bị lỗi giá trị trong file Excel:</span>
+              </div>
+              <ul className="list-disc pl-5 space-y-1 max-h-28 overflow-y-auto">
+                {invalidRows.map((r, idx) => (
+                  <li key={idx}>
+                    <strong>Dòng {r.excelRowNumber}</strong> ({r.receiverName}): {r.rowError}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
 
           {/* Upload Dropzone */}
           {parsedRows.length === 0 ? (
@@ -350,16 +470,22 @@ export const BulkOrderUploadModal: React.FC<BulkOrderUploadModalProps> = ({
               )}
             </div>
           ) : (
-            /* Parsed Orders Data Table Preview */
             <div className="space-y-4">
               {/* Metrics Summary */}
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                 <div className="p-4 bg-gray-50 dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700">
                   <p className="text-xs text-gray-500 dark:text-gray-400">Tổng số đơn nạp:</p>
-                  <p className="text-xl font-bold text-gray-900 dark:text-white mt-1">{parsedRows.length} đơn hàng</p>
+                  <p className="text-xl font-bold text-gray-900 dark:text-white mt-1">
+                    {parsedRows.length} đơn hàng
+                    {invalidRows.length > 0 && (
+                      <span className="ml-2 text-xs font-extrabold text-red-600">
+                        ({invalidRows.length} lỗi)
+                      </span>
+                    )}
+                  </p>
                 </div>
                 <div className="p-4 bg-gray-50 dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700">
-                  <p className="text-xs text-gray-500 dark:text-gray-400">Tổng trọng lượng quy đổi:</p>
+                  <p className="text-xs text-gray-500 dark:text-gray-400">Tổng trọng lượng:</p>
                   <p className="text-xl font-bold text-blue-600 dark:text-blue-400 mt-1">{totalWeight.toFixed(2)} kg</p>
                 </div>
                 <div className="p-4 bg-gray-50 dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700">
@@ -373,39 +499,75 @@ export const BulkOrderUploadModal: React.FC<BulkOrderUploadModalProps> = ({
                 <table className="w-full text-left text-xs">
                   <thead className="bg-gray-100 dark:bg-gray-800 text-gray-700 dark:text-gray-300 sticky top-0 uppercase tracking-wider font-semibold">
                     <tr>
-                      <th className="p-3">#</th>
+                      <th className="p-3">Dòng</th>
                       <th className="p-3">Người nhận & SĐT</th>
                       <th className="p-3">Địa chỉ giao hàng</th>
-                      <th className="p-3">Mô tả gói hàng</th>
+                      <th className="p-3">Bảo quản & Kiện</th>
                       <th className="p-3">Cân nặng</th>
-                      <th className="p-3">Gói dịch vụ</th>
-                      <th className="p-3">Thu hộ COD</th>
-                      <th className="p-3 text-right">Thao tác</th>
+                      <th className="p-3">Dịch vụ</th>
+                      <th className="p-3">COD</th>
+                      <th className="p-3 text-right">Xóa</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-gray-100 dark:divide-gray-800 text-gray-800 dark:text-gray-200">
                     {parsedRows.map((row, idx) => (
-                      <tr key={idx} className="hover:bg-gray-50/50 dark:hover:bg-gray-800/50">
-                        <td className="p-3 font-bold text-gray-500">{idx + 1}</td>
+                      <tr
+                        key={idx}
+                        className={
+                          row.rowError
+                            ? 'bg-red-50/90 hover:bg-red-100/80'
+                            : 'hover:bg-gray-50/50 dark:hover:bg-gray-800/50'
+                        }
+                      >
+                        <td className="p-3 font-mono font-bold text-gray-500">#{row.excelRowNumber}</td>
                         <td className="p-3">
                           <p className="font-bold text-gray-900 dark:text-white">{row.receiverName}</p>
                           <p className="text-gray-500">{row.receiverPhone}</p>
                         </td>
-                        <td className="p-3 max-w-[220px] truncate" title={`${row.deliveryAddressText}, ${row.receiverWard}, ${row.receiverProvince}`}>
+                        <td
+                          className="p-3 max-w-[200px] truncate"
+                          title={`${row.deliveryAddressText}, ${row.receiverWard}, ${row.receiverProvince}`}
+                        >
                           {row.deliveryAddressText}, {row.receiverWard}, {row.receiverProvince}
                         </td>
-                        <td className="p-3">
+                        <td className="p-3 space-y-1">
                           <p className="font-semibold">{row.description}</p>
-                          {row.isFragile && <span className="text-[10px] bg-amber-100 text-amber-800 px-1.5 py-0.5 rounded font-bold">Dễ vỡ</span>}
+                          {row.rowError ? (
+                            <span className="text-[10px] font-bold text-red-700 block">{row.rowError}</span>
+                          ) : (
+                            <div className="flex flex-wrap items-center gap-1">
+                              <span
+                                className={`text-[10px] px-1.5 py-0.5 rounded border font-extrabold ${
+                                  STORAGE_TYPE_BADGE_CLS[row.storageType]
+                                }`}
+                              >
+                                {STORAGE_TYPE_LABELS_VI[row.storageType]}
+                              </span>
+                              {row.storageTypeInferred && (
+                                <span
+                                  className="text-[10px] bg-amber-50 text-amber-800 border border-amber-300 px-1.5 py-0.5 rounded font-bold"
+                                  title="Tự suy luận từ dịch vụ/nhiệt độ/hàng dễ vỡ (file cũ hoặc ô trống)"
+                                >
+                                  Tự suy luận
+                                </span>
+                              )}
+                              {row.keepUpright && (
+                                <span className="text-[10px] bg-sky-50 text-sky-700 border border-sky-200 px-1.5 py-0.5 rounded font-bold">
+                                  Thẳng đứng
+                                </span>
+                              )}
+                            </div>
+                          )}
                         </td>
-                        <td className="p-3 font-semibold">{row.weight} kg</td>
+                        <td className="p-3 font-semibold font-mono">{row.weight} kg</td>
                         <td className="p-3 font-bold text-blue-600">{row.serviceCode}</td>
                         <td className="p-3 font-bold text-emerald-600">{formatCurrency(row.codAmount)}</td>
                         <td className="p-3 text-right">
                           <button
+                            type="button"
                             onClick={() => handleDeleteRow(idx)}
-                            className="p-1.5 text-red-500 hover:bg-red-50 rounded-lg transition-colors"
-                            title="Xóa đơn này"
+                            className="p-1.5 text-red-500 hover:bg-red-50 rounded-lg transition-colors cursor-pointer"
+                            title="Xóa dòng này"
                           >
                             <Trash2 className="w-4 h-4" />
                           </button>
@@ -418,8 +580,12 @@ export const BulkOrderUploadModal: React.FC<BulkOrderUploadModalProps> = ({
 
               <div className="flex justify-between items-center pt-2">
                 <button
-                  onClick={() => setParsedRows([])}
-                  className="text-xs text-gray-500 hover:text-red-600 underline font-medium"
+                  type="button"
+                  onClick={() => {
+                    setParsedRows([]);
+                    setErrorMessage(null);
+                  }}
+                  className="text-xs text-gray-500 hover:text-red-600 underline font-medium cursor-pointer"
                 >
                   Hủy & Chọn lại File Excel khác
                 </button>
@@ -440,7 +606,9 @@ export const BulkOrderUploadModal: React.FC<BulkOrderUploadModalProps> = ({
             <div className="p-4 bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-900/50 rounded-xl space-y-2">
               <div className="flex justify-between text-xs font-bold text-blue-700 dark:text-blue-300">
                 <span>Đang xử lý tạo đơn hàng...</span>
-                <span>{progress.current} / {progress.total} đơn</span>
+                <span>
+                  {progress.current} / {progress.total} đơn
+                </span>
               </div>
               <div className="w-full bg-blue-200 dark:bg-blue-900 rounded-full h-2.5 overflow-hidden">
                 <div
@@ -455,23 +623,27 @@ export const BulkOrderUploadModal: React.FC<BulkOrderUploadModalProps> = ({
         {/* Modal Footer */}
         <div className="px-6 py-4 border-t border-gray-100 dark:border-gray-800 bg-gray-50/50 dark:bg-gray-800/50 flex justify-end space-x-3">
           <button
+            type="button"
             onClick={onClose}
-            className="px-5 py-2.5 text-xs font-bold text-gray-700 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-700 rounded-xl transition-colors"
+            className="px-5 py-2.5 text-xs font-bold text-gray-700 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-700 rounded-xl transition-colors cursor-pointer"
           >
             HỦY BỎ
           </button>
 
           {parsedRows.length > 0 && (
             <button
+              type="button"
               onClick={handleBulkSubmit}
-              disabled={submitting}
-              className="px-6 py-2.5 text-xs font-bold text-white bg-red-600 hover:bg-red-700 disabled:opacity-50 rounded-xl shadow-lg shadow-red-600/30 transition-all flex items-center space-x-2"
+              disabled={submitting || invalidRows.length > 0}
+              className="px-6 py-2.5 text-xs font-bold text-white bg-red-600 hover:bg-red-700 disabled:opacity-50 rounded-xl shadow-lg shadow-red-600/30 transition-all flex items-center space-x-2 cursor-pointer"
             >
               {submitting ? (
                 <>
                   <Loader2 className="w-4 h-4 animate-spin" />
                   <span>ĐANG TẠO {parsedRows.length} ĐƠN...</span>
                 </>
+              ) : invalidRows.length > 0 ? (
+                <span>SỬA / XÓA {invalidRows.length} DÒNG LỖI TRƯỚC KHI TẠO</span>
               ) : (
                 <>
                   <span>XÁC NHẬN TẠO {parsedRows.length} ĐƠN HÀNG</span>
@@ -503,12 +675,13 @@ export const BulkOrderUploadModal: React.FC<BulkOrderUploadModalProps> = ({
               ))}
             </div>
             <button
+              type="button"
               onClick={() => {
                 setShowSuccessModal(false);
                 onSuccess();
                 onClose();
               }}
-              className="w-full py-3 bg-gray-900 text-white font-bold text-xs rounded-xl hover:bg-black transition-colors"
+              className="w-full py-3 bg-gray-900 text-white font-bold text-xs rounded-xl hover:bg-black transition-colors cursor-pointer"
             >
               HOÀN TẤT
             </button>

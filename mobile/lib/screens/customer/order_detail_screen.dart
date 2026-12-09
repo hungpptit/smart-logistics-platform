@@ -6,6 +6,7 @@ import '../../core/utils/currency_formatter.dart';
 import '../../core/utils/payment_eligibility.dart';
 import '../../services/order_service.dart';
 import '../../widgets/zalopay_payment_dialog.dart';
+import 'tabs/create_order_tab.dart';
 import 'widgets/order_route_checklist_card.dart';
 
 class OrderDetailScreen extends StatefulWidget {
@@ -211,6 +212,7 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
 
     final status = _order!['status'] ?? 'CREATED';
     final code = _order!['orderCode'] ?? '';
+    final canEdit = status == 'CREATED';
     final canCancel = status == 'CREATED' || status == 'READY_FOR_PICKUP' || status == 'PENDING' || status == 'DRAFT';
     final canMarkReady = status == 'CREATED' || status == 'PENDING' || status == 'DRAFT';
 
@@ -242,7 +244,7 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
               ),
             ),
           ),
-          if (canCancel || canMarkReady)
+          if (canEdit || canCancel || canMarkReady)
             Container(
               padding: const EdgeInsets.all(AppStyles.marginMobile),
               decoration: const BoxDecoration(
@@ -252,6 +254,46 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
+                  if (canEdit) ...[
+                    SizedBox(
+                      width: double.infinity,
+                      height: 44.0,
+                      child: OutlinedButton.icon(
+                        onPressed: (_isCancelling || _isUpdatingStatus)
+                            ? null
+                            : () async {
+                                final updated = await Navigator.of(context).push<bool>(
+                                  MaterialPageRoute(
+                                    builder: (_) => CreateOrderTab(
+                                      editingOrder: _order,
+                                      onOrderCreated: () {
+                                        Navigator.of(context).pop(true);
+                                      },
+                                    ),
+                                  ),
+                                );
+                                if (updated == true && mounted) {
+                                  _loadOrderDetail();
+                                }
+                              },
+                        icon: const Icon(Icons.edit_outlined, size: 18.0, color: Color(0xFFB45309)),
+                        label: const Text(
+                          'CHỈNH SỬA ĐƠN HÀNG',
+                          style: TextStyle(
+                            fontWeight: FontWeight.bold,
+                            color: Color(0xFFB45309),
+                            fontSize: 13.0,
+                          ),
+                        ),
+                        style: OutlinedButton.styleFrom(
+                          backgroundColor: const Color(0xFFFFFBEB),
+                          side: const BorderSide(color: Color(0xFFF59E0B), width: 1.5),
+                          shape: RoundedRectangleBorder(borderRadius: AppStyles.roundedLg),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 8.0),
+                  ],
                   if (canMarkReady) ...[
                     SizedBox(
                       width: double.infinity,

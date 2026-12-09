@@ -3,7 +3,6 @@ import jsQR from 'jsqr';
 import {
   QrCode,
   CheckCircle2,
-  AlertCircle,
   Building2,
   Layers,
   RefreshCw,
@@ -12,8 +11,23 @@ import {
   Sparkles,
   Camera,
   CameraOff,
+  AlertTriangle,
+  Scale,
+  Box,
+  Snowflake,
+  ShieldAlert,
+  Search,
+  X,
+  ChevronDown,
+  ChevronRight,
 } from 'lucide-react';
 import { CONFIG } from '../../../../config';
+import {
+  normalizeStorageType,
+  STORAGE_TYPE_THEME,
+  WAREHOUSE_CONNECTION_ERROR_MSG,
+  WAREHOUSE_UNKNOWN_ERROR_MSG,
+} from './zone-sorting/warehouseFeedback';
 
 interface ScanHistoryItem {
   id: string;
@@ -25,43 +39,117 @@ interface ScanHistoryItem {
   message: string;
 }
 
+interface ShipmentLoadSummaryData {
+  shipmentId: string;
+  shipmentCode: string;
+  status: string;
+  routeId: string | null;
+  routeCode: string | null;
+  vehicle: {
+    id: string;
+    vehicleCode: string;
+    plateNumber: string;
+    maxWeightKg: number | null;
+    maxVolumeM3: number | null;
+    isRefrigerated: boolean;
+    vehicleTypeName: string | null;
+  } | null;
+  toteCount: number;
+  totes: Array<{
+    toteId: string;
+    toteCode: string;
+    shortCode: string;
+    storageType: string;
+    storageTypeLabel: string;
+    status: string;
+    isLegacy: boolean;
+    goodsWeightKg: number;
+    tareWeightKg: number;
+    grossWeightKg: number;
+    volumeM3: number;
+  }>;
+  evaluation: {
+    status: 'UNDERLOADED' | 'OK' | 'OVERLOADED' | 'UNCONFIGURED';
+    totalGoodsWeightKg: number;
+    totalTareWeightKg: number;
+    totalLoadedWeightKg: number;
+    totalLoadedVolumeM3: number;
+    vehicleMaxWeightKg: number | null;
+    vehicleMaxVolumeM3: number | null;
+    weightRatio: number | null;
+    volumeRatio: number | null;
+    minLoadRatio: number;
+    bulkyVolumeRatio: number;
+    missingWeightToMinKg: number;
+    isUnderloaded: boolean;
+    isOverloaded: boolean;
+    isBulkyFullVolume: boolean;
+    requiresUnderloadConfirm: boolean;
+    warnings: string[];
+    blockingErrors: string[];
+    suggestedSmallerVehicle: {
+      vehicleId: string;
+      vehicleCode: string;
+      plateNumber: string;
+      maxWeightKg: number;
+      maxVolumeM3: number | null;
+      projectedWeightRatio: number;
+    } | null;
+    loadingOrder: Array<{
+      loadSequence: number;
+      toteId: string;
+      toteCode: string;
+      shortCode: string;
+      storageType: string;
+      grossWeightKg: number;
+      deliveryStopSequence: number | null;
+      destinationName: string | null;
+      positionHint: string;
+    }>;
+  };
+}
+
+const BLOCK_ERROR_TITLES: Record<string, string> = {
+  TRUCK_LOAD_BLOCKED: 'Chưa thể xuất bến',
+  REFRIGERATION_REQUIRED: 'Cần xe đông lạnh',
+  DRY_CARGO_ON_REFRIGERATED_VEHICLE: 'Xe lạnh chỉ chở hàng đông lạnh',
+  OVERWEIGHT: 'Xe đã đủ tải',
+  OVERVOLUME: 'Thùng xe đã hết chỗ',
+  TOTE_NOT_SEALED: 'Sọt đang mở',
+  TOTE_ALREADY_LOADED: 'Sọt đã bốc lên xe',
+};
+
+const SHIPMENT_STATUS_LABELS: Record<string, string> = {
+  CREATED: 'Mới tạo',
+  ASSIGNED: 'Chờ xuất bến',
+  IN_TRANSIT: 'Đang vận chuyển',
+  AT_HUB: 'Đã về kho',
+  DELIVERED: 'Hoàn thành',
+  CANCELLED: 'Đã hủy',
+};
+
 export const ToteScanTab: React.FC = () => {
   const [scanCode, setScanCode] = useState('');
   const [loading, setLoading] = useState(false);
-  const [activeTab, setActiveTab] = useState<'AT_HUB' | 'ARRIVED_DEST_FACILITY' | 'IN_TRANSIT'>('AT_HUB');
+  const [activeTab, setActiveTab] = useState<'AT_HUB' | 'ARRIVED_DEST_FACILITY' | 'IN_TRANSIT'>('IN_TRANSIT');
   const [error, setError] = useState<string | null>(null);
+  const [errorCode, setErrorCode] = useState<string | null>(null);
+  const [errorDetails, setErrorDetails] = useState<string | null>(null);
+  const [showErrorDetails, setShowErrorDetails] = useState(false);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
+  const [dispatchWarnings, setDispatchWarnings] = useState<string[]>([]);
+  const [showDispatchWarnings, setShowDispatchWarnings] = useState(false);
   const [lastScannedResult, setLastScannedResult] = useState<any | null>(null);
   const [scanHistory, setScanHistory] = useState<ScanHistoryItem[]>([]);
-  const [, setCurrentFacility] = useState<any | null>(null);
-  const [, setFacilityZones] = useState<any[]>([]);
 
-  useEffect(() => {
-    const fetchStaffFacility = async () => {
-      try {
-        const token = localStorage.getItem('token');
-        if (!token) return;
-        const res = await fetch(`${CONFIG.API_BASE_URL}/auth/me`, {
-          headers: { Authorization: `Bearer ${token}` },
-        });
-        const data = await res.json();
-        if (data.success && data.data?.staff?.assignedFacility) {
-          const fac = data.data.staff.assignedFacility;
-          setCurrentFacility(fac);
-          if (fac.id) {
-            const zonesRes = await fetch(`${CONFIG.API_BASE_URL}/facilities/${fac.id}/zones`, {
-              headers: { Authorization: `Bearer ${token}` },
-            });
-            const zonesData = await zonesRes.json();
-            if (zonesData.success && Array.isArray(zonesData.data)) {
-              setFacilityZones(zonesData.data);
-            }
-          }
-        }
-      } catch { }
-    };
-    fetchStaffFacility();
-  }, []);
+  // Truck Load Summary & Underload Confirmation Modal state
+  const [loadSummary, setLoadSummary] = useState<ShipmentLoadSummaryData | null>(null);
+  const [loadSummaryLoading, setLoadSummaryLoading] = useState(false);
+  const [pendingUnderloadConfirm, setPendingUnderloadConfirm] = useState<{
+    code: string;
+    message: string;
+    loadSummary: ShipmentLoadSummaryData;
+  } | null>(null);
 
   // Camera State
   const [isCameraActive, setIsCameraActive] = useState(false);
@@ -85,125 +173,164 @@ export const ToteScanTab: React.FC = () => {
   const startCamera = async () => {
     try {
       setError(null);
+      setErrorCode(null);
       setIsCameraActive(true);
-
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: true,
-      });
+      const stream = await navigator.mediaDevices.getUserMedia({ video: true });
       streamRef.current = stream;
-
       if (videoRef.current) {
         videoRef.current.srcObject = stream;
-        videoRef.current.play().catch(() => { });
+        videoRef.current.play().catch(() => {});
       }
-    } catch (err: any) {
-      console.error('Không thể bật camera:', err);
-      setError('Không thể truy cập camera máy tính/điện thoại. Vui lòng cấp quyền truy cập camera!');
+    } catch {
+      setError('Không mở được camera. Vui lòng cấp quyền camera và thử lại.');
+      setErrorDetails(null);
       stopCamera();
     }
   };
 
-  // Cleanup camera stream whenever component unmounts (e.g. switching tabs)
   useEffect(() => {
     return () => {
       stopCamera();
     };
   }, [stopCamera]);
 
-  const fetchScanHistory = async () => {
+  const fetchScanHistory = useCallback(async () => {
     try {
       const token = localStorage.getItem('token');
       if (!token) return;
       const res = await fetch(`${CONFIG.API_BASE_URL}/orders/sorting-history`, {
         headers: { Authorization: `Bearer ${token}` },
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (data.success && Array.isArray(data.data) && data.data.length > 0) {
-        // Only include tote/shipment scan items for Tote Scan Tab history
-        const toteScans = data.data.filter((item: any) =>
-          item.type === 'SHIPMENT' ||
-          item.type === 'TOTE' ||
-          (item.code && (item.code.startsWith('TOTE-') || item.code.startsWith('RT-') || item.code.startsWith('SHP-')))
+        const toteScans = data.data.filter(
+          (item: any) =>
+            item.type === 'SHIPMENT' ||
+            item.type === 'TOTE' ||
+            (item.code && (item.code.startsWith('TOTE-') || item.code.startsWith('RT-') || item.code.startsWith('SHP-')))
         );
         if (toteScans.length > 0) {
           setScanHistory(toteScans);
         }
       }
     } catch {
-      console.log('Không thể tải lịch sử quét sọt từ máy chủ.');
+      // Ignore history fetch errors
     }
-  };
+  }, []);
 
   useEffect(() => {
     fetchScanHistory();
-  }, []);
+  }, [fetchScanHistory]);
 
   useEffect(() => {
     if (isCameraActive && streamRef.current && videoRef.current) {
       videoRef.current.srcObject = streamRef.current;
-      videoRef.current.play().catch(() => { });
+      videoRef.current.play().catch(() => {});
     }
   }, [isCameraActive]);
+
+  const fetchShipmentLoadSummary = useCallback(async (idOrCode: string) => {
+    const clean = idOrCode.trim();
+    if (!clean || clean.toUpperCase().startsWith('ORD-')) return null;
+
+    setLoadSummaryLoading(true);
+    try {
+      const token = localStorage.getItem('token');
+      const res = await fetch(
+        `${CONFIG.API_BASE_URL}/shipments/${encodeURIComponent(clean)}/load-summary`,
+        {
+          headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+        }
+      );
+      const json = await res.json().catch(() => ({}));
+      if (res.ok && json.success && json.data) {
+        setLoadSummary(json.data);
+        return json.data as ShipmentLoadSummaryData;
+      }
+      if (!res.ok) {
+        setError(json.message || 'Không tìm thấy thông tin tải trọng của chuyến xe này.');
+        setErrorCode(json.errorCode || null);
+        setErrorDetails(json.details || null);
+        setShowErrorDetails(false);
+      }
+      return null;
+    } catch {
+      setError(WAREHOUSE_CONNECTION_ERROR_MSG);
+      setErrorDetails(null);
+      return null;
+    } finally {
+      setLoadSummaryLoading(false);
+    }
+  }, []);
 
   const lastScannedCodeRef = useRef<string>('');
   const lastScanTimeRef = useRef<number>(0);
   const lastSubmittedCodeRef = useRef<string>('');
   const lastSubmittedTimeRef = useRef<number>(0);
 
-  const performScanSubmission = async (codeToSubmit: string) => {
-    const cleanCode = codeToSubmit.trim();
-    if (!cleanCode) {
-      setError('Vui lòng nhập hoặc quét mã Sọt hàng / Mã đơn hàng');
-      return;
-    }
+  const performScanSubmission = useCallback(
+    async (codeToSubmit: string, confirmUnderloadOverride?: boolean) => {
+      const cleanCode = codeToSubmit.trim();
+      if (!cleanCode) {
+        setError('Vui lòng quét hoặc nhập mã chuyến xe hoặc mã sọt.');
+        setErrorCode(null);
+        setErrorDetails(null);
+        return;
+      }
 
-    const now = Date.now();
-    if (cleanCode === lastSubmittedCodeRef.current && (now - lastSubmittedTimeRef.current < 6000)) {
-      console.warn(`[ToteScanTab] Blocked duplicate scan submission for code: ${cleanCode}`);
-      return;
-    }
-    lastSubmittedCodeRef.current = cleanCode;
-    lastSubmittedTimeRef.current = now;
+      const now = Date.now();
+      if (
+        confirmUnderloadOverride === undefined &&
+        cleanCode === lastSubmittedCodeRef.current &&
+        now - lastSubmittedTimeRef.current < 4000
+      ) {
+        return;
+      }
+      lastSubmittedCodeRef.current = cleanCode;
+      lastSubmittedTimeRef.current = now;
 
-    setLoading(true);
-    setError(null);
-    setSuccessMsg(null);
+      setLoading(true);
+      setError(null);
+      setErrorCode(null);
+      setErrorDetails(null);
+      setShowErrorDetails(false);
+      setSuccessMsg(null);
+      setDispatchWarnings([]);
+      setShowDispatchWarnings(false);
 
-    try {
-      const token = localStorage.getItem('token');
-      const headers = {
-        'Content-Type': 'application/json',
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      };
+      try {
+        const token = localStorage.getItem('token');
+        const headers = {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        };
 
-      const isOrder = cleanCode.toUpperCase().startsWith('ORD-');
+        const isOrder = cleanCode.toUpperCase().startsWith('ORD-');
 
-      if (isOrder) {
-        const targetStatus = activeTab === 'ARRIVED_DEST_FACILITY' ? 'ARRIVED_DEST_FACILITY' : 'ARRIVED_ORIGIN_FACILITY';
-        const response = await fetch(`${CONFIG.API_BASE_URL}/orders/${cleanCode}/status`, {
-          method: 'PUT',
-          headers,
-          body: JSON.stringify({
-            status: targetStatus,
-            reason: `Nhân viên quét mã bưu kiện xác nhận nhập kho thành công (${targetStatus})`,
-          }),
-        });
-
-        const res = await response.json();
-
-        if (response.ok && res.success) {
-          setSuccessMsg(`🎯 MÁY QUÉT ĐÃ BẮN MÃ ${cleanCode}! Trạng thái kho cập nhật sang ĐÃ LƯU KHO BƯU CỤC!`);
-          setLastScannedResult({
-            code: cleanCode,
-            type: 'ORDER',
-            status: targetStatus,
-            statusLabel: 'ĐÃ LƯU KHO BƯU CỤC',
-            details: res.data,
+        if (isOrder) {
+          const targetStatus =
+            activeTab === 'ARRIVED_DEST_FACILITY' ? 'ARRIVED_DEST_FACILITY' : 'ARRIVED_ORIGIN_FACILITY';
+          const response = await fetch(`${CONFIG.API_BASE_URL}/orders/${encodeURIComponent(cleanCode)}/status`, {
+            method: 'PUT',
+            headers,
+            body: JSON.stringify({
+              status: targetStatus,
+              reason: `Nhân viên quét mã bưu kiện xác nhận nhập kho (${targetStatus})`,
+            }),
           });
 
-          setScanHistory((prev) => {
-            if (prev.length > 0 && prev[0].code === cleanCode) return prev;
-            return [
+          const res = await response.json().catch(() => ({}));
+
+          if (response.ok && res.success) {
+            setSuccessMsg(`Đã nhập kho đơn ${cleanCode}.`);
+            setLastScannedResult({
+              code: cleanCode,
+              type: 'ORDER',
+              status: targetStatus,
+              statusLabel: 'Đã lưu kho',
+              details: res.data,
+            });
+            setScanHistory((prev) => [
               {
                 id: Date.now().toString(),
                 code: cleanCode,
@@ -211,73 +338,126 @@ export const ToteScanTab: React.FC = () => {
                 status: targetStatus,
                 orderCount: 1,
                 scannedAt: new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }),
-                message: `Cập nhật trạng thái đơn ${cleanCode} sang ĐÃ LƯU KHO BƯU CỤC`,
+                message: `Đã nhập kho đơn ${cleanCode}`,
               },
-              ...prev,
-            ];
-          });
-          setScanCode('');
-          fetchScanHistory();
-        } else {
-          throw new Error(res.message || 'Cập nhật trạng thái đơn hàng không thành công');
+              ...prev.filter((i) => i.code !== cleanCode),
+            ]);
+            setScanCode('');
+            fetchScanHistory();
+          } else {
+            setErrorCode(res.errorCode || null);
+            setError(res.message || WAREHOUSE_UNKNOWN_ERROR_MSG);
+            setErrorDetails(res.details || null);
+          }
+          return;
         }
-      } else {
-        const targetShipmentStatus = activeTab === 'ARRIVED_DEST_FACILITY' ? 'AT_HUB' : activeTab === 'IN_TRANSIT' ? 'IN_TRANSIT' : 'AT_HUB';
-        const response = await fetch(`${CONFIG.API_BASE_URL}/shipments/${cleanCode}/status`, {
-          method: 'PATCH',
-          headers,
-          body: JSON.stringify({
-            status: targetShipmentStatus,
-            notes: `Nhân viên kho quét Thùng hàng ${cleanCode} xác nhận ${activeTab === 'IN_TRANSIT' ? 'xuất kho' : 'nhập kho'}`,
-          }),
-        });
 
-        const res = await response.json();
+        const targetShipmentStatus = activeTab === 'IN_TRANSIT' ? 'IN_TRANSIT' : 'AT_HUB';
+        // Web Kho ALWAYS sends explicit `confirmUnderload` when dispatching IN_TRANSIT (false first, true after user confirms 409 modal)
+        const requestBody: Record<string, any> = {
+          status: targetShipmentStatus,
+          notes: `Nhân viên kho quét ${cleanCode} xác nhận ${activeTab === 'IN_TRANSIT' ? 'xuất bến' : 'nhập kho'}`,
+        };
+        if (targetShipmentStatus === 'IN_TRANSIT') {
+          requestBody.confirmUnderload = confirmUnderloadOverride === true;
+        }
+
+        const response = await fetch(
+          `${CONFIG.API_BASE_URL}/shipments/${encodeURIComponent(cleanCode)}/status`,
+          {
+            method: 'PATCH',
+            headers,
+            body: JSON.stringify(requestBody),
+          }
+        );
+
+        const res = await response.json().catch(() => ({}));
+
+        // HTTP 409 UNDERLOAD_CONFIRM_REQUIRED -> open confirmation modal with live load summary
+        if (response.status === 409 && res.errorCode === 'UNDERLOAD_CONFIRM_REQUIRED') {
+          const summaryData: ShipmentLoadSummaryData | null = res.data || null;
+          if (summaryData) {
+            setLoadSummary(summaryData);
+            setPendingUnderloadConfirm({
+              code: cleanCode,
+              message: res.message || 'Xe chưa đủ tải trọng tối thiểu. Bạn vẫn muốn xuất bến?',
+              loadSummary: summaryData,
+            });
+          } else {
+            setError(res.message || 'Xe chưa đủ tải trọng tối thiểu. Cần xác nhận trước khi xuất bến.');
+            setErrorCode('UNDERLOAD_CONFIRM_REQUIRED');
+          }
+          return;
+        }
 
         if (response.ok && res.success) {
-          setSuccessMsg(`🎯 MÁY QUÉT ĐÃ BẮN MÃ THÙNG ${cleanCode}! Toàn bộ đơn hàng bên trong đã tự động cập nhật!`);
+          setPendingUnderloadConfirm(null);
+          if (res.data?.loadSummary) {
+            setLoadSummary(res.data.loadSummary);
+          } else {
+            fetchShipmentLoadSummary(res.data?.id || cleanCode);
+          }
+
+          const shipCode = res.data?.shipmentCode || cleanCode;
+          const warningsList: string[] = Array.isArray(res.data?.warnings) ? res.data.warnings : [];
+          setDispatchWarnings(warningsList);
+          setShowDispatchWarnings(false);
+
+          setSuccessMsg(
+            activeTab === 'IN_TRANSIT'
+              ? res.message || `Đã xuất bến chuyến ${shipCode}.`
+              : `Đã nhập kho chuyến ${shipCode}.`
+          );
           setLastScannedResult({
-            code: cleanCode,
+            code: shipCode,
             type: 'SHIPMENT',
             status: targetShipmentStatus,
-            statusLabel: activeTab === 'IN_TRANSIT' ? 'ĐANG TRUNG CHUYỂN GIỮA KHO' : 'ĐÃ LƯU KHO BƯU CỤC',
+            statusLabel: activeTab === 'IN_TRANSIT' ? 'Đang vận chuyển' : 'Đã về kho',
             details: res.data,
           });
 
-          const pkgCount = res.data?.shipmentPackages?.length || res.data?.packages?.length || res.data?.packageCount || 3;
-          setScanHistory((prev) => {
-            if (prev.length > 0 && prev[0].code === cleanCode) return prev;
-            return [
-              {
-                id: Date.now().toString(),
-                code: cleanCode,
-                type: 'THÙNG HÀNG',
-                status: targetShipmentStatus,
-                orderCount: pkgCount,
-                scannedAt: new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }),
-                message: `Xác nhận ${activeTab === 'IN_TRANSIT' ? 'Xuất kho' : 'Nhập kho'} Thùng hàng ${cleanCode} (${pkgCount} bưu kiện)`,
-              },
-              ...prev,
-            ];
-          });
+          const pkgCount =
+            res.data?.shipmentPackages?.length ||
+            res.data?.packages?.length ||
+            res.data?.packageCount ||
+            res.data?.loadSummary?.toteCount ||
+            1;
+          setScanHistory((prev) => [
+            {
+              id: Date.now().toString(),
+              code: shipCode,
+              type: 'THÙNG HÀNG',
+              status: targetShipmentStatus,
+              orderCount: pkgCount,
+              scannedAt: new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }),
+              message: activeTab === 'IN_TRANSIT' ? `Đã xuất bến chuyến ${shipCode}` : `Đã nhập kho chuyến ${shipCode}`,
+            },
+            ...prev.filter((i) => i.code !== shipCode),
+          ]);
           setScanCode('');
         } else {
-          throw new Error(res.message || 'Cập nhật trạng thái thùng hàng không thành công');
+          setErrorCode(res.errorCode || null);
+          setError(res.message || WAREHOUSE_UNKNOWN_ERROR_MSG);
+          setErrorDetails(res.details || null);
+          // Refresh load summary so staff sees exact blocking reason visually
+          fetchShipmentLoadSummary(cleanCode);
         }
+      } catch {
+        setErrorCode(null);
+        setErrorDetails(null);
+        setError(WAREHOUSE_CONNECTION_ERROR_MSG);
+      } finally {
+        setLoading(false);
       }
-    } catch (err: any) {
-      console.error('Lỗi quét mã nhập/xuất kho:', err);
-      setError(err.response?.data?.message || err.message || 'Không thể cập nhật trạng thái thùng hàng/đơn hàng');
-    } finally {
-      setLoading(false);
-    }
-  };
+    },
+    [activeTab, fetchScanHistory, fetchShipmentLoadSummary]
+  );
 
-  // Automatic Continuous Camera Barcode & QR Detector Engine (jsQR + BarcodeDetector)
+  // Automatic Continuous Camera Barcode & QR Detector Engine
   useEffect(() => {
     if (!isCameraActive) return;
 
-    let intervalId: any;
+    let intervalId: ReturnType<typeof setInterval>;
     let detector: any = null;
 
     if ('BarcodeDetector' in window) {
@@ -285,8 +465,8 @@ export const ToteScanTab: React.FC = () => {
         detector = new (window as any).BarcodeDetector({
           formats: ['qr_code', 'code_128', 'code_39', 'ean_13', 'upc_a', 'data_matrix', 'pdf417'],
         });
-      } catch (e) {
-        console.log('BarcodeDetector format error:', e);
+      } catch {
+        // Fallback to jsQR
       }
     }
 
@@ -295,11 +475,9 @@ export const ToteScanTab: React.FC = () => {
 
     const processFrame = async () => {
       if (!videoRef.current || videoRef.current.readyState < 2) return;
-
       const video = videoRef.current;
       let detectedValue = '';
 
-      // 1. Try jsQR first (Ultra fast, 100% reliable on phone screens & webcams)
       if (canvasCtx) {
         const width = video.videoWidth || 640;
         const height = video.videoHeight || 480;
@@ -312,16 +490,15 @@ export const ToteScanTab: React.FC = () => {
           inversionAttempts: 'dontInvert',
         });
 
-        if (qrCode && qrCode.data && qrCode.data.trim()) {
+        if (qrCode?.data?.trim()) {
           detectedValue = qrCode.data.trim();
         }
       }
 
-      // 2. Secondary fallback: BarcodeDetector for 1D barcodes
       if (!detectedValue && detector) {
         try {
           const barcodes = await detector.detect(video).catch(() => []);
-          if (barcodes && barcodes.length > 0 && barcodes[0].rawValue) {
+          if (barcodes?.[0]?.rawValue) {
             detectedValue = barcodes[0].rawValue.trim();
           }
         } catch {
@@ -329,14 +506,12 @@ export const ToteScanTab: React.FC = () => {
         }
       }
 
-      // 3. Auto Trigger Scan Submission (With Smart Deduplication & 10s Cooldown for exact same barcode)
       if (detectedValue) {
         const now = Date.now();
         const isSameCode = detectedValue === lastScannedCodeRef.current;
-        const cooldownMs = isSameCode ? 10000 : 1200; // 10s cooldown for same code, 1.2s for new code
+        const cooldownMs = isSameCode ? 10000 : 1200;
 
         if (now - lastScanTimeRef.current > cooldownMs) {
-          console.log('🎉 TOTE SCANNER DECODED CODE:', detectedValue);
           lastScannedCodeRef.current = detectedValue;
           lastScanTimeRef.current = now;
           setScanCode(detectedValue);
@@ -346,40 +521,150 @@ export const ToteScanTab: React.FC = () => {
     };
 
     intervalId = setInterval(processFrame, 150);
+    return () => clearInterval(intervalId);
+  }, [isCameraActive, performScanSubmission]);
 
-    return () => {
-      if (intervalId) clearInterval(intervalId);
-    };
-  }, [isCameraActive, activeTab]);
-
-  const handleScanSubmit = async (e?: React.FormEvent) => {
+  const handleScanSubmit = (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     performScanSubmission(scanCode);
   };
 
+  const handleConfirmUnderloadDispatch = async () => {
+    if (!pendingUnderloadConfirm) return;
+    const code = pendingUnderloadConfirm.code;
+    setPendingUnderloadConfirm(null);
+    await performScanSubmission(code, true);
+  };
+
+  const evalData = loadSummary?.evaluation;
+  const weightPct =
+    evalData?.weightRatio !== null && evalData?.weightRatio !== undefined
+      ? Math.round(evalData.weightRatio * 100)
+      : null;
+  const volumePct =
+    evalData?.volumeRatio !== null && evalData?.volumeRatio !== undefined
+      ? Math.round(evalData.volumeRatio * 100)
+      : null;
+  const minLoadPct = evalData ? Math.round(evalData.minLoadRatio * 100) : 80;
+
   return (
     <div className="space-y-6">
+      {/* Underload Confirmation Modal */}
+      {pendingUnderloadConfirm && (
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4 animate-fade-in">
+          <div className="bg-white w-full max-w-lg rounded-2xl shadow-2xl border border-amber-300 overflow-hidden">
+            <div className="bg-amber-400 p-4 text-slate-950 flex items-center justify-between">
+              <div className="flex items-center gap-2 font-black text-sm tracking-wide">
+                <AlertTriangle size={20} />
+                Xe chưa đủ tải
+              </div>
+              <button
+                type="button"
+                onClick={() => setPendingUnderloadConfirm(null)}
+                className="p-1 rounded-lg hover:bg-black/10 cursor-pointer"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4">
+              {(() => {
+                const ev = pendingUnderloadConfirm.loadSummary.evaluation;
+                const pct = ev.weightRatio !== null ? Math.round(ev.weightRatio * 100) : 0;
+                const targetPct = Math.round(ev.minLoadRatio * 100);
+                const missingKg = Math.max(1, Math.ceil(ev.missingWeightToMinKg || 0));
+                return (
+                  <>
+                    <div className="p-4 bg-amber-50 border border-amber-200 rounded-xl">
+                      <p className="text-sm font-bold text-amber-950 leading-relaxed">
+                        Xe mới đạt {pct}% tải, còn thiếu khoảng {missingKg} kg để đạt {targetPct}%. Bạn vẫn muốn xuất bến?
+                      </p>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-3 text-xs">
+                      <div className="p-3 bg-slate-50 rounded-xl border border-slate-200">
+                        <span className="text-[10px] font-bold text-slate-500 uppercase block">Tải hiện tại</span>
+                        <strong className="font-mono text-sm text-slate-900">
+                          {Math.round(ev.totalLoadedWeightKg)} /{' '}
+                          {ev.vehicleMaxWeightKg !== null ? Math.round(ev.vehicleMaxWeightKg) : '—'} kg ({pct}%)
+                        </strong>
+                      </div>
+                      <div className="p-3 bg-slate-50 rounded-xl border border-slate-200">
+                        <span className="text-[10px] font-bold text-slate-500 uppercase block">Thể tích thùng xe</span>
+                        <strong className="font-mono text-sm text-slate-900">
+                          {ev.volumeRatio !== null ? `${Math.round(ev.volumeRatio * 100)}%` : '—'}
+                        </strong>
+                      </div>
+                    </div>
+
+                    {ev.isBulkyFullVolume && (
+                      <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-xs font-semibold text-amber-900 flex items-center gap-2">
+                        <Box size={16} className="text-amber-600 shrink-0" />
+                        <span>Hàng cồng kềnh, thùng xe đã gần đầy dù tải trọng chưa đạt {targetPct}%.</span>
+                      </div>
+                    )}
+
+                    {ev.suggestedSmallerVehicle && (
+                      <div className="p-3 bg-sky-50 border border-sky-200 rounded-xl text-xs text-sky-900 space-y-0.5">
+                        <div className="font-bold">Gợi ý đổi sang xe nhỏ hơn đang rảnh:</div>
+                        <div className="font-mono font-bold">
+                          {ev.suggestedSmallerVehicle.plateNumber} ({Math.round(ev.suggestedSmallerVehicle.maxWeightKg)} kg — đạt{' '}
+                          {Math.round(ev.suggestedSmallerVehicle.projectedWeightRatio * 100)}% tải)
+                        </div>
+                      </div>
+                    )}
+                  </>
+                );
+              })()}
+
+              <div className="flex flex-col sm:flex-row justify-end gap-2.5 pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setPendingUnderloadConfirm(null)}
+                  className="px-4 py-2.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 font-bold text-xs cursor-pointer"
+                >
+                  Hủy
+                </button>
+                <button
+                  type="button"
+                  disabled={loading}
+                  onClick={handleConfirmUnderloadDispatch}
+                  className="px-5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 font-black text-xs shadow cursor-pointer flex items-center justify-center gap-1.5"
+                >
+                  <Truck size={15} />
+                  Vẫn xuất bến
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Header Banner */}
-      <div className="bg-slate-900 rounded-2xl p-6 text-white shadow-xl relative overflow-hidden border border-slate-800">
+      <div className="bg-slate-900 rounded-2xl p-5 md:p-6 text-white shadow-xl relative overflow-hidden border border-slate-800">
         <div className="absolute -right-6 -bottom-6 w-48 h-48 bg-red-600/10 rounded-full blur-2xl"></div>
         <div className="relative z-10 flex flex-col md:flex-row justify-between md:items-center gap-4">
           <div>
             <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-red-500/20 border border-red-500/30 text-red-400 text-xs font-bold uppercase tracking-wider mb-2">
               <QrCode size={14} />
-              Quy Trình Quét Nhập / Xuất Chuyến Xe (Trip Inbound / Outbound)
+              Xuất / Nhập Chuyến Xe & Kiểm Soát Tải Trọng 80%
             </div>
-            <h2 className="text-2xl font-extrabold tracking-tight">Quét Nhập / Xuất Chuyến Xe Trung Chuyển</h2>
+            <h2 className="text-xl md:text-2xl font-extrabold tracking-tight">
+              Quét Nhập / Xuất Chuyến Xe Trung Chuyển
+            </h2>
             <p className="text-slate-400 text-xs mt-1">
-              Nhân viên dùng camera hoặc máy quét bắn <strong>Mã Chuyến xe (`SH-...`)</strong> ➔ Hệ thống tự động tiếp nhận hoặc xuất kho đồng loạt toàn bộ Sọt hàng & Kiện hàng trên xe.
+              Kiểm tra tải trọng (hàng + vỏ sọt), thể tích phủ bì thùng xe, thứ tự xếp sọt và xác nhận xuất bến an toàn.
             </p>
           </div>
           <div className="flex items-center gap-3">
             <button
+              type="button"
               onClick={() => (isCameraActive ? stopCamera() : startCamera())}
-              className={`px-4 py-2.5 rounded-xl text-xs font-bold transition flex items-center gap-2 border shadow-sm ${isCameraActive
-                ? 'bg-red-600 hover:bg-red-700 text-white border-red-500'
-                : 'bg-slate-800 hover:bg-slate-700 text-white border-slate-700'
-                }`}
+              className={`px-4 py-2.5 rounded-xl text-xs font-bold transition flex items-center gap-2 border shadow-sm cursor-pointer ${
+                isCameraActive
+                  ? 'bg-red-600 hover:bg-red-700 text-white border-red-500'
+                  : 'bg-slate-800 hover:bg-slate-700 text-white border-slate-700'
+              }`}
             >
               {isCameraActive ? <CameraOff size={16} /> : <Camera size={16} />}
               {isCameraActive ? 'Tắt Camera Quét' : 'Bật Camera Quét Live'}
@@ -388,17 +673,18 @@ export const ToteScanTab: React.FC = () => {
         </div>
       </div>
 
-      {/* Live Camera Viewfinder Modal */}
+      {/* Live Camera Viewfinder */}
       {isCameraActive && (
         <div className="bg-slate-950 rounded-2xl p-5 border-2 border-red-500/40 shadow-2xl relative space-y-3">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2 text-red-400 text-xs font-bold uppercase">
               <Camera size={16} className="animate-pulse" />
-              Camera Live Viewfinder Scanner
+              Camera Quét Mã Chuyến Xe
             </div>
             <button
+              type="button"
               onClick={stopCamera}
-              className="text-slate-400 hover:text-white text-xs font-bold underline"
+              className="text-slate-400 hover:text-white text-xs font-bold underline cursor-pointer"
             >
               Đóng Camera
             </button>
@@ -409,7 +695,7 @@ export const ToteScanTab: React.FC = () => {
                 videoRef.current = el;
                 if (el && streamRef.current && el.srcObject !== streamRef.current) {
                   el.srcObject = streamRef.current;
-                  el.play().catch(() => { });
+                  el.play().catch(() => {});
                 }
               }}
               autoPlay
@@ -421,189 +707,402 @@ export const ToteScanTab: React.FC = () => {
               <div className="w-48 h-32 border-2 border-dashed border-red-400 rounded-lg animate-pulse"></div>
             </div>
           </div>
-          <p className="text-[11px] text-slate-400 text-center">
-            Hướng ống kính camera về mã QR trên Phiếu điều chuyển chuyến xe của tài xế để quét.
-          </p>
         </div>
       )}
 
-      {/* Main Scanner Section */}
+      {/* Main Grid */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        {/* Left Column: Scanner Form */}
         <div className="lg:col-span-2 space-y-6">
-          <div className="bg-white rounded-2xl p-6 border border-slate-200 shadow-sm space-y-5">
+          {/* Scanner Form Card */}
+          <div className="bg-white rounded-2xl p-5 md:p-6 border border-slate-200 shadow-sm space-y-5">
             {/* Stage Selector Tabs */}
             <div className="flex flex-wrap items-center gap-2 border-b border-slate-100 pb-4">
-              <span className="text-xs font-bold text-slate-500 uppercase tracking-wider mr-2">Chế độ Quét Kho:</span>
+              <span className="text-xs font-bold text-slate-500 uppercase tracking-wider mr-1">Chế độ:</span>
               <button
-                onClick={() => setActiveTab('AT_HUB')}
-                className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition flex items-center gap-1.5 ${activeTab === 'AT_HUB'
-                  ? 'bg-red-50 text-[#bc0100] border border-red-200 shadow-sm'
-                  : 'text-slate-600 hover:bg-slate-50'
-                  }`}
-              >
-                <Building2 size={14} />
-                Nhập Kho Bưu Cục Gốc (Origin Hub)
-              </button>
-              <button
+                type="button"
                 onClick={() => setActiveTab('IN_TRANSIT')}
-                className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition flex items-center gap-1.5 ${activeTab === 'IN_TRANSIT'
-                  ? 'bg-amber-50 text-amber-700 border border-amber-200 shadow-sm'
-                  : 'text-slate-600 hover:bg-slate-50'
-                  }`}
+                className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition flex items-center gap-1.5 cursor-pointer ${
+                  activeTab === 'IN_TRANSIT'
+                    ? 'bg-amber-50 text-amber-800 border border-amber-300 shadow-xs'
+                    : 'text-slate-600 hover:bg-slate-50'
+                }`}
               >
                 <Truck size={14} />
-                Xuất Kho Trung Chuyển (In Transit)
+                Xuất kho trung chuyển
               </button>
               <button
+                type="button"
+                onClick={() => setActiveTab('AT_HUB')}
+                className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition flex items-center gap-1.5 cursor-pointer ${
+                  activeTab === 'AT_HUB'
+                    ? 'bg-red-50 text-[#bc0100] border border-red-200 shadow-xs'
+                    : 'text-slate-600 hover:bg-slate-50'
+                }`}
+              >
+                <Building2 size={14} />
+                Nhập kho gốc
+              </button>
+              <button
+                type="button"
                 onClick={() => setActiveTab('ARRIVED_DEST_FACILITY')}
-                className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition flex items-center gap-1.5 ${activeTab === 'ARRIVED_DEST_FACILITY'
-                  ? 'bg-blue-50 text-blue-700 border border-blue-200 shadow-sm'
-                  : 'text-slate-600 hover:bg-slate-50'
-                  }`}
+                className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition flex items-center gap-1.5 cursor-pointer ${
+                  activeTab === 'ARRIVED_DEST_FACILITY'
+                    ? 'bg-blue-50 text-blue-700 border border-blue-200 shadow-xs'
+                    : 'text-slate-600 hover:bg-slate-50'
+                }`}
               >
                 <Layers size={14} />
-                Nhập Kho Bưu Cục Phát / Kho Tỉnh (Destination Hub)
+                Nhập kho đích
               </button>
             </div>
 
             {/* Input Form */}
-            <form onSubmit={handleScanSubmit} className="space-y-4">
-              <div>
-                <label className="block text-xs font-bold text-slate-700 uppercase mb-2">
-                  Quét Barcode / Nhập Mã Chuyến Xe Trung Chuyển (SH-...):
-                </label>
-                <div className="relative flex items-center">
+            <form onSubmit={handleScanSubmit} className="space-y-3">
+              <label className="block text-xs font-bold text-slate-700 uppercase">
+                Quét hoặc nhập mã chuyến xe / mã sọt:
+              </label>
+              <div className="flex flex-col sm:flex-row gap-2.5">
+                <div className="relative flex-1">
                   <input
                     type="text"
                     value={scanCode}
                     onChange={(e) => setScanCode(e.target.value)}
-                    placeholder="VD: SH-79257540 hoặc SH-12345678..."
-                    className="w-full pl-11 pr-36 py-3.5 bg-slate-50 border-2 border-slate-200 focus:border-[#bc0100] focus:bg-white rounded-xl font-mono font-bold text-sm text-slate-900 shadow-inner transition outline-none"
+                    placeholder="VD: SHP-LH-20260001 hoặc RT-LH-..."
+                    className="w-full pl-11 pr-4 py-3 bg-slate-50 border-2 border-slate-200 focus:border-[#bc0100] focus:bg-white rounded-xl font-mono font-bold text-sm text-slate-900 shadow-inner transition outline-none"
                     autoFocus
                   />
-                  <div className="absolute left-3 text-slate-400">
+                  <div className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400">
                     <QrCode size={20} />
                   </div>
-                  <button
-                    type="submit"
-                    disabled={loading}
-                    className="absolute right-2 px-4 py-2 bg-[#bc0100] hover:bg-red-700 text-white rounded-lg text-xs font-bold transition shadow flex items-center gap-2 disabled:opacity-50 cursor-pointer"
-                  >
-                    {loading ? <RefreshCw size={14} className="animate-spin" /> : <CheckCircle2 size={14} />}
-                    XÁC NHẬN CHUYẾN XE
-                  </button>
                 </div>
-                <p className="text-[11px] text-slate-500 mt-1.5 flex items-center gap-1">
-                  <strong>Mẹo:</strong> Quét hoặc nhập <strong>Mã Chuyến xe (`SH-...`)</strong> từ biên bản bàn giao của tài xế để tiếp nhận đồng loạt 100% hàng hóa trên xe.
-                </p>
+
+                <button
+                  type="button"
+                  disabled={loadSummaryLoading || !scanCode.trim()}
+                  onClick={() => fetchShipmentLoadSummary(scanCode)}
+                  className="px-4 py-3 bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-white rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 cursor-pointer shrink-0"
+                >
+                  {loadSummaryLoading ? <RefreshCw size={14} className="animate-spin" /> : <Search size={14} />}
+                  Kiểm tra tải xe
+                </button>
+
+                <button
+                  type="submit"
+                  disabled={loading || !scanCode.trim()}
+                  className="px-5 py-3 bg-[#bc0100] hover:bg-red-700 disabled:opacity-50 text-white rounded-xl text-xs font-black transition shadow flex items-center justify-center gap-2 cursor-pointer shrink-0"
+                >
+                  {loading ? <RefreshCw size={14} className="animate-spin" /> : <CheckCircle2 size={14} />}
+                  {activeTab === 'IN_TRANSIT' ? 'XUẤT CHUYẾN XE' : 'XÁC NHẬN NHẬP KHO'}
+                </button>
               </div>
             </form>
 
-            {/* Feedback Notifications */}
+            {/* Hard Blocking / Error Alert */}
             {error && (
-              <div className="p-4 bg-red-50 border border-red-200 rounded-xl text-red-700 text-xs font-semibold flex items-center gap-2">
-                <AlertCircle size={18} className="shrink-0 text-red-600" />
-                <span>{error}</span>
+              <div className="p-4 bg-red-50 border-2 border-red-300 rounded-xl text-red-800 text-xs space-y-1.5 shadow-xs">
+                <div className="flex items-center gap-2 font-black tracking-wide text-red-700">
+                  <ShieldAlert size={18} className="shrink-0" />
+                  <span>
+                    {errorCode && BLOCK_ERROR_TITLES[errorCode]
+                      ? BLOCK_ERROR_TITLES[errorCode]
+                      : 'Chưa thể thực hiện'}
+                  </span>
+                </div>
+                <p className="font-semibold leading-relaxed">{error}</p>
+                {errorDetails && (
+                  <div className="pt-1">
+                    <button
+                      type="button"
+                      onClick={() => setShowErrorDetails((v) => !v)}
+                      className="inline-flex items-center gap-1 text-[11px] font-bold text-red-700 hover:text-red-900 cursor-pointer"
+                    >
+                      {showErrorDetails ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                      Xem chi tiết
+                    </button>
+                    {showErrorDetails && (
+                      <p className="mt-1.5 text-[11px] text-red-700 bg-white/80 p-2.5 rounded-lg border border-red-200 leading-relaxed">
+                        {errorDetails}
+                      </p>
+                    )}
+                  </div>
+                )}
               </div>
             )}
 
+            {/* Success & Collapsible Dispatch Warnings */}
             {successMsg && (
-              <div className="p-4 bg-emerald-50 border border-emerald-200 rounded-xl text-emerald-800 text-xs font-semibold flex items-center gap-2 shadow-sm animate-fade-in">
-                <CheckCircle2 size={20} className="shrink-0 text-emerald-600" />
-                <span>{successMsg}</span>
+              <div className="p-4 bg-emerald-50 border border-emerald-200 rounded-xl text-emerald-800 text-xs font-semibold space-y-2 shadow-xs">
+                <div className="flex items-center gap-2">
+                  <CheckCircle2 size={18} className="shrink-0 text-emerald-600" />
+                  <span>{successMsg}</span>
+                </div>
+                {dispatchWarnings.length > 0 && (
+                  <div className="pl-6">
+                    <button
+                      type="button"
+                      onClick={() => setShowDispatchWarnings((v) => !v)}
+                      className="inline-flex items-center gap-1 text-[11px] font-bold text-amber-800 hover:text-amber-950 cursor-pointer"
+                    >
+                      {showDispatchWarnings ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                      Xem chi tiết ({dispatchWarnings.length} lưu ý)
+                    </button>
+                    {showDispatchWarnings && (
+                      <div className="mt-1.5 p-2.5 bg-amber-50 border border-amber-200 rounded-lg text-amber-900 space-y-1">
+                        {dispatchWarnings.map((w, i) => (
+                          <div key={i} className="flex items-start gap-1.5">
+                            <AlertTriangle size={13} className="text-amber-600 shrink-0 mt-0.5" />
+                            <span>{w}</span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Truck Load Summary Panel (from GET /shipments/:id/load-summary) */}
+            {loadSummary && evalData && (
+              <div className="bg-slate-900 rounded-2xl p-5 text-white border border-slate-800 space-y-4 shadow-lg animate-fade-in">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-3">
+                  <div className="flex items-center gap-2.5">
+                    <Truck size={20} className="text-amber-400" />
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h3 className="font-mono font-black text-sm text-white">
+                          {loadSummary.shipmentCode}
+                        </h3>
+                        {loadSummary.vehicle ? (
+                          <span className="font-mono text-xs font-bold px-2 py-0.5 rounded bg-slate-800 border border-slate-700 text-amber-300">
+                            {loadSummary.vehicle.plateNumber}
+                          </span>
+                        ) : (
+                          <span className="text-[11px] text-slate-400">Chưa gán xe</span>
+                        )}
+                        {loadSummary.vehicle && (
+                          <span
+                            className={`inline-flex items-center gap-1 text-[10px] font-extrabold px-2 py-0.5 rounded border ${
+                              loadSummary.vehicle.isRefrigerated
+                                ? 'bg-sky-500/20 text-sky-200 border-sky-400/50'
+                                : 'bg-slate-700 text-slate-300 border-slate-600'
+                            }`}
+                          >
+                            {loadSummary.vehicle.isRefrigerated ? (
+                              <>
+                                <Snowflake size={11} /> Xe đông lạnh
+                              </>
+                            ) : (
+                              'Xe thường'
+                            )}
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-[11px] text-slate-400 mt-0.5">
+                        {loadSummary.toteCount} sọt trên xe ·{' '}
+                        {SHIPMENT_STATUS_LABELS[loadSummary.status] || 'Đang xử lý'}
+                      </p>
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => fetchShipmentLoadSummary(loadSummary.shipmentId)}
+                    className="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+                  >
+                    <RefreshCw size={12} className={loadSummaryLoading ? 'animate-spin' : ''} />
+                    Cập nhật
+                  </button>
+                </div>
+
+                {/* Weight & Volume Progress Bars */}
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  {/* Weight Bar: Red <80% or >100%, Green 80-100% */}
+                  <div className="p-3.5 rounded-xl bg-slate-950/70 border border-slate-800 space-y-2">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-bold text-slate-300 flex items-center gap-1.5">
+                        <Scale size={14} className="text-amber-400" />
+                        Tải trọng xe (Hàng + Vỏ sọt)
+                      </span>
+                      <span
+                        className={`font-mono font-black text-sm ${
+                          weightPct === null
+                            ? 'text-slate-400'
+                            : weightPct < minLoadPct || weightPct > 100
+                              ? 'text-red-400'
+                              : 'text-emerald-400'
+                        }`}
+                      >
+                        {weightPct !== null ? `${weightPct}%` : 'Chưa khai báo'}
+                      </span>
+                    </div>
+                    <div className="w-full h-3 bg-slate-800 rounded-full overflow-hidden">
+                      <div
+                        className={`h-full transition-all ${
+                          weightPct === null
+                            ? 'bg-slate-600'
+                            : weightPct < minLoadPct || weightPct > 100
+                              ? 'bg-red-500'
+                              : 'bg-emerald-500'
+                        }`}
+                        style={{ width: `${Math.min(100, weightPct ?? 0)}%` }}
+                      />
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between text-[11px] text-slate-400 font-mono">
+                      <span>
+                        {Math.round(evalData.totalLoadedWeightKg)} /{' '}
+                        {evalData.vehicleMaxWeightKg !== null ? Math.round(evalData.vehicleMaxWeightKg) : '—'} kg
+                        <span className="text-slate-500">
+                          {' '}
+                          ({Math.round(evalData.totalGoodsWeightKg)} hàng + {Math.round(evalData.totalTareWeightKg)} vỏ)
+                        </span>
+                      </span>
+                    </div>
+                    {evalData.isUnderloaded && evalData.missingWeightToMinKg > 0 && (
+                      <div className="text-xs font-bold text-amber-200 bg-amber-950/70 border border-amber-500/40 px-2.5 py-1.5 rounded-lg">
+                        Còn thiếu khoảng {Math.max(1, Math.ceil(evalData.missingWeightToMinKg))} kg để đạt {minLoadPct}%
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Volume Bar */}
+                  <div className="p-3.5 rounded-xl bg-slate-950/70 border border-slate-800 space-y-2">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-bold text-slate-300 flex items-center gap-1.5">
+                        <Box size={14} className="text-sky-400" />
+                        Thể tích phủ bì sọt trên xe
+                      </span>
+                      <span
+                        className={`font-mono font-black text-sm ${
+                          volumePct === null
+                            ? 'text-slate-400'
+                            : volumePct > 100
+                              ? 'text-red-400'
+                              : volumePct >= Math.round(evalData.bulkyVolumeRatio * 100)
+                                ? 'text-amber-400'
+                                : 'text-sky-300'
+                        }`}
+                      >
+                        {volumePct !== null ? `${volumePct}%` : 'Chưa khai báo'}
+                      </span>
+                    </div>
+                    <div className="w-full h-3 bg-slate-800 rounded-full overflow-hidden">
+                      <div
+                        className={`h-full transition-all ${
+                          volumePct === null
+                            ? 'bg-slate-600'
+                            : volumePct > 100
+                              ? 'bg-red-500'
+                              : volumePct >= Math.round(evalData.bulkyVolumeRatio * 100)
+                                ? 'bg-amber-400'
+                                : 'bg-sky-400'
+                        }`}
+                        style={{ width: `${Math.min(100, volumePct ?? 0)}%` }}
+                      />
+                    </div>
+                    <div className="text-[11px] text-slate-400 font-mono">
+                      {evalData.totalLoadedVolumeM3} / {evalData.vehicleMaxVolumeM3 ?? '—'} m³
+                    </div>
+                    {evalData.isBulkyFullVolume && (
+                      <div className="text-xs font-bold text-amber-200 bg-amber-950/80 border border-amber-500/50 px-2.5 py-1.5 rounded-lg flex items-center gap-1.5">
+                        <AlertTriangle size={13} className="text-amber-400 shrink-0" />
+                        Hàng cồng kềnh, thùng xe đã gần đầy.
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* Blocking Errors & Warnings */}
+                {evalData.blockingErrors.length > 0 && (
+                  <div className="p-3 rounded-xl bg-red-950/90 border border-red-500 text-red-200 text-xs font-bold space-y-1">
+                    {evalData.blockingErrors.map((b, i) => (
+                      <div key={i} className="flex items-start gap-1.5">
+                        <ShieldAlert size={14} className="text-red-400 shrink-0 mt-0.5" />
+                        <span>{b}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {evalData.warnings.length > 0 && (
+                  <div className="p-3 rounded-xl bg-amber-950/60 border border-amber-500/40 text-amber-200 text-xs font-semibold space-y-1">
+                    {evalData.warnings.map((w, i) => (
+                      <div key={i} className="flex items-start gap-1.5">
+                        <AlertTriangle size={14} className="text-amber-400 shrink-0 mt-0.5" />
+                        <span>{w}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {/* Suggested Smaller Vehicle */}
+                {evalData.suggestedSmallerVehicle && (
+                  <div className="p-3.5 rounded-xl bg-sky-950/70 border border-sky-500/40 text-sky-100 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div>
+                      <span className="text-[10px] font-black uppercase tracking-wider text-sky-300 block">
+                        Gợi ý đổi sang xe nhỏ hơn đang rảnh tại kho:
+                      </span>
+                      <strong className="font-mono text-sm text-white">
+                        {evalData.suggestedSmallerVehicle.plateNumber}
+                      </strong>{' '}
+                      <span className="text-sky-200">
+                        (Tải tối đa {evalData.suggestedSmallerVehicle.maxWeightKg} kg → đạt{' '}
+                        {Math.round(evalData.suggestedSmallerVehicle.projectedWeightRatio * 100)}% tải)
+                      </span>
+                    </div>
+                  </div>
+                )}
+
+                {/* Suggested Loading Order */}
+                {evalData.loadingOrder.length > 0 && (
+                  <div className="space-y-2 pt-2 border-t border-slate-800">
+                    <h4 className="text-xs font-extrabold uppercase tracking-wider text-amber-400">
+                      Thứ tự bốc sọt lên xe gợi ý ({evalData.loadingOrder.length} sọt):
+                    </h4>
+                    <div className="space-y-2 max-h-[240px] overflow-y-auto pr-1">
+                      {evalData.loadingOrder.map((item) => {
+                        const st = normalizeStorageType(item.storageType);
+                        const stTheme = STORAGE_TYPE_THEME[st];
+                        return (
+                          <div
+                            key={item.toteId}
+                            className="p-2.5 rounded-xl bg-slate-800/90 border border-slate-700 flex flex-wrap items-center justify-between gap-2 text-xs"
+                          >
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <span className="w-7 h-7 rounded-lg bg-slate-950 text-amber-400 font-mono font-black flex items-center justify-center shrink-0">
+                                #{item.loadSequence}
+                              </span>
+                              <span className={`font-mono font-black text-sm ${stTheme.codeText}`}>
+                                {item.shortCode}
+                              </span>
+                              <span className={`text-[10px] font-bold px-2 py-0.5 rounded border ${stTheme.badgeDark}`}>
+                                {stTheme.shortLabel}
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-3 text-[11px] text-slate-300">
+                              <span className="font-mono font-bold text-white">{item.grossWeightKg} kg</span>
+                              <span className="text-slate-400">{item.positionHint}</span>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
               </div>
             )}
 
             {/* Last Scanned Preview Card */}
             {lastScannedResult && (
-              <div className="p-5 bg-gradient-to-br from-slate-50 to-white rounded-2xl border border-slate-200 shadow-sm space-y-4 animate-fade-in">
-                <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-                  <div className="flex items-center gap-2">
-                    <CheckCircle2 size={20} className={activeTab === 'IN_TRANSIT' ? 'text-amber-600' : 'text-emerald-600'} />
-                    <span className="font-extrabold text-slate-800 text-sm">
-                      {activeTab === 'IN_TRANSIT'
-                        ? 'Xác Nhận Xuất Bến Chuyến Xe Thành Công'
-                        : 'Tiếp Nhận & Nhập Kho Chuyến Xe Thành Công'}
-                    </span>
-                  </div>
-                  <span className="font-mono text-xs font-bold bg-slate-100 text-slate-800 px-2 py-0.5 rounded border border-slate-300">
-                    {lastScannedResult.code}
+              <div className="p-4 bg-slate-50 rounded-2xl border border-slate-200 flex flex-wrap items-center justify-between gap-3 text-xs">
+                <div className="flex items-center gap-2">
+                  <Sparkles size={16} className="text-emerald-600" />
+                  <span className="font-extrabold text-slate-800">
+                    Chuyến gần nhất: <span className="font-mono">{lastScannedResult.code}</span>
                   </span>
                 </div>
-
-                <div className="grid grid-cols-2 gap-4 pt-2 text-xs border-t border-slate-100">
-                  <div>
-                    <span className="text-slate-400 block text-[10px] uppercase font-bold">
-                      {activeTab === 'IN_TRANSIT' ? 'Thời gian xuất kho:' : 'Thời gian nhập kho:'}
-                    </span>
-                    <span className="font-semibold text-slate-700">{new Date().toLocaleString('vi-VN')}</span>
-                  </div>
-                  <div>
-                    <span className="text-slate-400 block text-[10px] uppercase font-bold">
-                      {activeTab === 'IN_TRANSIT' ? 'Số lượng bưu kiện xuất bến:' : 'Số lượng bưu kiện tiếp nhận:'}
-                    </span>
-                    <span className={`font-bold ${activeTab === 'IN_TRANSIT' ? 'text-amber-700' : 'text-emerald-700'}`}>
-                      {lastScannedResult.details?.shipmentPackages?.length || 1} kiện
-                    </span>
-                  </div>
-                </div>
-
-                {activeTab === 'IN_TRANSIT' ? (
-                  /* 🚚 GIAO DIỆN XÁC NHẬN XUẤT BẾN TRUNG CHUYỂN (GATE OUT) */
-                  <div className="mt-3 bg-slate-900 rounded-xl p-4 text-white space-y-2.5 border border-slate-800 shadow-md">
-                    <div className="flex items-center justify-between">
-                      <span className="text-[11px] font-bold text-amber-400 uppercase tracking-wider flex items-center gap-1.5">
-                        <Truck size={14} />
-                        Trạng Thái Chuyến Xe: Đang Trung Chuyển (In Transit)
-                      </span>
-                      <span className="px-3 py-1 rounded text-xs font-extrabold font-mono border bg-amber-500/20 text-amber-300 border-amber-500/40">
-                        XUẤT BẾN THÀNH CÔNG
-                      </span>
-                    </div>
-
-                    <div className="bg-slate-800/80 p-3 rounded-lg border border-slate-700 space-y-1.5 text-xs">
-                      <div className="flex items-center gap-2">
-                        <span className="font-extrabold text-slate-300">🚚 Nghiệp vụ xuất kho:</span>
-                        <span className="font-bold text-amber-400">Đã cấp phép rời bãi cho Xe tải trung chuyển</span>
-                      </div>
-                      <div className="flex items-center gap-2">
-                        <span className="font-extrabold text-slate-300">📦 Đơn hàng & Thùng hàng:</span>
-                        <span className="font-bold text-emerald-400">Đã chuyển sang trạng thái "Đang trung chuyển"</span>
-                      </div>
-                      <p className="text-[11px] text-slate-300 pt-1.5 border-t border-slate-700/80 mt-1">
-                        👉 <em>Tài xế đã nhận lệnh xuất phát trên ứng dụng di động để di chuyển đến bưu cục / kho nhận tiếp theo.</em>
-                      </p>
-                    </div>
-                  </div>
-                ) : (
-                  /* 🏢 GIAO DIỆN XÁC NHẬN NHẬP KHO TIẾP NHẬN (GATE IN) */
-                  <div className="mt-3 bg-slate-900 rounded-xl p-4 text-white space-y-2.5 border border-slate-800 shadow-md">
-                    <div className="flex items-center justify-between">
-                      <span className="text-[11px] font-bold text-emerald-400 uppercase tracking-wider flex items-center gap-1.5">
-                        <Sparkles size={14} />
-                        Trạng Thái Chuyến Xe: Đã Cập Bến Nhập Kho (At Hub)
-                      </span>
-                      <span className="px-3 py-1 rounded text-xs font-extrabold font-mono border bg-emerald-500/20 text-emerald-300 border-emerald-500/40">
-                        TIẾP NHẬN THÀNH CÔNG
-                      </span>
-                    </div>
-
-                    <div className="bg-slate-800/80 p-3 rounded-lg border border-slate-700 space-y-1.5 text-xs">
-                      <div className="flex items-center gap-2">
-                        <span className="font-extrabold text-slate-300">🏢 Nghiệp vụ nhập kho:</span>
-                        <span className="font-bold text-emerald-400">Hàng hóa đã được tiếp nhận an toàn vào bãi nhập kho</span>
-                      </div>
-                      <div className="flex items-center gap-2">
-                        <span className="font-extrabold text-slate-300">📦 Trạng thái bưu kiện:</span>
-                        <span className="font-bold text-emerald-400">Đã cập nhật trạng thái "Tại kho bưu cục"</span>
-                      </div>
-                      <p className="text-[11px] text-slate-300 pt-1.5 border-t border-slate-700/80 mt-1">
-                        👉 <em>Chuyển sang tab <strong>"Phân Loại Hàng Vào Zone Kho"</strong> để bắt đầu dỡ hàng và chia bưu kiện sang các sọt/tuyến tiếp theo.</em>
-                      </p>
-                    </div>
-                  </div>
-                )}
+                <span className="px-2.5 py-1 rounded-lg bg-emerald-100 text-emerald-800 font-extrabold text-[11px]">
+                  {lastScannedResult.statusLabel}
+                </span>
               </div>
             )}
           </div>
@@ -615,33 +1114,38 @@ export const ToteScanTab: React.FC = () => {
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <h3 className="font-bold text-slate-800 text-sm flex items-center gap-2">
                 <History size={16} className="text-[#bc0100]" />
-                Lịch Sử Quét Chuyến Xe Gần Đây
+                Lịch Sử Quét Chuyến Xe
               </h3>
               <span className="text-[11px] font-mono font-bold bg-slate-100 text-slate-600 px-2 py-0.5 rounded-full">
                 {scanHistory.length} chuyến
               </span>
             </div>
 
-            <div className="space-y-3 max-h-[380px] overflow-y-auto pr-1">
-              {scanHistory.map((item) => (
-                <div
-                  key={item.id}
-                  className="p-3 bg-slate-50 hover:bg-slate-100/80 rounded-xl border border-slate-200 transition space-y-1"
-                >
-                  <div className="flex items-center justify-between">
-                    <span className="font-mono font-extrabold text-xs text-slate-900">{item.code}</span>
-                    <span className="text-[10px] font-semibold text-slate-400">{item.scannedAt}</span>
-                  </div>
-                  <p className="text-[11px] text-slate-600 line-clamp-1">{item.message}</p>
-                  <div className="flex items-center justify-between pt-1">
-                    <span className="text-[10px] font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200">
-                      Cập nhật: {item.orderCount} kiện
-                    </span>
-                    <span className="text-[10px] font-bold text-slate-500 uppercase">{item.type}</span>
-                  </div>
-                </div>
-              ))}
-            </div>
+            {scanHistory.length === 0 ? (
+              <div className="py-10 text-center text-xs text-slate-400">
+                Chưa có lịch sử quét chuyến xe trong phiên này.
+              </div>
+            ) : (
+              <div className="space-y-2.5 max-h-[420px] overflow-y-auto pr-1">
+                {scanHistory.map((item) => (
+                  <button
+                    type="button"
+                    key={item.id}
+                    onClick={() => {
+                      setScanCode(item.code);
+                      fetchShipmentLoadSummary(item.code);
+                    }}
+                    className="w-full text-left p-3 bg-slate-50 hover:bg-slate-100 rounded-xl border border-slate-200 transition space-y-1 cursor-pointer"
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="font-mono font-extrabold text-xs text-slate-900">{item.code}</span>
+                      <span className="text-[10px] font-semibold text-slate-400">{item.scannedAt}</span>
+                    </div>
+                    <p className="text-[11px] text-slate-600 line-clamp-1">{item.message}</p>
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
         </div>
       </div>

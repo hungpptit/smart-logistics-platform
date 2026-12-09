@@ -16,6 +16,14 @@ export interface SystemSettingOutput {
 }
 
 const RATIO_SETTING_KEYS = new Set(['MUTATION_RATE', 'CROSSOVER_RATE']);
+const WAREHOUSE_RATIO_01_10_KEYS = new Set([
+  'CRATE_FILL_RATIO_FROZEN',
+  'CRATE_FILL_RATIO_FRAGILE',
+  'CRATE_FILL_RATIO_NORMAL',
+  'TRUCK_MIN_LOAD_RATIO',
+  'TRUCK_BULKY_VOLUME_RATIO',
+]);
+const WAREHOUSE_RATIO_05_10_KEYS = new Set(['CRATE_AUTO_SEAL_RATIO']);
 const POSITIVE_SETTING_KEYS = new Set([
   'GPS_INTERVAL_SECONDS',
   'ETA_REFRESH_INTERVAL_MIN',
@@ -26,7 +34,26 @@ const POSITIVE_SETTING_KEYS = new Set([
   'DEFAULT_SERVICE_TIME_MINUTES',
   'MAX_DELIVERY_ATTEMPTS',
   'OTP_EXPIRY_SECONDS',
+  'CRATE_INNER_LENGTH_CM',
+  'CRATE_INNER_WIDTH_CM',
+  'CRATE_INNER_HEIGHT_CM',
+  'CRATE_OUTER_LENGTH_CM',
+  'CRATE_OUTER_WIDTH_CM',
+  'CRATE_OUTER_HEIGHT_CM',
+  'CRATE_MAX_WEIGHT_KG',
+  'CRATE_TARE_WEIGHT_KG',
+  'FROZEN_CRATE_MAX_OPEN_MINUTES',
 ]);
+
+const CRATE_OUTER_INNER_PAIRS: ReadonlyArray<{
+  outerKey: string;
+  innerKey: string;
+  axisLabel: string;
+}> = [
+  { outerKey: 'CRATE_OUTER_LENGTH_CM', innerKey: 'CRATE_INNER_LENGTH_CM', axisLabel: 'chiều dài' },
+  { outerKey: 'CRATE_OUTER_WIDTH_CM', innerKey: 'CRATE_INNER_WIDTH_CM', axisLabel: 'chiều rộng' },
+  { outerKey: 'CRATE_OUTER_HEIGHT_CM', innerKey: 'CRATE_INNER_HEIGHT_CM', axisLabel: 'chiều cao' },
+];
 
 export class SettingService {
   /**
@@ -118,6 +145,16 @@ export class SettingService {
             `Tham số tỷ lệ "${settingKey}" phải nằm trong khoảng từ 0 đến 1`
           );
         }
+        if (WAREHOUSE_RATIO_01_10_KEYS.has(settingKey) && (num < 0.1 || num > 1)) {
+          throw new BadRequestException(
+            `Tham số tỷ lệ "${settingKey}" phải nằm trong khoảng từ 0.1 đến 1.0`
+          );
+        }
+        if (WAREHOUSE_RATIO_05_10_KEYS.has(settingKey) && (num < 0.5 || num > 1)) {
+          throw new BadRequestException(
+            `Tham số ngưỡng tự đóng "${settingKey}" phải nằm trong khoảng từ 0.5 đến 1.0`
+          );
+        }
         if (POSITIVE_SETTING_KEYS.has(settingKey) && num <= 0) {
           throw new BadRequestException(`Tham số "${settingKey}" phải lớn hơn 0`);
         }
@@ -149,6 +186,27 @@ export class SettingService {
           throw new BadRequestException(`Tham số "${settingKey}" không được để trống`);
         }
         return trimmed;
+      }
+    }
+  }
+
+  /**
+   * Kiểm tra ràng buộc kích thước phủ bì (ngoài) sọt phải >= kích thước lòng sọt ở mọi chiều.
+   */
+  public validateCrateOuterDimensions(effectiveDims: Map<string, number>): void {
+    for (const pair of CRATE_OUTER_INNER_PAIRS) {
+      const outer = effectiveDims.get(pair.outerKey);
+      const inner = effectiveDims.get(pair.innerKey);
+      if (
+        outer !== undefined &&
+        inner !== undefined &&
+        Number.isFinite(outer) &&
+        Number.isFinite(inner) &&
+        outer < inner
+      ) {
+        throw new BadRequestException(
+          `Kích thước ngoài (${pair.outerKey} = ${outer} cm) phải lớn hơn hoặc bằng kích thước lòng (${pair.innerKey} = ${inner} cm) ở ${pair.axisLabel}.`
+        );
       }
     }
   }
@@ -198,6 +256,27 @@ export class SettingService {
       );
       return { settingKey: key, settingValue: cleanValue };
     });
+
+    // Cross-field validation: kích thước ngoài sọt phải >= kích thước lòng sọt ở mọi chiều
+    const touchesCrateDims = keys.some(
+      (k) => k.startsWith('CRATE_INNER_') || k.startsWith('CRATE_OUTER_')
+    );
+    if (touchesCrateDims) {
+      const allDimKeys = CRATE_OUTER_INNER_PAIRS.flatMap((p) => [p.outerKey, p.innerKey]);
+      const dimRows = await prisma.systemSetting.findMany({
+        where: { settingKey: { in: allDimKeys }, isActive: true },
+        select: { settingKey: true, settingValue: true },
+      });
+      const effectiveDims = new Map<string, number>(
+        dimRows.map((r) => [r.settingKey, Number(r.settingValue)])
+      );
+      for (const upd of normalizedUpdates) {
+        if (allDimKeys.includes(upd.settingKey)) {
+          effectiveDims.set(upd.settingKey, Number(upd.settingValue));
+        }
+      }
+      this.validateCrateOuterDimensions(effectiveDims);
+    }
 
     const now = new Date();
     await prisma.$transaction(
