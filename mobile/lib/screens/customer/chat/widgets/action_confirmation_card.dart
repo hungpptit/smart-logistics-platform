@@ -329,7 +329,10 @@ class _ActionConfirmationCardState extends State<ActionConfirmationCard> {
         ),
         _line('Hình thức gửi', DraftOrderCard.formatPickupType(d['pickupType']?.toString(), d['pickupTypeText']?.toString())),
         _line('Gói dịch vụ', DraftOrderCard.formatServiceName(d['serviceCode']?.toString(), d['serviceName']?.toString())),
-        _line('Kiện hàng', '${d['description'] ?? 'Hàng hóa'} (${d['weightKg'] ?? 1} kg${d['isFragile'] == true ? ' - Dễ vỡ' : ''})'),
+        _line(
+          'Kiện hàng',
+          '${d['description'] ?? 'Hàng hóa'} (${d['weightKg'] ?? 1} kg • ${DraftOrderCard.formatStorageType(d['storageType']?.toString(), d['isFragile'], d['serviceCode']?.toString())})',
+        ),
         _line(
           'Cước vận chuyển',
           '${formatCurrency(shipping)}${d['formattedEta'] != null ? ' (${d['formattedEta']})' : ''}',

@@ -79,6 +79,8 @@ export interface ActionData {
     feePayer?: string;
     feePayerText?: string;
     isFragile?: boolean;
+    storageType?: 'NORMAL' | 'FRAGILE' | 'FROZEN' | string;
+    storageTypeLabel?: string;
     description?: string;
     codAmount?: number;
     shippingFee?: number;
@@ -138,6 +140,42 @@ export const formatFeePayer = (payer?: string, text?: string): string => {
   }
   const clean = (payer || '').toUpperCase();
   return clean === 'RECEIVER' ? 'Người nhận trả cước' : 'Người gửi trả cước';
+};
+
+export const formatStorageDisplay = (
+  storageType?: string | null,
+  isFragile?: boolean,
+  serviceCode?: string | null
+): { type: 'NORMAL' | 'FRAGILE' | 'FROZEN'; label: string; badgeClass: string } => {
+  const raw = (storageType || '').toUpperCase();
+  const resolved: 'NORMAL' | 'FRAGILE' | 'FROZEN' =
+    raw === 'FROZEN' || (raw !== 'FRAGILE' && raw !== 'NORMAL' && (serviceCode || '').toUpperCase() === 'COLD_CHAIN')
+      ? 'FROZEN'
+      : raw === 'FRAGILE' || (raw !== 'NORMAL' && Boolean(isFragile))
+        ? 'FRAGILE'
+        : 'NORMAL';
+
+  switch (resolved) {
+    case 'FROZEN':
+      return {
+        type: 'FROZEN',
+        label: 'Đông lạnh (DL)',
+        badgeClass: 'text-sky-800 bg-sky-50 border-sky-300',
+      };
+    case 'FRAGILE':
+      return {
+        type: 'FRAGILE',
+        label: 'Dễ vỡ (DV)',
+        badgeClass: 'text-orange-800 bg-orange-50 border-orange-300',
+      };
+    case 'NORMAL':
+    default:
+      return {
+        type: 'NORMAL',
+        label: 'Thường (TH)',
+        badgeClass: 'text-slate-700 bg-slate-100 border-slate-300',
+      };
+  }
 };
 
 interface ActionConfirmationCardProps {
@@ -435,13 +473,25 @@ export const ActionConfirmationCard: React.FC<ActionConfirmationCardProps> = ({
               </div>
             )}
 
-            {/* Kiện hàng & Người trả cước */}
+            {/* Kiện hàng, Phân loại bảo quản & Người trả cước */}
             <div className="flex flex-wrap items-center justify-between gap-2 text-gray-700">
-              <div>
-                <span className="text-gray-500 font-medium">Kiện hàng: </span>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-gray-500 font-medium">Kiện hàng:</span>
                 <span className="font-semibold text-gray-800">
-                  {actionData.details.description || 'Hàng hóa'} ({actionData.details.weightKg} kg{actionData.details.isFragile ? ' - Dễ vỡ' : ''})
+                  {actionData.details.description || 'Hàng hóa'} ({actionData.details.weightKg} kg)
                 </span>
+                {(() => {
+                  const st = formatStorageDisplay(
+                    actionData.details.storageType,
+                    actionData.details.isFragile,
+                    actionData.details.serviceCode
+                  );
+                  return (
+                    <span className={`font-bold border px-2 py-0.5 rounded text-[11px] ${st.badgeClass}`}>
+                      {st.label}
+                    </span>
+                  );
+                })()}
               </div>
               {actionData.details.feePayer && (
                 <div className="text-[11px]">
@@ -686,9 +736,17 @@ export const DraftOrderCard: React.FC<{ actionData: ActionData }> = ({ actionDat
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2 text-gray-700">
-          <div>
-            <span className="text-gray-500 font-medium">Khối lượng: </span>
-            <span className="font-bold text-gray-800">{draft.weightKg} kg{draft.isFragile ? ' - Dễ vỡ' : ''}</span>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-gray-500 font-medium">Khối lượng:</span>
+            <span className="font-bold text-gray-800">{draft.weightKg} kg</span>
+            {(() => {
+              const st = formatStorageDisplay(draft.storageType, draft.isFragile, draft.serviceCode);
+              return (
+                <span className={`font-bold border px-2 py-0.5 rounded text-[11px] ${st.badgeClass}`}>
+                  {st.label}
+                </span>
+              );
+            })()}
           </div>
           {draft.feePayer && (
             <div className="text-[11px]">

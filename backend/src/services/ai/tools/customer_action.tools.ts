@@ -6,6 +6,8 @@ import { actionTokenService, ActionType } from '../action_token.service';
 import { ToolContext } from './customer_read.tools';
 import { BadRequestException } from '../../../middlewares/error.middleware';
 import { resolvePickupShiftInfo } from '../../routing/vrp.service';
+import { resolveStorageType } from '../../warehouse/packing.engine';
+import { STORAGE_TYPE_LABEL_VI, StorageType } from '../../warehouse/packing.types';
 
 const pricingService = new PricingService();
 const orderService = new OrderService();
@@ -409,6 +411,7 @@ export async function createDraftOrder(
     codAmount?: number;
     description?: string;
     isFragile?: boolean;
+    storageType?: StorageType | string;
     feePayer?: 'SENDER' | 'RECEIVER';
     pickupAddressText?: string;
     senderName?: string;
@@ -456,7 +459,17 @@ export async function createDraftOrder(
 
     const codAmount = Number(args?.codAmount) || 0;
     const description = args?.description?.trim() || 'Hàng hóa thông thường';
-    const isFragile = Boolean(args?.isFragile);
+    const rawFragile = Boolean(args?.isFragile);
+    const resolvedStorage = resolveStorageType(
+      {
+        storageType: args?.storageType ?? null,
+        isFragile: rawFragile,
+      },
+      { serviceCode }
+    );
+    const storageType = resolvedStorage.storageType;
+    const storageTypeLabel = STORAGE_TYPE_LABEL_VI[storageType];
+    const isFragile = rawFragile || storageType === 'FRAGILE';
     const feePayer = args?.feePayer === 'RECEIVER' ? 'RECEIVER' : 'SENDER';
     const feePayerText = feePayer === 'RECEIVER' ? 'Người nhận trả cước' : 'Người gửi trả cước';
 
@@ -586,6 +599,8 @@ export async function createDraftOrder(
         feePayerText,
         description,
         isFragile,
+        storageType,
+        storageTypeLabel,
         senderName,
         senderPhone,
         pickupAddressText,
@@ -635,6 +650,8 @@ export async function createDraftOrder(
         feePayerText,
         description,
         isFragile,
+        storageType,
+        storageTypeLabel,
         senderName,
         senderPhone,
         pickupAddressText,
@@ -664,6 +681,8 @@ export async function createDraftOrder(
         feePayerText,
         description,
         isFragile,
+        storageType,
+        storageTypeLabel,
         senderName,
         senderPhone,
         pickupAddressText,
@@ -675,7 +694,7 @@ export async function createDraftOrder(
         estimatedTotalFee: totalShippingFee,
         formattedEta: priceResult.formattedDeliveryEta,
       },
-      message: `Em đã tạo đơn hàng nháp và chuẩn bị thẻ xác nhận đặt đơn với thông tin sau:\n- Người gửi: **${senderName}** (${senderPhone})\n- Điểm lấy hàng: **${pickupAddressText}**\n- Hình thức gửi: **${pickupTypeText}**${pickupScheduleText}\n- Người nhận: **${receiverName}** (${receiverPhone})\n- Địa chỉ giao: **${deliveryAddress}**\n- Kiện hàng: **${description}** (${weightKg} kg, ${isFragile ? 'Dễ vỡ' : 'Tiêu chuẩn'})\n- Gói dịch vụ: **${serviceName}** (${feePayerText})${codText}${feeText}${totalText}\n\nQuý khách vui lòng kiểm tra lại thông tin và bấm nút **[Xác nhận đặt đơn hàng]** bên dưới trong vòng 5 phút để hệ thống tạo đơn ngay nhé!`,
+      message: `Em đã tạo đơn hàng nháp và chuẩn bị thẻ xác nhận đặt đơn với thông tin sau:\n- Người gửi: **${senderName}** (${senderPhone})\n- Điểm lấy hàng: **${pickupAddressText}**\n- Hình thức gửi: **${pickupTypeText}**${pickupScheduleText}\n- Người nhận: **${receiverName}** (${receiverPhone})\n- Địa chỉ giao: **${deliveryAddress}**\n- Kiện hàng: **${description}** (${weightKg} kg, Bảo quản: **${storageTypeLabel}**${isFragile && storageType !== 'FRAGILE' ? ' - Dễ vỡ' : ''})\n- Gói dịch vụ: **${serviceName}** (${feePayerText})${codText}${feeText}${totalText}\n\nQuý khách vui lòng kiểm tra lại thông tin và bấm nút **[Xác nhận đặt đơn hàng]** bên dưới trong vòng 5 phút để hệ thống tạo đơn ngay nhé!`,
     };
   } catch (error: any) {
     console.error('[Tool: create_draft_order] Lỗi:', error);
@@ -887,6 +906,7 @@ export async function executeConfirmedAction(
             width: 15,
             height: 10,
             isFragile: Boolean(details.isFragile),
+            storageType: details.storageType || undefined,
             description: details.description || 'Hàng hóa thông thường',
           },
         ],

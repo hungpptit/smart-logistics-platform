@@ -48,6 +48,26 @@ class DraftOrderCard extends StatelessWidget {
     return (payer ?? '').toUpperCase() == 'RECEIVER' ? 'Người nhận trả cước' : 'Người gửi trả cước';
   }
 
+  static String formatStorageType(String? storageType, dynamic isFragile, String? serviceCode) {
+    final raw = (storageType ?? '').toUpperCase();
+    final isCold = (serviceCode ?? '').toUpperCase() == 'COLD_CHAIN';
+    final fragileBool = isFragile == true || isFragile?.toString().toLowerCase() == 'true';
+    final resolved = (raw == 'FROZEN' || (raw != 'FRAGILE' && raw != 'NORMAL' && isCold))
+        ? 'FROZEN'
+        : (raw == 'FRAGILE' || (raw != 'NORMAL' && fragileBool))
+            ? 'FRAGILE'
+            : 'NORMAL';
+    switch (resolved) {
+      case 'FROZEN':
+        return 'Đông lạnh (DL)';
+      case 'FRAGILE':
+        return 'Dễ vỡ (DV)';
+      case 'NORMAL':
+      default:
+        return 'Thường (TH)';
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final rawDraft = actionData['draftData'];
@@ -104,7 +124,7 @@ class DraftOrderCard extends StatelessWidget {
           ),
           _infoRow(
             'Khối lượng',
-            '${draft['weightKg'] ?? 1} kg${draft['isFragile'] == true ? ' • Dễ vỡ' : ''}',
+            '${draft['weightKg'] ?? 1} kg • ${formatStorageType(draft['storageType']?.toString(), draft['isFragile'], draft['serviceCode']?.toString())}',
           ),
           if (draft['feePayer'] != null)
             _infoRow(
