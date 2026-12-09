@@ -208,12 +208,55 @@ class _CreateOrderTabState extends State<CreateOrderTab> {
     final svc = (order['service'] is Map) ? Map<String, dynamic>.from(order['service']) : <String, dynamic>{};
     final pay = (order['payment'] is Map) ? Map<String, dynamic>.from(order['payment']) : <String, dynamic>{};
 
+    Map<String, String> parseFallbackAddr(Map<String, dynamic> addrObj, dynamic fullTextObj) {
+      String provCode = (addrObj['wardRelation']?['provinceCode'] ?? addrObj['wardRelation']?['province']?['code'] ?? '')?.toString() ?? '';
+      String wardCode = (addrObj['wardCode'] ?? addrObj['wardRelation']?['code'] ?? '')?.toString() ?? '';
+      String provName = (addrObj['wardRelation']?['province']?['fullName'] ?? addrObj['wardRelation']?['province']?['name'] ?? '')?.toString() ?? '';
+      String wardName = (addrObj['wardRelation']?['fullName'] ?? addrObj['wardRelation']?['name'] ?? '')?.toString() ?? '';
+
+      final rawCombined = (fullTextObj ?? addrObj['addressLine1'] ?? '').toString().trim();
+      final parts = rawCombined.split(',').map((s) => s.trim()).where((s) => s.isNotEmpty).toList();
+      if ((provName.isEmpty || wardName.isEmpty) && parts.length >= 3) {
+        if (provName.isEmpty) provName = parts.last;
+        if (wardName.isEmpty) wardName = parts[parts.length - 2];
+      } else if ((provName.isEmpty || wardName.isEmpty) && parts.length == 2) {
+        if (RegExp(r'^(tỉnh|thành phố|tp\.?|hồ chí minh|hà nội|đà nẵng|cần thơ|hải phòng)', caseSensitive: false).hasMatch(parts[1])) {
+          if (provName.isEmpty) provName = parts[1];
+        } else if (wardName.isEmpty) {
+          wardName = parts[1];
+        }
+      }
+
+      String line1 = (addrObj['addressLine1'] ?? '').toString().trim();
+      if (line1.isEmpty && parts.length >= 3) {
+        line1 = parts.sublist(0, parts.length - 2).join(', ');
+      } else if (line1.isEmpty) {
+        line1 = parts.isNotEmpty ? parts.first : rawCombined;
+      }
+      if (wardName.isNotEmpty) {
+        line1 = line1.replaceAll(RegExp(',\\s*${RegExp.escape(wardName)}\$', caseSensitive: false), '').trim();
+      }
+      if (provName.isNotEmpty) {
+        line1 = line1.replaceAll(RegExp(',\\s*${RegExp.escape(provName)}\$', caseSensitive: false), '').trim();
+      }
+      return {
+        'provCode': provCode,
+        'wardCode': wardCode,
+        'provName': provName,
+        'wardName': wardName,
+        'line1': line1,
+      };
+    }
+
+    final parsedPickup = parseFallbackAddr(pickupAddr, order['pickupAddressText']);
+    final parsedDelivery = parseFallbackAddr(deliveryAddr, order['deliveryAddressText']);
+
     _senderNameController.text = (order['senderName'] ?? '').toString();
     _senderPhoneController.text = (order['senderPhone'] ?? '').toString();
-    _senderAddressController.text = (pickupAddr['addressLine1'] ?? order['pickupAddressText'] ?? '').toString();
+    _senderAddressController.text = parsedPickup['line1'] ?? '';
     _receiverNameController.text = (order['receiverName'] ?? '').toString();
     _receiverPhoneController.text = (order['receiverPhone'] ?? '').toString();
-    _receiverAddressController.text = (deliveryAddr['addressLine1'] ?? order['deliveryAddressText'] ?? '').toString();
+    _receiverAddressController.text = parsedDelivery['line1'] ?? '';
 
     _descriptionController.text = (pkg['description'] ?? '').toString();
     if (pkg['declaredValue'] != null) {
@@ -230,10 +273,10 @@ class _CreateOrderTabState extends State<CreateOrderTab> {
     final dLat = (order['deliveryLatitude'] ?? deliveryAddr['latitude'] ?? 10.776889) as num;
     final dLng = (order['deliveryLongitude'] ?? deliveryAddr['longitude'] ?? 106.700806) as num;
 
-    final pProvCode = (pickupAddr['wardRelation']?['provinceCode'] ?? pickupAddr['wardRelation']?['province']?['code'])?.toString();
-    final pWardCode = (pickupAddr['wardCode'] ?? pickupAddr['wardRelation']?['code'])?.toString();
-    final dProvCode = (deliveryAddr['wardRelation']?['provinceCode'] ?? deliveryAddr['wardRelation']?['province']?['code'])?.toString();
-    final dWardCode = (deliveryAddr['wardCode'] ?? deliveryAddr['wardRelation']?['code'])?.toString();
+    String? pProvCode = parsedPickup['provCode']!.isNotEmpty ? parsedPickup['provCode'] : null;
+    String? pWardCode = parsedPickup['wardCode']!.isNotEmpty ? parsedPickup['wardCode'] : null;
+    String? dProvCode = parsedDelivery['provCode']!.isNotEmpty ? parsedDelivery['provCode'] : null;
+    String? dWardCode = parsedDelivery['wardCode']!.isNotEmpty ? parsedDelivery['wardCode'] : null;
 
     setState(() {
       _senderLat = pLat.toDouble();
@@ -263,8 +306,76 @@ class _CreateOrderTabState extends State<CreateOrderTab> {
       }
     });
 
+    final provs = _senderProvinces.isNotEmpty ? _senderProvinces : await LocationService.fetchProvinces();
+    if (mounted && _senderProvinces.isEmpty && provs.isNotEmpty) {
+      setState(() {
+        _senderProvinces = provs;
+        _receiverProvinces = provs;
+      });
+    }
+
+    String normProv(String s) => s
+        .toLowerCase()
+        .replaceAll(RegExp(r'\btp\.?\s*hcm\b|\bhcm\b'), 'hồ chí minh')
+        .replaceAll(RegExp(r'^(thành phố|tỉnh|tp\.?)\s+', caseSensitive: false), '')
+        .trim();
+
+    String? matchProvCode(String? rawName) {
+      if (rawName == null || rawName.isEmpty || provs.isEmpty) return null;
+      final target = normProv(rawName);
+      for (final p in provs) {
+        final full = normProv((p['fullName'] ?? '').toString());
+        final name = normProv((p['name'] ?? '').toString());
+        if (full == target || name == target) return '${p['code']}';
+      }
+      final sorted = List<Map<String, dynamic>>.from(provs)
+        ..sort((a, b) => (b['name'] ?? '').toString().length.compareTo((a['name'] ?? '').toString().length));
+      for (final p in sorted) {
+        final name = normProv((p['name'] ?? '').toString());
+        if (name.length >= 2 && target.contains(name)) return '${p['code']}';
+      }
+      return null;
+    }
+
+    String cleanW(String s) =>
+        s.toLowerCase().replaceAll(RegExp(r'^(phường|xã|thị trấn|p\.|x\.)\s+', caseSensitive: false), '').trim();
+
+    String? matchWardCode(List<Map<String, dynamic>> wardList, String? rawName) {
+      if (rawName == null || rawName.isEmpty || wardList.isEmpty) return null;
+      final rawTarget = cleanW(rawName);
+      final noUnit = rawTarget.replaceAll(RegExp(r'\s+[a-z0-9]$', caseSensitive: false), '').trim();
+      for (final w in wardList) {
+        if ((w['fullName'] ?? '').toString().toLowerCase() == rawName.toLowerCase() ||
+            cleanW((w['name'] ?? '').toString()) == rawTarget) {
+          return '${w['code']}';
+        }
+      }
+      if (noUnit != rawTarget) {
+        for (final w in wardList) {
+          if (cleanW((w['name'] ?? '').toString()) == noUnit) return '${w['code']}';
+        }
+      }
+      final sorted = List<Map<String, dynamic>>.from(wardList)
+        ..sort((a, b) => (b['name'] ?? '').toString().length.compareTo((a['name'] ?? '').toString().length));
+      for (final w in sorted) {
+        final wc = cleanW((w['name'] ?? '').toString());
+        if (wc.length >= 3 && rawTarget.contains(wc)) return '${w['code']}';
+      }
+      return null;
+    }
+
+    pProvCode ??= matchProvCode(parsedPickup['provName']);
+    dProvCode ??= matchProvCode(parsedDelivery['provName']);
+    if (mounted) {
+      setState(() {
+        _senderProvinceCode = pProvCode;
+        _receiverProvinceCode = dProvCode;
+      });
+    }
+
     if (pProvCode != null && pProvCode.isNotEmpty) {
       final sw = await LocationService.fetchWards(pProvCode);
+      pWardCode ??= matchWardCode(sw, parsedPickup['wardName']);
       if (mounted) {
         setState(() {
           _senderWards = sw;
@@ -274,6 +385,7 @@ class _CreateOrderTabState extends State<CreateOrderTab> {
     }
     if (dProvCode != null && dProvCode.isNotEmpty) {
       final dw = await LocationService.fetchWards(dProvCode);
+      dWardCode ??= matchWardCode(dw, parsedDelivery['wardName']);
       if (mounted) {
         setState(() {
           _receiverWards = dw;

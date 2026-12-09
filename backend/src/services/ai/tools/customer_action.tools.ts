@@ -40,7 +40,8 @@ async function parseAddressToDto(rawAddress: string): Promise<{
 
   // Cố gắng tìm ward chuẩn trong cơ sở dữ liệu
   const cleanWard = ward.replace(/^(phường|xã|thị trấn|p\.|x\.)\s+/i, '').trim();
-  const wardRecord = await prisma.ward.findFirst({
+  const noUnitWard = cleanWard.replace(/\s+[a-z0-9]$/i, '').trim();
+  let wardRecord = await prisma.ward.findFirst({
     where: {
       OR: [
         { fullName: { contains: cleanWard, mode: 'insensitive' } },
@@ -49,6 +50,17 @@ async function parseAddressToDto(rawAddress: string): Promise<{
     },
     include: { province: true },
   });
+  if (!wardRecord && noUnitWard && noUnitWard !== cleanWard) {
+    wardRecord = await prisma.ward.findFirst({
+      where: {
+        OR: [
+          { fullName: { contains: noUnitWard, mode: 'insensitive' } },
+          { name: { contains: noUnitWard, mode: 'insensitive' } },
+        ],
+      },
+      include: { province: true },
+    });
+  }
 
   if (wardRecord) {
     ward = wardRecord.fullName || wardRecord.name;

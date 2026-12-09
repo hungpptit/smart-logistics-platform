@@ -27,15 +27,29 @@ export async function resolveAddressDetails(dto: AddressInput) {
   }
 
   if (!wardCodeVal && dto.ward) {
-    const wardData = await prisma.ward.findFirst({
+    const cleanWard = dto.ward.replace(/^(phường|xã|thị trấn|p\.|x\.)\s+/i, '').trim();
+    const noUnitWard = cleanWard.replace(/\s+[a-z0-9]$/i, '').trim();
+
+    let wardData = await prisma.ward.findFirst({
       where: {
         OR: [
-          { fullName: { contains: dto.ward, mode: 'insensitive' } },
-          { name: { contains: dto.ward, mode: 'insensitive' } },
+          { fullName: { contains: cleanWard, mode: 'insensitive' } },
+          { name: { contains: cleanWard, mode: 'insensitive' } },
         ],
       },
       include: { province: true },
     });
+    if (!wardData && noUnitWard && noUnitWard !== cleanWard) {
+      wardData = await prisma.ward.findFirst({
+        where: {
+          OR: [
+            { fullName: { contains: noUnitWard, mode: 'insensitive' } },
+            { name: { contains: noUnitWard, mode: 'insensitive' } },
+          ],
+        },
+        include: { province: true },
+      });
+    }
     if (wardData) {
       resolvedWard = wardData.fullName || wardData.name;
       resolvedProvince = wardData.province ? (wardData.province.fullName || wardData.province.name) : dto.province;

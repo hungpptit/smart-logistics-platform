@@ -375,12 +375,48 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
       setNotificationState({ isOpen: false, type: 'success', title: '', message: '' });
 
       if (editingOrder) {
+        const parseOrderAddrForEdit = (addrObj: any, fullText?: string) => {
+          let wardCode = addrObj?.wardCode || addrObj?.wardRelation?.code || '';
+          let provinceCode = addrObj?.wardRelation?.provinceCode || addrObj?.wardRelation?.province?.code || '';
+          let ward = addrObj?.wardRelation?.fullName || addrObj?.wardRelation?.name || addrObj?.ward || '';
+          let province =
+            addrObj?.wardRelation?.province?.fullName ||
+            addrObj?.wardRelation?.province?.name ||
+            addrObj?.province ||
+            '';
+
+          const rawCombined = (fullText || addrObj?.addressLine1 || '').trim();
+          const parts = rawCombined.split(',').map((s: string) => s.trim()).filter(Boolean);
+          if ((!province || !ward) && parts.length >= 3) {
+            if (!province) province = parts[parts.length - 1];
+            if (!ward) ward = parts[parts.length - 2];
+          } else if ((!province || !ward) && parts.length === 2) {
+            if (/^(tỉnh|thành phố|tp\.?|hồ chí minh|hà nội|đà nẵng|cần thơ|hải phòng)/i.test(parts[1])) {
+              if (!province) province = parts[1];
+            } else if (!ward) {
+              ward = parts[1];
+            }
+          }
+
+          let line1 = (addrObj?.addressLine1 || '').trim();
+          if (!line1 && parts.length >= 3) {
+            line1 = parts.slice(0, parts.length - 2).join(', ');
+          } else if (!line1) {
+            line1 = parts[0] || rawCombined;
+          }
+          if (ward) {
+            line1 = line1.replace(new RegExp(`,\\s*${ward.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i'), '').trim();
+          }
+          if (province) {
+            line1 = line1.replace(new RegExp(`,\\s*${province.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i'), '').trim();
+          }
+          return { wardCode, provinceCode, ward, province, addressLine1: line1 };
+        };
+
         const pickupAddr = editingOrder.pickupAddress || {};
         const deliveryAddr = editingOrder.deliveryAddress || {};
-        const pWard = pickupAddr.wardRelation?.fullName || pickupAddr.wardRelation?.name || '';
-        const pProv = pickupAddr.wardRelation?.province?.fullName || pickupAddr.wardRelation?.province?.name || '';
-        const dWard = deliveryAddr.wardRelation?.fullName || deliveryAddr.wardRelation?.name || '';
-        const dProv = deliveryAddr.wardRelation?.province?.fullName || deliveryAddr.wardRelation?.province?.name || '';
+        const parsedPickup = parseOrderAddrForEdit(pickupAddr, editingOrder.pickupAddressText);
+        const parsedDelivery = parseOrderAddrForEdit(deliveryAddr, editingOrder.deliveryAddressText);
 
         const pLat = Number(editingOrder.pickupLatitude || pickupAddr.latitude || 0);
         const pLng = Number(editingOrder.pickupLongitude || pickupAddr.longitude || 0);
@@ -391,11 +427,11 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
         setSelectedSenderAddressId(null);
         setSenderName(editingOrder.senderName || editingOrder.customer?.fullName || '');
         setSenderPhone(editingOrder.senderPhone || editingOrder.customer?.phone || '');
-        setSenderProvince(pProv);
-        setSenderProvinceCode(pickupAddr.wardRelation?.provinceCode || pickupAddr.wardRelation?.province?.code || '');
-        setSenderWard(pWard);
-        setSenderWardCode(pickupAddr.wardCode || pickupAddr.wardRelation?.code || '');
-        setSenderAddressLine1(pickupAddr.addressLine1 || editingOrder.pickupAddressText || '');
+        setSenderProvince(parsedPickup.province);
+        setSenderProvinceCode(parsedPickup.provinceCode);
+        setSenderWard(parsedPickup.ward);
+        setSenderWardCode(parsedPickup.wardCode);
+        setSenderAddressLine1(parsedPickup.addressLine1);
         setSenderLatitude(pLat);
         setSenderLongitude(pLng);
         setSenderTempLat(pLat);
@@ -404,16 +440,116 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
 
         setReceiverName(editingOrder.receiverName || '');
         setReceiverPhone(editingOrder.receiverPhone || '');
-        setReceiverProvince(dProv);
-        setReceiverProvinceCode(deliveryAddr.wardRelation?.provinceCode || deliveryAddr.wardRelation?.province?.code || '');
-        setReceiverWard(dWard);
-        setReceiverWardCode(deliveryAddr.wardCode || deliveryAddr.wardRelation?.code || '');
-        setReceiverAddressLine1(deliveryAddr.addressLine1 || editingOrder.deliveryAddressText || '');
+        setReceiverProvince(parsedDelivery.province);
+        setReceiverProvinceCode(parsedDelivery.provinceCode);
+        setReceiverWard(parsedDelivery.ward);
+        setReceiverWardCode(parsedDelivery.wardCode);
+        setReceiverAddressLine1(parsedDelivery.addressLine1);
         setReceiverLatitude(dLat);
         setReceiverLongitude(dLng);
         setReceiverTempLat(dLat);
         setReceiverTempLng(dLng);
         if (dLat && dLng) setReceiverMapCenter([dLng, dLat]);
+
+        // Pre-resolve missing provinceCode/wardCode (e.g. legacy or chatbot orders with wardCode=null) for BOTH steps immediately
+        const needsSenderLookup = !parsedPickup.provinceCode || !parsedPickup.wardCode;
+        const needsReceiverLookup = !parsedDelivery.provinceCode || !parsedDelivery.wardCode;
+        if (token && (needsSenderLookup || needsReceiverLookup)) {
+          (async () => {
+            try {
+              const provRes = await fetch(`${CONFIG.API_BASE_URL}/locations/provinces`, {
+                headers: { Authorization: `Bearer ${token}` },
+              });
+              const provJson = await provRes.json();
+              const provList: any[] = provRes.ok && provJson.success ? provJson.data || [] : [];
+              if (provList.length === 0) return;
+
+              const normProv = (s: string) =>
+                s
+                  .toLowerCase()
+                  .replace(/\btp\.?\s*hcm\b|\bhcm\b/g, 'hồ chí minh')
+                  .replace(/^(thành phố|tỉnh|tp\.?)\s+/i, '')
+                  .trim();
+              const cleanWard = (s: string) =>
+                s.toLowerCase().replace(/^(phường|xã|thị trấn|p\.|x\.)\s+/i, '').trim();
+
+              const resolveSide = async (
+                parsed: typeof parsedPickup,
+                setProv: (v: string) => void,
+                setProvCode: (v: string) => void,
+                setW: (v: string) => void,
+                setWCode: (v: string) => void
+              ) => {
+                let pCode = parsed.provinceCode;
+                let pName = parsed.province;
+                if (!pCode && pName) {
+                  const targetP = normProv(pName);
+                  const matchedP =
+                    provList.find(
+                      (p) => normProv(p.fullName || '') === targetP || normProv(p.name || '') === targetP
+                    ) ||
+                    [...provList]
+                      .sort((a, b) => (b.name?.length || 0) - (a.name?.length || 0))
+                      .find((p) => {
+                        const pn = normProv(p.name || '');
+                        return pn.length >= 2 && targetP.includes(pn);
+                      });
+                  if (matchedP) {
+                    pCode = matchedP.code;
+                    pName = matchedP.fullName || matchedP.name;
+                    setProv(pName);
+                    setProvCode(pCode);
+                  }
+                }
+                if (pCode && !parsed.wardCode && parsed.ward) {
+                  const wRes = await fetch(`${CONFIG.API_BASE_URL}/locations/provinces/${pCode}/wards`, {
+                    headers: { Authorization: `Bearer ${token}` },
+                  });
+                  const wJson = await wRes.json();
+                  const wList: any[] = wRes.ok && wJson.success ? wJson.data || [] : [];
+                  const rawTargetW = cleanWard(parsed.ward);
+                  const noUnitW = rawTargetW.replace(/\s+[a-z0-9]$/i, '').trim();
+                  const matchedW =
+                    wList.find(
+                      (w) =>
+                        w.fullName?.toLowerCase() === parsed.ward.toLowerCase() ||
+                        cleanWard(w.name || '') === rawTargetW
+                    ) ||
+                    (noUnitW !== rawTargetW
+                      ? wList.find((w) => cleanWard(w.name || '') === noUnitW)
+                      : undefined) ||
+                    [...wList]
+                      .sort((a, b) => (b.name?.length || 0) - (a.name?.length || 0))
+                      .find((w) => {
+                        const wc = cleanWard(w.name || '');
+                        return wc.length >= 3 && rawTargetW.includes(wc);
+                      });
+                  if (matchedW) {
+                    setW(matchedW.fullName || matchedW.name);
+                    setWCode(matchedW.code);
+                  }
+                }
+              };
+
+              await Promise.all([
+                needsSenderLookup
+                  ? resolveSide(parsedPickup, setSenderProvince, setSenderProvinceCode, setSenderWard, setSenderWardCode)
+                  : Promise.resolve(),
+                needsReceiverLookup
+                  ? resolveSide(
+                      parsedDelivery,
+                      setReceiverProvince,
+                      setReceiverProvinceCode,
+                      setReceiverWard,
+                      setReceiverWardCode
+                    )
+                  : Promise.resolve(),
+              ]);
+            } catch (err) {
+              console.warn('Pre-resolve edit order provinces/wards failed:', err);
+            }
+          })();
+        }
 
         const pkg = editingOrder.package || {};
         setWeight(Number(pkg.weight || 1));
@@ -1396,7 +1532,9 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
                   token={token}
                   disabled={!!selectedSenderAddressId || isPaymentLockedForEdit}
                   provinceCode={senderProvinceCode}
+                  provinceName={senderProvince}
                   wardCode={senderWardCode}
+                  wardName={senderWard}
                   addressLine1={senderAddressLine1}
                   hasErrorProvince={showErrors && errors.senderProvince}
                   hasErrorWard={showErrors && errors.senderWard}
@@ -1558,7 +1696,9 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
                   token={token}
                   disabled={isPaymentLockedForEdit}
                   provinceCode={receiverProvinceCode}
+                  provinceName={receiverProvince}
                   wardCode={receiverWardCode}
+                  wardName={receiverWard}
                   addressLine1={receiverAddressLine1}
                   hasErrorProvince={showErrors && errors.receiverProvince}
                   hasErrorWard={showErrors && errors.receiverWard}
