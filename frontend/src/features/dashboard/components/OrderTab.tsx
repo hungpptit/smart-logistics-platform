@@ -27,7 +27,8 @@ import {
   CreditCard,
   RotateCcw,
   Banknote,
-  Clock
+  Clock,
+  Pencil
 } from 'lucide-react';
 
 interface PackageItem {
@@ -188,6 +189,7 @@ export const OrderTab: React.FC = () => {
   const [detailLoading, setDetailLoading] = useState<boolean>(false);
   const [showPrintLabel, setShowPrintLabel] = useState<boolean>(false);
   const [showCreateModal, setShowCreateModal] = useState<boolean>(false);
+  const [editingOrder, setEditingOrder] = useState<any | null>(null);
   const [showBulkUploadModal, setShowBulkUploadModal] = useState<boolean>(false);
   const [isOptimizationModalOpen, setIsOptimizationModalOpen] = useState<boolean>(false);
   const [selectedAiRouteType, setSelectedAiRouteType] = useState<'ALL' | 'PICKUP' | 'DELIVERY'>('DELIVERY');
@@ -487,6 +489,32 @@ export const OrderTab: React.FC = () => {
       alert('Không thể kết nối máy chủ để xem chi tiết.');
     } finally {
       setDetailLoading(false);
+    }
+  };
+
+  const handleOpenEditOrder = async (orderId: string) => {
+    if (!token) return;
+    setActionLoading(true);
+    try {
+      const response = await fetch(`${CONFIG.API_BASE_URL}/orders/${orderId}`, {
+        method: 'GET',
+        headers: {
+          'Authorization': `Bearer ${token}`,
+          'Content-Type': 'application/json'
+        }
+      });
+      const data = await response.json();
+      if (response.ok && data.success && data.data) {
+        setEditingOrder(data.data);
+        setShowCreateModal(true);
+      } else {
+        showAlert('KHÔNG THỂ CHỈNH SỬA', data.message || 'Không tải được chi tiết đơn hàng.', 'error');
+      }
+    } catch (err) {
+      console.error(err);
+      showAlert('LỖI KẾT NỐI', 'Không thể kết nối máy chủ để tải đơn hàng.', 'error');
+    } finally {
+      setActionLoading(false);
     }
   };
 
@@ -1105,6 +1133,7 @@ export const OrderTab: React.FC = () => {
                       alert(error || 'Tài khoản của bạn đang bị khóa hoặc ngưng hoạt động. Không thể tạo đơn.');
                       return;
                     }
+                    setEditingOrder(null);
                     setShowCreateModal(true);
                   }}
                   disabled={isCustomerDisabled}
@@ -1248,6 +1277,16 @@ export const OrderTab: React.FC = () => {
                                 >
                                   <CreditCard size={12} />
                                   <span>Thanh toán ZaloPay</span>
+                                </button>
+                              )}
+                              {order.status === 'CREATED' && (isCustomer || canOperateOriginFacility(order.originFacilityId)) && (
+                                <button
+                                  onClick={() => handleOpenEditOrder(order.id)}
+                                  disabled={actionLoading}
+                                  className="bg-amber-50 hover:bg-amber-100 text-amber-700 border border-amber-300 p-1.5 rounded transition-colors cursor-pointer disabled:opacity-50"
+                                  title="Chỉnh sửa đơn hàng (trước khi Sẵn sàng lấy hàng)"
+                                >
+                                  <Pencil size={12} />
                                 </button>
                               )}
                               <button
@@ -1698,6 +1737,16 @@ export const OrderTab: React.FC = () => {
                     <CheckCircle size={16} />
                     <span>SẴN SÀNG LẤY HÀNG</span>
                   </button>
+                  {selectedOrder.status === 'CREATED' && (
+                    <button
+                      onClick={() => handleOpenEditOrder(selectedOrder.id)}
+                      disabled={actionLoading}
+                      className="border border-amber-500 text-amber-700 bg-amber-50 hover:bg-amber-100 font-bold text-xs py-2.5 px-3 rounded-lg flex items-center gap-1.5 transition-colors cursor-pointer uppercase tracking-wider"
+                    >
+                      <Pencil size={14} />
+                      <span>CHỈNH SỬA</span>
+                    </button>
+                  )}
                   <button
                     onClick={() => handleCancelOrder(selectedOrder.id)}
                     disabled={actionLoading}
@@ -1990,16 +2039,30 @@ export const OrderTab: React.FC = () => {
         </div>
       )}
 
-      {/* Create Order Modal */}
+      {/* Create / Edit Order Modal */}
       <CreateOrderModal
         isOpen={showCreateModal}
-        onClose={() => setShowCreateModal(false)}
+        onClose={() => {
+          setShowCreateModal(false);
+          setEditingOrder(null);
+        }}
         onSuccess={() => {
-          setCurrentPage(1);
-          fetchOrders(1);
+          const editedId = editingOrder?.id;
+          setShowCreateModal(false);
+          setEditingOrder(null);
+          if (editedId) {
+            fetchOrders(currentPage);
+            if (selectedOrder?.id === editedId) {
+              fetchOrderDetail(editedId);
+            }
+          } else {
+            setCurrentPage(1);
+            fetchOrders(1);
+          }
         }}
         token={token}
         isAdminOrStaff={!!isAdminOrStaff}
+        editingOrder={editingOrder}
       />
 
       {/* Bulk Order Upload Excel Modal */}

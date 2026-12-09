@@ -1,4 +1,4 @@
-import { IsString, IsOptional, IsUUID, IsEnum, IsNumber, IsBoolean, ValidateNested, IsNotEmpty, IsArray, MaxLength } from 'class-validator';
+import { IsString, IsOptional, IsUUID, IsEnum, IsNumber, IsBoolean, ValidateNested, IsNotEmpty, IsArray, MaxLength, ValidateIf } from 'class-validator';
 import { Type } from 'class-transformer';
 import { FeePayer, PaymentMethod, OrderStatus, PickupType, ShippingPaymentTiming, StorageType } from '@prisma/client';
 
@@ -253,4 +253,121 @@ export class ManualRefundOrderDto {
   @IsNotEmpty({ message: 'Vui lòng nhập lý do hoàn tiền thủ công' })
   @MaxLength(500, { message: 'Lý do tối đa 500 ký tự' })
   reason!: string;
+}
+
+export class UpdateOrderPackageDto {
+  @IsNumber({}, { message: 'Trọng lượng (weight) phải là một số thực' })
+  @IsOptional()
+  weight?: number;
+
+  @IsNumber({}, { message: 'Chiều dài (length) phải là một số thực' })
+  @IsOptional()
+  length?: number;
+
+  @IsNumber({}, { message: 'Chiều rộng (width) phải là một số thực' })
+  @IsOptional()
+  width?: number;
+
+  @IsNumber({}, { message: 'Chiều cao (height) phải là một số thực' })
+  @IsOptional()
+  height?: number;
+
+  @IsBoolean({ message: 'Trường hàng dễ vỡ (isFragile) phải là Boolean' })
+  @IsOptional()
+  isFragile?: boolean;
+
+  @IsString({ message: 'Yêu cầu nhiệt độ phải là một chuỗi ký tự' })
+  @IsOptional()
+  temperatureRequirement?: string;
+
+  @IsEnum(StorageType, { message: 'Loại bảo quản không hợp lệ (FROZEN, FRAGILE hoặc NORMAL)' })
+  @IsOptional()
+  storageType?: StorageType;
+
+  @IsBoolean({ message: 'Trường giữ thẳng đứng (keepUpright) phải là Boolean' })
+  @IsOptional()
+  keepUpright?: boolean;
+
+  @IsBoolean({ message: 'Trường đặt trên cùng (placeOnTop) phải là Boolean' })
+  @IsOptional()
+  placeOnTop?: boolean;
+
+  @IsString({ message: 'Mô tả hàng hóa phải là một chuỗi ký tự' })
+  @IsOptional()
+  description?: string;
+
+  @IsNumber({}, { message: 'Giá trị khai giá phải là một số thực' })
+  @IsOptional()
+  declaredValue?: number;
+
+  @IsUUID('4', { message: 'Loại xe yêu cầu phải là UUID hợp lệ' })
+  @IsOptional()
+  requiredVehicleTypeId?: string;
+}
+
+export class UpdateOrderDto {
+  @IsString({ message: 'Mã dịch vụ phải là chuỗi ký tự' })
+  @IsOptional()
+  serviceCode?: string;
+
+  @IsUUID('4', { message: 'ID địa chỉ lấy hàng phải là UUID hợp lệ' })
+  @IsOptional()
+  pickupAddressId?: string;
+
+  @ValidateNested({ message: 'Thông tin địa chỉ lấy hàng không hợp lệ' })
+  @Type(() => OrderAddressDto)
+  @IsOptional()
+  pickupAddress?: OrderAddressDto;
+
+  @IsUUID('4', { message: 'ID địa chỉ giao hàng phải là UUID hợp lệ' })
+  @IsOptional()
+  deliveryAddressId?: string;
+
+  @ValidateNested({ message: 'Thông tin địa chỉ giao hàng không hợp lệ' })
+  @Type(() => OrderAddressDto)
+  @IsOptional()
+  deliveryAddress?: OrderAddressDto;
+
+  @ValidateNested({ message: 'Thông tin người gửi không hợp lệ' })
+  @Type(() => OrderContactDto)
+  @IsOptional()
+  senderContact?: OrderContactDto;
+
+  @ValidateNested({ message: 'Thông tin người nhận không hợp lệ' })
+  @Type(() => OrderContactDto)
+  @IsOptional()
+  receiverContact?: OrderContactDto;
+
+  @IsNumber({}, { message: 'Số tiền COD phải là một số thực' })
+  @IsOptional()
+  codAmount?: number;
+
+  @IsEnum(FeePayer, { message: 'Người chịu phí không hợp lệ (SENDER hoặc RECEIVER)' })
+  @IsOptional()
+  feePayer?: FeePayer;
+
+  @IsEnum(ShippingPaymentTiming, {
+    message: 'Thời điểm thanh toán cước không hợp lệ (PREPAID, ON_PICKUP hoặc ON_DELIVERY)',
+  })
+  @IsOptional()
+  shippingPaymentTiming?: ShippingPaymentTiming;
+
+  @IsEnum(PaymentMethod, { message: 'Phương thức thanh toán không hợp lệ' })
+  @IsOptional()
+  paymentMethod?: PaymentMethod;
+
+  @IsEnum(PickupType, { message: 'Hình thức gửi hàng không hợp lệ (PICKUP hoặc DROP_OFF)' })
+  @IsOptional()
+  pickupType?: PickupType;
+
+  @ValidateIf((_obj, value) => value !== null && value !== undefined)
+  @IsString({ message: 'Lịch hẹn lấy hàng phải là một chuỗi ký tự ISO Date' })
+  @IsOptional()
+  scheduledPickupAt?: string | null;
+
+  @IsArray({ message: 'Danh sách gói hàng phải là một mảng' })
+  @ValidateNested({ each: true, message: 'Kiện hàng không hợp lệ' })
+  @Type(() => UpdateOrderPackageDto)
+  @IsOptional()
+  packages?: UpdateOrderPackageDto[];
 }

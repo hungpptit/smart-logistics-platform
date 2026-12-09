@@ -112,6 +112,21 @@ export class OrderController {
     }
   };
 
+  public update = async (req: RequestWithUser, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const userId = req.user?.id!;
+      const roles = req.user?.roles || [];
+      const result = await this.orderService.updateOrder(req.params.id, req.body, userId, roles);
+      res.status(200).json({
+        success: true,
+        message: 'Cập nhật thông tin đơn hàng thành công',
+        data: result,
+      });
+    } catch (error) {
+      next(error);
+    }
+  };
+
   public manualRefund = async (req: RequestWithUser, res: Response, next: NextFunction): Promise<void> => {
     try {
       const userId = req.user?.id!;

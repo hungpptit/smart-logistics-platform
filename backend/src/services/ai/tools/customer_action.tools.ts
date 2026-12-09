@@ -8,6 +8,7 @@ import { BadRequestException } from '../../../middlewares/error.middleware';
 import { resolvePickupShiftInfo } from '../../routing/vrp.service';
 import { resolveStorageType } from '../../warehouse/packing.engine';
 import { STORAGE_TYPE_LABEL_VI, StorageType } from '../../warehouse/packing.types';
+import { hasPaymentLockedOrderEdit } from '../../../utils/payment-eligibility';
 
 const pricingService = new PricingService();
 const orderService = new OrderService();
@@ -178,6 +179,13 @@ export async function requestUpdateDeliveryInfo(
         orderCode,
         customerId: ctx.customerId,
       },
+      include: {
+        payment: true,
+        routeStops: {
+          where: { status: { in: ['PENDING', 'ARRIVED'] } },
+          select: { id: true },
+        },
+      },
     });
 
     if (!order) {
@@ -187,14 +195,13 @@ export async function requestUpdateDeliveryInfo(
       };
     }
 
-    // KHÓA NGHIỆP VỤ: Đã vào kho AT_HUB hoặc đang đi giao thì KHÓA SỬA
-    const editableStatuses = ['CREATED', 'READY_FOR_PICKUP'];
-    if (!editableStatuses.includes(order.status)) {
+    // KHÓA NGHIỆP VỤ: Chỉ cho phép chỉnh sửa khi đơn còn ở CREATED (trước READY_FOR_PICKUP) và chưa điều phối
+    if (order.status !== 'CREATED' || order.routeStops.length > 0) {
       return {
         success: false,
         allowed: false,
         currentStatus: order.status,
-        message: `Đơn hàng ${order.orderCode} hiện đang ở trạng thái "${order.status}" (hàng đã vào kho trung chuyển phân loại tự động hoặc đang xuất tuyến đi giao). Để tránh thất lạc và sai lệch mã barcode luồng phân tuyến, hệ thống đã khóa việc sửa đổi địa chỉ. Quý khách vui lòng liên hệ bộ phận CSKH qua kênh hỗ trợ chính thức nếu cần hỗ trợ đổi tuyến khẩn cấp.`,
+        message: `Đơn hàng ${order.orderCode} hiện đang ở trạng thái "${order.status}" (không còn ở trạng thái Đã tạo đơn CREATED). Để tránh sai lệch lộ trình và phân loại tại bưu cục, hệ thống đã khóa chỉnh sửa địa chỉ giao nhận. Quý khách có thể hủy đơn (nếu chưa điều phối) hoặc liên hệ bộ phận CSKH qua kênh hỗ trợ chính thức.`,
       };
     }
 
@@ -209,6 +216,15 @@ export async function requestUpdateDeliveryInfo(
       };
     }
 
+    if (hasPaymentLockedOrderEdit(order.payment) && newAddress) {
+      return {
+        success: false,
+        allowed: false,
+        currentStatus: order.status,
+        message: `Đơn hàng ${order.orderCode} đã thanh toán cước nên hệ thống không hỗ trợ thay đổi địa chỉ nhận hàng làm thay đổi cước phí/kho xử lý. Quý khách vẫn có thể cập nhật số điện thoại người nhận hoặc ghi chú nhé.`,
+      };
+    }
+
     const token = await actionTokenService.createToken(
       {
         actionType: 'UPDATE_DELIVERY_INFO',
@@ -218,7 +234,8 @@ export async function requestUpdateDeliveryInfo(
         summary: `Cập nhật thông tin nhận hàng đơn ${order.orderCode}`,
         details: {
           receiverPhone: newPhone || order.receiverPhone,
-          deliveryAddressText: newAddress || order.deliveryAddressText,
+          receiverName: order.receiverName,
+          deliveryAddressText: newAddress || undefined,
           note,
         },
       },
@@ -786,33 +803,48 @@ export async function executeConfirmedAction(
     if (!payload.orderId) {
       return { success: false, message: 'Không tìm thấy thông tin đơn hàng cần cập nhật.' };
     }
-    const updatedOrder = await prisma.order.update({
-      where: { id: payload.orderId },
-      data: {
-        deliveryAddressText: payload.details.deliveryAddressText,
-        receiverPhone: payload.details.receiverPhone,
-        updatedBy: userId,
-      },
-    });
+    try {
+      const updateDto: any = {};
+      if (payload.details.receiverPhone) {
+        updateDto.receiverContact = {
+          fullName: payload.details.receiverName || 'Người nhận',
+          phone: String(payload.details.receiverPhone).replace(/[\s\.\-\(\)]/g, ''),
+        };
+      }
+      if (payload.details.deliveryAddressText) {
+        const parsedDelivery = await parseAddressToDto(payload.details.deliveryAddressText);
+        updateDto.deliveryAddress = {
+          addressLine1: parsedDelivery.addressLine1,
+          ward: parsedDelivery.ward,
+          province: parsedDelivery.province,
+          wardCode: parsedDelivery.wardCode,
+          country: 'Vietnam',
+        };
+      }
 
-    await prisma.orderStatusHistory.create({
-      data: {
-        orderId: updatedOrder.id,
-        status: updatedOrder.status,
-        changedByUserId: userId,
-        reason: `Cập nhật thông tin giao nhận qua Trợ lý AI: SĐT ${payload.details.receiverPhone}, Địa chỉ: ${payload.details.deliveryAddressText}`,
-      },
-    });
+      const updatedOrder = await orderService.updateOrder(
+        payload.orderId,
+        updateDto,
+        userId,
+        ['CUSTOMER']
+      );
 
-    return {
-      success: true,
-      message: `Đã cập nhật thông tin nhận hàng thành công cho đơn ${updatedOrder.orderCode}.`,
-      data: {
-        orderCode: updatedOrder.orderCode,
-        receiverPhone: updatedOrder.receiverPhone,
-        deliveryAddressText: updatedOrder.deliveryAddressText,
-      },
-    };
+      return {
+        success: true,
+        message: `Đã cập nhật thông tin nhận hàng thành công cho đơn ${updatedOrder.orderCode}.`,
+        data: {
+          orderCode: updatedOrder.orderCode,
+          receiverPhone: updatedOrder.receiverPhone,
+          deliveryAddressText: updatedOrder.deliveryAddressText,
+          destinationFacilityId: updatedOrder.destinationFacilityId,
+        },
+      };
+    } catch (updateErr: any) {
+      return {
+        success: false,
+        message: updateErr?.message || 'Không thể cập nhật thông tin giao nhận lúc này.',
+      };
+    }
   }
 
   if (actionType === 'RESCHEDULE_DELIVERY') {

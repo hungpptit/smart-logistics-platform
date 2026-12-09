@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { OrderController } from '../controllers/order.controller';
 import { validationMiddleware } from '../middlewares/validation.middleware';
 import { authMiddleware, requireRoles } from '../middlewares/auth.middleware';
-import { CreateOrderDto, DeleteProofPhotoDto, ManualRefundOrderDto, UpdateOrderStatusDto, UploadProofPhotoDto } from '../dtos/order.dto';
+import { CreateOrderDto, DeleteProofPhotoDto, ManualRefundOrderDto, UpdateOrderDto, UpdateOrderStatusDto, UploadProofPhotoDto } from '../dtos/order.dto';
 
 const router = Router();
 const orderController = new OrderController();
@@ -263,6 +263,13 @@ router.get(
 router.post(
   '/:id/cancel',
   orderController.cancel
+);
+
+router.put(
+  '/:id',
+  requireRoles(['ADMIN', 'STAFF', 'CUSTOMER']),
+  validationMiddleware(UpdateOrderDto),
+  orderController.update
 );
 
 /**

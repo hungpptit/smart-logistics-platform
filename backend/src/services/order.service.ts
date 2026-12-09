@@ -1,7 +1,7 @@
 import { prisma } from '../config/prisma';
 import { GeocodingService } from './geocoding.service';
 import { PricingService } from './pricing/pricing.service';
-import { CreateOrderDto, ManualRefundOrderDto, UpdateOrderStatusDto } from '../dtos/order.dto';
+import { CreateOrderDto, ManualRefundOrderDto, UpdateOrderDto, UpdateOrderStatusDto } from '../dtos/order.dto';
 import { BadRequestException, NotFoundException, ForbiddenException, ConflictException } from '../middlewares/error.middleware';
 import { OrderStatus, PaymentStatus, CustomerAddressType, RouteStopStatus, RouteStopType, RouteStatus, DriverEmploymentStatus, Prisma, CodCollectionStatus, DeliveryResult, ShippingPaymentTiming, TransactionType, TransactionStatus, CashCollectionSource, ShipmentStatus, GatewayProvider, RefundStatus, StorageType as PrismaStorageType } from '@prisma/client';
 import { resolveAddressDetails } from '../utils/address-resolver';
@@ -33,7 +33,7 @@ import {
   PICKUP_WAITING_INITIAL_STATUSES,
   UNPICKED_BLOCKED_STATUSES,
 } from '../utils/pickup-handover.util';
-import { canPrepayShipping, resolveAndValidateShippingPaymentTiming } from '../utils/payment-eligibility';
+import { canPrepayShipping, hasPaymentLockedOrderEdit, resolveAndValidateShippingPaymentTiming } from '../utils/payment-eligibility';
 import {
   assertImmutableCollectorDriverId,
   getActiveAssignedDriverId,
@@ -213,15 +213,147 @@ export class OrderService {
     return { addressId: newAddr.id, lat, lon, snapshot };
   }
 
+  private async computeOrderLogisticsAndPricing(params: {
+    serviceCode: string;
+    pickupLat: number;
+    pickupLon: number;
+    pickupAddressId: string | null;
+    deliveryLat: number;
+    deliveryLon: number;
+    deliveryAddressId: string | null;
+    codAmount: number;
+    feePayer: any;
+    shippingPaymentTiming?: ShippingPaymentTiming;
+    packages: Array<{
+      weight: number;
+      length: number;
+      width: number;
+      height: number;
+      isFragile?: boolean;
+      temperatureRequirement?: string | null;
+      storageType?: PrismaStorageType | StorageType | null;
+      keepUpright?: boolean;
+      placeOnTop?: boolean;
+      description?: string | null;
+      declaredValue?: number | null;
+      requiredVehicleTypeId?: string | null;
+    }>;
+  }) {
+    const resolvedShippingTiming = resolveAndValidateShippingPaymentTiming(
+      params.feePayer,
+      params.shippingPaymentTiming
+    );
+
+    const distanceKm = this.geocodingService.calculateDistance(
+      params.pickupLat,
+      params.pickupLon,
+      params.deliveryLat,
+      params.deliveryLon
+    );
+
+    if (params.serviceCode === 'EXPRESS' && distanceKm > 20) {
+      throw new BadRequestException(
+        `Dịch vụ giao hàng Hỏa tốc chỉ hỗ trợ giao hàng trong phạm vi bán kính tối đa 20km. Khoảng cách hiện tại của bạn là ${distanceKm.toFixed(2)} km.`
+      );
+    }
+
+    let totalChargeableWeight = 0;
+    let isFragile = false;
+    const resolvedPackages = params.packages.map((pkg) => {
+      const volumetricWeight = (pkg.length * pkg.width * pkg.height) / 5000;
+      const chargeableWeight = Math.max(pkg.weight, volumetricWeight);
+      totalChargeableWeight += chargeableWeight;
+
+      const volume = (pkg.length * pkg.width * pkg.height) / 1000000;
+      if (pkg.isFragile) isFragile = true;
+
+      const resolvedStorage = resolveStorageType(
+        {
+          storageType: (pkg.storageType as StorageType | null | undefined) ?? null,
+          isFragile: pkg.isFragile || false,
+          temperatureRequirement: pkg.temperatureRequirement || null,
+          placeOnTop: pkg.placeOnTop || false,
+        },
+        { serviceCode: params.serviceCode }
+      );
+
+      return {
+        ...pkg,
+        volume,
+        isFragile: pkg.isFragile || false,
+        keepUpright: pkg.keepUpright || false,
+        storageType: resolvedStorage.storageType as PrismaStorageType,
+        placeOnTop: resolvedStorage.placeOnTop,
+      };
+    });
+
+    const pickupAddrObj = params.pickupAddressId
+      ? await prisma.address.findUnique({ where: { id: params.pickupAddressId } })
+      : null;
+    const deliveryAddrObj = params.deliveryAddressId
+      ? await prisma.address.findUnique({ where: { id: params.deliveryAddressId } })
+      : null;
+
+    const pricing = await this.pricingService.calculatePrice(
+      params.serviceCode,
+      distanceKm,
+      totalChargeableWeight,
+      isFragile,
+      params.codAmount || 0,
+      pickupAddrObj?.wardCode || undefined,
+      deliveryAddrObj?.wardCode || undefined,
+      { lat: params.pickupLat, lng: params.pickupLon },
+      { lat: params.deliveryLat, lng: params.deliveryLon }
+    );
+
+    const durationMin = Math.round(pricing.estimatedDeliveryHours * 60);
+    const estDeliveryDate = pricing.estimatedDeliveryDate
+      ? new Date(pricing.estimatedDeliveryDate)
+      : new Date(Date.now() + 24 * 60 * 60 * 1000);
+
+    const originFacilityId = await this.findNearestFacility(
+      params.pickupLat,
+      params.pickupLon,
+      pickupAddrObj?.wardCode
+    );
+    const destinationFacilityId = await this.findNearestFacility(
+      params.deliveryLat,
+      params.deliveryLon,
+      deliveryAddrObj?.wardCode
+    );
+
+    const finalCodAmountVal = Number(params.codAmount || 0);
+    const totalShippingFeeVal = Number(pricing.shippingFee || 0) + Number(pricing.insuranceFee || 0);
+    const initialCodCollectionStatus =
+      finalCodAmountVal > 0
+        ? CodCollectionStatus.PENDING_COLLECTION
+        : CodCollectionStatus.NOT_APPLICABLE;
+    const initialShippingCollectionStatus =
+      totalShippingFeeVal > 0 &&
+      (resolvedShippingTiming === ShippingPaymentTiming.ON_PICKUP ||
+        resolvedShippingTiming === ShippingPaymentTiming.ON_DELIVERY)
+        ? CodCollectionStatus.PENDING_COLLECTION
+        : CodCollectionStatus.NOT_APPLICABLE;
+
+    return {
+      resolvedShippingTiming,
+      distanceKm,
+      durationMin,
+      estDeliveryDate,
+      pricing,
+      originFacilityId,
+      destinationFacilityId,
+      resolvedPackages,
+      finalCodAmountVal,
+      initialCodCollectionStatus,
+      initialShippingCollectionStatus,
+    };
+  }
+
   /**
    * Create a single order (single-hub booking)
    */
   public async createOrder(creatorId: string, userRoles: string[], dto: CreateOrderDto) {
-    const resolvedShippingTiming = resolveAndValidateShippingPaymentTiming(
-      dto.feePayer,
-      dto.shippingPaymentTiming
-    );
-
     let customerId = dto.customerId;
 
     // If the creator is a customer, enforce using their own customer profile
@@ -264,17 +396,7 @@ export class OrderService {
     const deliveryAddrSnapshot = deliveryResolved.snapshot;
     const resolvedDeliveryAddressId: string | null = deliveryResolved.addressId;
 
-    // 3. Calculate distance & duration
-    const distanceKm = this.geocodingService.calculateDistance(pickupLat, pickupLon, deliveryLat, deliveryLon);
-
-    // Validate distance for EXPRESS service (maximum 20km limit)
-    if (dto.serviceCode === 'EXPRESS' && distanceKm > 20) {
-      throw new BadRequestException(
-        `Dịch vụ giao hàng Hỏa tốc chỉ hỗ trợ giao hàng trong phạm vi bán kính tối đa 20km. Khoảng cách hiện tại của bạn là ${distanceKm.toFixed(2)} km.`
-      );
-    }
-
-    // 4. Snapshot sender and receiver contact names and phones
+    // 3. Snapshot sender and receiver contact names and phones
     let resolvedSenderName = '';
     let resolvedSenderPhone = '';
     if (dto.senderContact) {
@@ -282,7 +404,6 @@ export class OrderService {
       resolvedSenderPhone = dto.senderContact.phone;
     }
 
-    // Fallback default sender to user profile if still empty
     if (!resolvedSenderName) {
       resolvedSenderName = customerWithUser.fullName || 'Khách hàng';
       resolvedSenderPhone = customerWithUser.phone || '0000000000';
@@ -299,57 +420,40 @@ export class OrderService {
       throw new BadRequestException('Vui lòng cung cấp thông tin liên hệ của người nhận (tên và số điện thoại)');
     }
 
-    // 5. Calculate total chargeable weight (max of actual weight and volumetric weight = L*W*H/5000)
-    let totalChargeableWeight = 0;
-    let totalVolume = 0;
-    let isFragile = false;
-
-    dto.packages.forEach((pkg) => {
-      const volumetricWeight = (pkg.length * pkg.width * pkg.height) / 5000;
-      const chargeableWeight = Math.max(pkg.weight, volumetricWeight);
-      totalChargeableWeight += chargeableWeight;
-
-      // Thể tích = (dài x rộng x cao) / 1,000,000 để đổi ra m3
-      const vol = (pkg.length * pkg.width * pkg.height) / 1000000;
-      totalVolume += vol;
-      if (pkg.isFragile) isFragile = true;
+    // 4. Compute distance, pricing, facilities, package storage & payment timing via shared helper
+    const computed = await this.computeOrderLogisticsAndPricing({
+      serviceCode: dto.serviceCode,
+      pickupLat,
+      pickupLon,
+      pickupAddressId: resolvedPickupAddressId,
+      deliveryLat,
+      deliveryLon,
+      deliveryAddressId: resolvedDeliveryAddressId,
+      codAmount: dto.codAmount || 0,
+      feePayer: dto.feePayer,
+      shippingPaymentTiming: dto.shippingPaymentTiming,
+      packages: dto.packages,
     });
 
-    // 6. Calculate Pricing and Dynamic ETA
-    const pickupAddrObj = resolvedPickupAddressId
-      ? await prisma.address.findUnique({ where: { id: resolvedPickupAddressId } })
-      : null;
-    const deliveryAddrObj = resolvedDeliveryAddressId
-      ? await prisma.address.findUnique({ where: { id: resolvedDeliveryAddressId } })
-      : null;
-
-    const pricing = await this.pricingService.calculatePrice(
-      dto.serviceCode,
+    const {
+      resolvedShippingTiming,
       distanceKm,
-      totalChargeableWeight,
-      isFragile,
-      dto.codAmount || 0,
-      pickupAddrObj?.wardCode || undefined,
-      deliveryAddrObj?.wardCode || undefined,
-      { lat: pickupLat, lng: pickupLon },
-      { lat: deliveryLat, lng: deliveryLon }
-    );
+      durationMin,
+      estDeliveryDate,
+      pricing,
+      originFacilityId,
+      destinationFacilityId,
+      resolvedPackages,
+      finalCodAmountVal,
+      initialCodCollectionStatus,
+      initialShippingCollectionStatus,
+    } = computed;
 
-    // Thời gian giao hàng dự kiến (phút) chuẩn hóa lấy từ giờ cam kết của gói dịch vụ
-    const durationMin = Math.round(pricing.estimatedDeliveryHours * 60);
-
-    // 7. Generate order code
+    // 5. Generate order code
     const count = await prisma.order.count();
     const orderCode = `ORD-${Date.now().toString().slice(-4)}${String(count + 1).padStart(6, '0')}`;
 
-    // Estimated delivery date calculated dynamically from pricing service
-    const estDeliveryDate = pricing.estimatedDeliveryDate ? new Date(pricing.estimatedDeliveryDate) : new Date(Date.now() + 24 * 60 * 60 * 1000);
-
-    // Resolve origin and destination last-mile facilities (preferring matching wardCode, then nearest distance)
-    const originFacilityId = await this.findNearestFacility(pickupLat, pickupLon, pickupAddrObj?.wardCode);
-    const destinationFacilityId = await this.findNearestFacility(deliveryLat, deliveryLon, deliveryAddrObj?.wardCode);
-
-    // 8. Create Order in Transaction
+    // 6. Create Order in Transaction
     return await prisma.$transaction(async (tx) => {
       const order = await tx.order.create({
         data: {
@@ -360,7 +464,12 @@ export class OrderService {
           orderCode,
           status: OrderStatus.CREATED,
           pickupType: dto.pickupType || 'PICKUP',
-          scheduledPickupAt: dto.scheduledPickupAt ? new Date(dto.scheduledPickupAt) : null,
+          scheduledPickupAt:
+            (dto.pickupType || 'PICKUP') === 'DROP_OFF'
+              ? null
+              : dto.scheduledPickupAt
+                ? new Date(dto.scheduledPickupAt)
+                : null,
           originFacilityId,
           destinationFacilityId,
 
@@ -387,17 +496,7 @@ export class OrderService {
 
       // Create Package records
       let pkgSeq = 1;
-      for (const pkg of dto.packages) {
-        const pkgVol = (pkg.length * pkg.width * pkg.height) / 1000000;
-        const resolvedStorage = resolveStorageType(
-          {
-            storageType: pkg.storageType ?? null,
-            isFragile: pkg.isFragile || false,
-            temperatureRequirement: pkg.temperatureRequirement || null,
-            placeOnTop: pkg.placeOnTop || false,
-          },
-          { serviceCode: dto.serviceCode }
-        );
+      for (const pkg of resolvedPackages) {
         await tx.package.create({
           data: {
             orderId: order.id,
@@ -406,32 +505,18 @@ export class OrderService {
             length: pkg.length,
             width: pkg.width,
             height: pkg.height,
-            volume: pkgVol,
-            isFragile: pkg.isFragile || false,
+            volume: pkg.volume,
+            isFragile: pkg.isFragile,
             temperatureRequirement: pkg.temperatureRequirement || null,
-            storageType: resolvedStorage.storageType as PrismaStorageType,
-            keepUpright: pkg.keepUpright || false,
-            placeOnTop: resolvedStorage.placeOnTop,
+            storageType: pkg.storageType,
+            keepUpright: pkg.keepUpright,
+            placeOnTop: pkg.placeOnTop,
             requiredVehicleTypeId: pkg.requiredVehicleTypeId || null,
             description: pkg.description || null,
             declaredValue: pkg.declaredValue ? pkg.declaredValue : null,
           },
         });
       }
-
-      // Create Payment info
-      const finalCodAmountVal = Number(dto.codAmount || 0);
-      const totalShippingFeeVal = Number(pricing.shippingFee || 0) + Number(pricing.insuranceFee || 0);
-      const initialCodCollectionStatus =
-        finalCodAmountVal > 0
-          ? CodCollectionStatus.PENDING_COLLECTION
-          : CodCollectionStatus.NOT_APPLICABLE;
-      const initialShippingCollectionStatus =
-        totalShippingFeeVal > 0 &&
-        (resolvedShippingTiming === ShippingPaymentTiming.ON_PICKUP ||
-          resolvedShippingTiming === ShippingPaymentTiming.ON_DELIVERY)
-          ? CodCollectionStatus.PENDING_COLLECTION
-          : CodCollectionStatus.NOT_APPLICABLE;
 
       await tx.orderPayment.create({
         data: {
@@ -499,6 +584,477 @@ export class OrderService {
       });
 
       return this.formatOrderWithSenderInfo(createdOrder);
+    });
+  }
+
+  /**
+   * Edit an order while still in CREATED status (before READY_FOR_PICKUP).
+   * - Strictly blocks edits once status moves past CREATED or when RouteStop/WarehouseScan exists.
+   * - When shipping/payment is already PAID/COLLECTED/REMITTED, allows ONLY contact edits (sender/receiver name/phone & package description) and blocks commercial/routing changes.
+   * - Cancels pending ZaloPay transactions if shipping fee, COD, feePayer, timing or method changes.
+   * - Recomputes facilities, pricing, storageType, and OrderPayment atomically under advisory locks.
+   */
+  public async updateOrder(idOrCode: string, dto: UpdateOrderDto, userId: string, userRoles: string[]) {
+    const isUuid = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/.test(idOrCode);
+    const existing = await prisma.order.findFirst({
+      where: isUuid
+        ? { OR: [{ id: idOrCode }, { orderCode: idOrCode }] }
+        : { orderCode: idOrCode },
+      include: {
+        customer: true,
+        service: true,
+        package: true,
+        payment: true,
+        pickupAddress: { include: { customerAddresses: true } },
+        deliveryAddress: true,
+      },
+    });
+
+    if (!existing) {
+      throw new NotFoundException('Không tìm thấy đơn hàng');
+    }
+
+    if (userRoles.includes('CUSTOMER') && !userRoles.includes('ADMIN') && !userRoles.includes('STAFF')) {
+      const custId = await this.getCustomerIdByUserId(userId);
+      if (existing.customerId !== custId) {
+        throw new ForbiddenException('Bạn không có quyền chỉnh sửa đơn hàng của người khác');
+      }
+    } else if (userRoles.includes('STAFF') && !userRoles.includes('ADMIN')) {
+      if (existing.createdBy !== userId) {
+        const staffProfile = await prisma.staff.findUnique({
+          where: { userId },
+          select: { assignedFacilityId: true },
+        });
+        if (!staffProfile?.assignedFacilityId || staffProfile.assignedFacilityId !== existing.originFacilityId) {
+          throw new ForbiddenException('Bạn không có quyền chỉnh sửa đơn hàng không thuộc kho quản lý');
+        }
+      }
+    }
+
+    if (existing.status !== OrderStatus.CREATED) {
+      throw new BadRequestException(
+        'Chỉ có thể chỉnh sửa đơn hàng khi còn ở trạng thái Đã tạo đơn (trước khi chuyển sang Sẵn sàng lấy hàng).'
+      );
+    }
+
+    if (dto.packages && dto.packages.length === 0) {
+      throw new BadRequestException('Đơn hàng phải có ít nhất 1 kiện hàng');
+    }
+
+    // Resolve addresses OUTSIDE transaction so Goong geocoding never holds DB locks
+    const hasPickupInput = Boolean(dto.pickupAddressId || dto.pickupAddress);
+    const pickupResolved = hasPickupInput
+      ? await this.resolveOrderAddressSnapshot({
+          addressId: dto.pickupAddressId,
+          addressDto: dto.pickupAddress,
+          customerIdForSavedLookup: existing.customerId,
+          notFoundMsg: 'Địa chỉ lấy hàng không tồn tại',
+          missingMsg: 'Vui lòng chọn hoặc điền địa chỉ lấy hàng',
+        })
+      : {
+          addressId: existing.pickupAddressId || '',
+          lat: existing.pickupLatitude,
+          lon: existing.pickupLongitude,
+          snapshot: existing.pickupAddressText,
+        };
+
+    const hasDeliveryInput = Boolean(dto.deliveryAddressId || dto.deliveryAddress);
+    const deliveryResolved = hasDeliveryInput
+      ? await this.resolveOrderAddressSnapshot({
+          addressId: dto.deliveryAddressId,
+          addressDto: dto.deliveryAddress,
+          notFoundMsg: 'Địa chỉ giao hàng không tồn tại',
+          missingMsg: 'Vui lòng chọn hoặc điền địa chỉ giao hàng',
+        })
+      : {
+          addressId: existing.deliveryAddressId || '',
+          lat: existing.deliveryLatitude,
+          lon: existing.deliveryLongitude,
+          snapshot: existing.deliveryAddressText,
+        };
+
+    const nextServiceCode = (dto.serviceCode || existing.service.serviceCode).trim().toUpperCase();
+    const existingFeePayer = existing.payment?.feePayer || 'SENDER';
+    const nextFeePayer = (dto.feePayer || existingFeePayer) as any;
+    const requestedTiming =
+      dto.feePayer && dto.feePayer !== existingFeePayer && !dto.shippingPaymentTiming
+        ? undefined
+        : dto.shippingPaymentTiming ?? existing.payment?.shippingPaymentTiming;
+    const nextPaymentMethod = (dto.paymentMethod || existing.payment?.paymentMethod || 'CASH') as any;
+    const nextCodAmount =
+      dto.codAmount !== undefined ? Number(dto.codAmount) : Number(existing.estimatedCodAmount || 0);
+    const nextPickupType = dto.pickupType || existing.pickupType;
+    const nextScheduledPickupAt =
+      nextPickupType === 'DROP_OFF'
+        ? null
+        : dto.scheduledPickupAt !== undefined
+          ? dto.scheduledPickupAt
+            ? new Date(dto.scheduledPickupAt)
+            : null
+          : existing.scheduledPickupAt;
+
+    const existingPkg = existing.package;
+    const incomingPkg = dto.packages?.[0];
+    const effectivePackages = [
+      {
+        weight: incomingPkg?.weight ?? Number(existingPkg?.weight || 1),
+        length: incomingPkg?.length ?? Number(existingPkg?.length || 20),
+        width: incomingPkg?.width ?? Number(existingPkg?.width || 15),
+        height: incomingPkg?.height ?? Number(existingPkg?.height || 10),
+        isFragile: incomingPkg?.isFragile ?? Boolean(existingPkg?.isFragile),
+        temperatureRequirement:
+          incomingPkg?.temperatureRequirement !== undefined
+            ? incomingPkg.temperatureRequirement
+            : existingPkg?.temperatureRequirement || null,
+        storageType:
+          incomingPkg?.storageType !== undefined
+            ? incomingPkg.storageType
+            : incomingPkg?.isFragile !== undefined && incomingPkg.isFragile !== Boolean(existingPkg?.isFragile)
+              ? null
+              : nextServiceCode !== existing.service.serviceCode.toUpperCase() &&
+                  (nextServiceCode === 'COLD_CHAIN' || existing.service.serviceCode.toUpperCase() === 'COLD_CHAIN')
+                ? null
+                : existingPkg?.storageType ?? null,
+        keepUpright: incomingPkg?.keepUpright ?? Boolean(existingPkg?.keepUpright),
+        placeOnTop: incomingPkg?.placeOnTop ?? Boolean(existingPkg?.placeOnTop),
+        description:
+          incomingPkg?.description !== undefined
+            ? incomingPkg.description
+            : existingPkg?.description || null,
+        declaredValue:
+          incomingPkg?.declaredValue !== undefined
+            ? incomingPkg.declaredValue
+            : existingPkg?.declaredValue != null
+              ? Number(existingPkg.declaredValue)
+              : null,
+        requiredVehicleTypeId: incomingPkg?.requiredVehicleTypeId ?? existingPkg?.requiredVehicleTypeId ?? null,
+      },
+    ];
+
+    const computed = await this.computeOrderLogisticsAndPricing({
+      serviceCode: nextServiceCode,
+      pickupLat: pickupResolved.lat,
+      pickupLon: pickupResolved.lon,
+      pickupAddressId: pickupResolved.addressId || null,
+      deliveryLat: deliveryResolved.lat,
+      deliveryLon: deliveryResolved.lon,
+      deliveryAddressId: deliveryResolved.addressId || null,
+      codAmount: nextCodAmount,
+      feePayer: nextFeePayer,
+      shippingPaymentTiming: requestedTiming,
+      packages: effectivePackages,
+    });
+
+    return await prisma.$transaction(async (tx) => {
+      // Lock order row to serialize concurrent optimizeRoutesForFacility / updateStatus / updateOrder
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${existing.id}))`;
+
+      const freshOrder = await tx.order.findUnique({
+        where: { id: existing.id },
+        include: {
+          service: true,
+          package: {
+            include: {
+              warehouseScans: { take: 1, select: { id: true } },
+              shipmentPackages: { take: 1, select: { id: true } },
+            },
+          },
+          payment: true,
+          routeStops: {
+            where: { status: { in: [RouteStopStatus.PENDING, RouteStopStatus.ARRIVED] } },
+            select: { id: true },
+          },
+        },
+      });
+
+      if (!freshOrder) {
+        throw new NotFoundException('Không tìm thấy đơn hàng');
+      }
+
+      if (freshOrder.status !== OrderStatus.CREATED) {
+        throw new BadRequestException(
+          'Đơn hàng vừa chuyển trạng thái và không còn ở Đã tạo đơn để chỉnh sửa.'
+        );
+      }
+
+      if (
+        freshOrder.routeStops.length > 0 ||
+        (freshOrder.package?.warehouseScans?.length ?? 0) > 0 ||
+        (freshOrder.package?.shipmentPackages?.length ?? 0) > 0
+      ) {
+        throw new BadRequestException(
+          'Đơn hàng đã được điều phối hoặc ghi nhận tại kho, không thể chỉnh sửa.'
+        );
+      }
+
+      if (freshOrder.payment) {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${freshOrder.payment.id}))`;
+      }
+
+      const freshPayment = freshOrder.payment
+        ? await tx.orderPayment.findUnique({ where: { id: freshOrder.payment.id } })
+        : null;
+
+      const paymentLocked = hasPaymentLockedOrderEdit(freshPayment);
+
+      const resolvedReceiverName = dto.receiverContact?.fullName?.trim() || freshOrder.receiverName;
+      const resolvedReceiverPhone =
+        dto.receiverContact?.phone?.trim() || freshOrder.receiverPhone;
+
+      const matchingCustAddr = existing.pickupAddress?.customerAddresses?.find(
+        (ca: any) => ca.customerId === existing.customerId
+      );
+      const resolvedSenderName =
+        dto.senderContact?.fullName?.trim() ||
+        matchingCustAddr?.contactName ||
+        existing.customer?.fullName ||
+        'Khách hàng';
+      const resolvedSenderPhone =
+        dto.senderContact?.phone?.trim() ||
+        matchingCustAddr?.contactPhone ||
+        existing.customer?.phone ||
+        '0000000000';
+
+      if (paymentLocked) {
+        const normStr = (s?: string | null) => (s || '').trim().toLowerCase().replace(/\s+/g, ' ');
+        const coordChanged = (a: number, b: number) => Math.abs(a - b) > 0.0001;
+        const numChanged = (a?: number | null, b?: number | null) =>
+          Math.abs(Number(a || 0) - Number(b || 0)) > 0.01;
+
+        const pickupChanged =
+          hasPickupInput &&
+          ((pickupResolved.addressId && pickupResolved.addressId !== freshOrder.pickupAddressId) ||
+            normStr(pickupResolved.snapshot) !== normStr(freshOrder.pickupAddressText) ||
+            coordChanged(pickupResolved.lat, freshOrder.pickupLatitude) ||
+            coordChanged(pickupResolved.lon, freshOrder.pickupLongitude));
+
+        const deliveryChanged =
+          hasDeliveryInput &&
+          ((deliveryResolved.addressId && deliveryResolved.addressId !== freshOrder.deliveryAddressId) ||
+            normStr(deliveryResolved.snapshot) !== normStr(freshOrder.deliveryAddressText) ||
+            coordChanged(deliveryResolved.lat, freshOrder.deliveryLatitude) ||
+            coordChanged(deliveryResolved.lon, freshOrder.deliveryLongitude));
+
+        const freshSchedMs = freshOrder.scheduledPickupAt ? freshOrder.scheduledPickupAt.getTime() : null;
+        const nextSchedMs = nextScheduledPickupAt ? nextScheduledPickupAt.getTime() : null;
+
+        const freshPkg = freshOrder.package;
+        const nextPkg = computed.resolvedPackages[0];
+        const pkgSpecChanged = Boolean(
+          freshPkg &&
+            (numChanged(nextPkg.weight, Number(freshPkg.weight)) ||
+              numChanged(nextPkg.length, Number(freshPkg.length)) ||
+              numChanged(nextPkg.width, Number(freshPkg.width)) ||
+              numChanged(nextPkg.height, Number(freshPkg.height)) ||
+              nextPkg.isFragile !== Boolean(freshPkg.isFragile) ||
+              nextPkg.storageType !== (freshPkg.storageType || 'NORMAL') ||
+              nextPkg.keepUpright !== Boolean(freshPkg.keepUpright) ||
+              normStr(nextPkg.temperatureRequirement) !== normStr(freshPkg.temperatureRequirement) ||
+              numChanged(nextPkg.declaredValue, freshPkg.declaredValue ? Number(freshPkg.declaredValue) : 0))
+        );
+
+        const commercialChanged = Boolean(
+          pickupChanged ||
+            deliveryChanged ||
+            nextServiceCode !== freshOrder.service.serviceCode.toUpperCase() ||
+            nextPickupType !== freshOrder.pickupType ||
+            freshSchedMs !== nextSchedMs ||
+            (freshPayment && nextFeePayer !== freshPayment.feePayer) ||
+            (freshPayment && computed.resolvedShippingTiming !== freshPayment.shippingPaymentTiming) ||
+            (freshPayment && nextPaymentMethod !== freshPayment.paymentMethod) ||
+            numChanged(nextCodAmount, Number(freshOrder.estimatedCodAmount)) ||
+            pkgSpecChanged
+        );
+
+        if (commercialChanged) {
+          throw new BadRequestException(
+            'Đơn hàng đã thanh toán cước hoặc đã thu tiền, chỉ cho phép chỉnh sửa tên/SĐT người gửi và người nhận.'
+          );
+        }
+
+        await tx.order.update({
+          where: { id: freshOrder.id },
+          data: {
+            receiverName: resolvedReceiverName,
+            receiverPhone: resolvedReceiverPhone,
+            updatedBy: userId,
+          },
+        });
+
+        if (freshPkg && incomingPkg?.description !== undefined) {
+          await tx.package.update({
+            where: { id: freshPkg.id },
+            data: { description: incomingPkg.description || null },
+          });
+        }
+
+        if (freshOrder.pickupAddressId && dto.senderContact) {
+          await tx.customerAddress.upsert({
+            where: {
+              customerId_addressId: {
+                customerId: freshOrder.customerId,
+                addressId: freshOrder.pickupAddressId,
+              },
+            },
+            create: {
+              customerId: freshOrder.customerId,
+              addressId: freshOrder.pickupAddressId,
+              addressType: CustomerAddressType.WAREHOUSE,
+              contactName: resolvedSenderName,
+              contactPhone: resolvedSenderPhone,
+            },
+            update: {
+              contactName: resolvedSenderName,
+              contactPhone: resolvedSenderPhone,
+            },
+          });
+        }
+
+        await tx.orderStatusHistory.create({
+          data: {
+            orderId: freshOrder.id,
+            status: OrderStatus.CREATED,
+            changedByUserId: userId,
+            reason: 'Cập nhật thông tin liên hệ người gửi/người nhận (đơn đã thanh toán cước)',
+          },
+        });
+      } else {
+        const feeChanged =
+          !freshPayment ||
+          Math.abs(Number(freshPayment.finalShippingFee) - Number(computed.pricing.shippingFee)) > 0.01 ||
+          Math.abs(Number(freshPayment.finalInsuranceFee) - Number(computed.pricing.insuranceFee)) > 0.01 ||
+          Math.abs(Number(freshPayment.finalCodAmount) - computed.finalCodAmountVal) > 0.01 ||
+          freshPayment.feePayer !== nextFeePayer ||
+          freshPayment.shippingPaymentTiming !== computed.resolvedShippingTiming ||
+          freshPayment.paymentMethod !== nextPaymentMethod;
+
+        if (freshPayment && feeChanged) {
+          await tx.paymentTransaction.updateMany({
+            where: {
+              orderPaymentId: freshPayment.id,
+              transactionStatus: TransactionStatus.PENDING,
+            },
+            data: {
+              transactionStatus: TransactionStatus.CANCELLED,
+              failureCode: 'ORDER_UPDATED',
+              failureMessage: 'Giao dịch chờ bị hủy do khách hàng chỉnh sửa đơn hàng',
+            },
+          });
+        }
+
+        await tx.order.update({
+          where: { id: freshOrder.id },
+          data: {
+            serviceId: computed.pricing.serviceId,
+            pickupAddressId: pickupResolved.addressId || null,
+            deliveryAddressId: deliveryResolved.addressId || null,
+            pickupType: nextPickupType,
+            scheduledPickupAt: nextScheduledPickupAt,
+            originFacilityId: computed.originFacilityId,
+            destinationFacilityId: computed.destinationFacilityId,
+            pickupAddressText: pickupResolved.snapshot,
+            pickupLatitude: pickupResolved.lat,
+            pickupLongitude: pickupResolved.lon,
+            deliveryAddressText: deliveryResolved.snapshot,
+            deliveryLatitude: deliveryResolved.lat,
+            deliveryLongitude: deliveryResolved.lon,
+            receiverName: resolvedReceiverName,
+            receiverPhone: resolvedReceiverPhone,
+            estimatedShippingFee: computed.pricing.shippingFee,
+            estimatedInsuranceFee: computed.pricing.insuranceFee,
+            estimatedCodAmount: nextCodAmount,
+            estimatedDistance: computed.distanceKm,
+            estimatedDuration: computed.durationMin,
+            estimatedDeliveryDate: computed.estDeliveryDate,
+            updatedBy: userId,
+          },
+        });
+
+        const nextPkg = computed.resolvedPackages[0];
+        if (freshOrder.package) {
+          await tx.package.update({
+            where: { id: freshOrder.package.id },
+            data: {
+              weight: nextPkg.weight,
+              length: nextPkg.length,
+              width: nextPkg.width,
+              height: nextPkg.height,
+              volume: nextPkg.volume,
+              isFragile: nextPkg.isFragile,
+              temperatureRequirement: nextPkg.temperatureRequirement || null,
+              storageType: nextPkg.storageType,
+              keepUpright: nextPkg.keepUpright,
+              placeOnTop: nextPkg.placeOnTop,
+              requiredVehicleTypeId: nextPkg.requiredVehicleTypeId || null,
+              description: nextPkg.description || null,
+              declaredValue: nextPkg.declaredValue ? nextPkg.declaredValue : null,
+            },
+          });
+        }
+
+        if (freshPayment) {
+          await tx.orderPayment.update({
+            where: { id: freshPayment.id },
+            data: {
+              finalShippingFee: computed.pricing.shippingFee,
+              finalInsuranceFee: computed.pricing.insuranceFee,
+              finalCodAmount: computed.finalCodAmountVal,
+              feePayer: nextFeePayer,
+              shippingPaymentTiming: computed.resolvedShippingTiming,
+              paymentMethod: nextPaymentMethod,
+              codCollectionStatus: computed.initialCodCollectionStatus,
+              shippingCollectionStatus: computed.initialShippingCollectionStatus,
+            },
+          });
+        }
+
+        const effectivePickupAddrId = pickupResolved.addressId || freshOrder.pickupAddressId;
+        if (effectivePickupAddrId && dto.senderContact) {
+          await tx.customerAddress.upsert({
+            where: {
+              customerId_addressId: {
+                customerId: freshOrder.customerId,
+                addressId: effectivePickupAddrId,
+              },
+            },
+            create: {
+              customerId: freshOrder.customerId,
+              addressId: effectivePickupAddrId,
+              addressType: CustomerAddressType.WAREHOUSE,
+              contactName: resolvedSenderName,
+              contactPhone: resolvedSenderPhone,
+            },
+            update: {
+              contactName: resolvedSenderName,
+              contactPhone: resolvedSenderPhone,
+            },
+          });
+        }
+
+        await tx.orderStatusHistory.create({
+          data: {
+            orderId: freshOrder.id,
+            status: OrderStatus.CREATED,
+            changedByUserId: userId,
+            reason: 'Cập nhật thông tin đơn hàng trước khi lấy hàng',
+          },
+        });
+      }
+
+      const updatedOrder = await tx.order.findUnique({
+        where: { id: freshOrder.id },
+        include: {
+          customer: true,
+          service: true,
+          package: true,
+          payment: true,
+          statusHistory: true,
+          pickupAddress: { include: { customerAddresses: true } },
+          deliveryAddress: true,
+        },
+      });
+
+      return this.formatOrderWithSenderInfo(updatedOrder);
     });
   }
 
@@ -786,6 +1342,7 @@ export class OrderService {
       hasSuccessfulRefund: refundSummary.hasSuccessfulRefund,
       hasPendingRefund: refundSummary.hasPendingRefund,
       hasPendingNeedRefundFlag,
+      isPaymentLockedForEdit: hasPaymentLockedOrderEdit(order.payment),
     };
   }
 

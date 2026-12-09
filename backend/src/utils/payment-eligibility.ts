@@ -182,3 +182,25 @@ export function evaluatePrepayShippingEligibility(
 export function canPrepayShipping(order: PrepayShippingOrderLike | null | undefined): boolean {
   return evaluatePrepayShippingEligibility(order, 'CUSTOMER').allowed;
 }
+
+export function hasPaymentLockedOrderEdit(
+  payment?: {
+    shippingPaymentStatus?: PaymentStatus | string | null;
+    paymentStatus?: PaymentStatus | string | null;
+    shippingCollectionStatus?: string | null;
+    codCollectionStatus?: string | null;
+  } | null
+): boolean {
+  if (!payment) return false;
+  return Boolean(
+    payment.shippingPaymentStatus === PaymentStatus.PAID ||
+      payment.paymentStatus === PaymentStatus.PAID ||
+      payment.paymentStatus === PaymentStatus.PARTIALLY_PAID ||
+      payment.paymentStatus === PaymentStatus.REFUNDED ||
+      payment.paymentStatus === PaymentStatus.PARTIALLY_REFUNDED ||
+      payment.shippingCollectionStatus === 'COLLECTED' ||
+      payment.shippingCollectionStatus === 'REMITTED' ||
+      payment.codCollectionStatus === 'COLLECTED' ||
+      payment.codCollectionStatus === 'REMITTED'
+  );
+}

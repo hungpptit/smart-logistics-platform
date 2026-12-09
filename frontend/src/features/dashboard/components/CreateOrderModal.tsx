@@ -15,6 +15,7 @@ interface CreateOrderModalProps {
   onSuccess: () => void;
   token: string | null;
   isAdminOrStaff: boolean;
+  editingOrder?: any | null;
 }
 
 // Regex format kiểm tra Số điện thoại hợp lệ (bắt đầu bằng 0 hoặc +84, gồm 10-11 chữ số)
@@ -36,7 +37,15 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
   onSuccess,
   token,
   isAdminOrStaff,
+  editingOrder = null,
 }) => {
+  const isEditMode = Boolean(editingOrder?.id);
+  const isPaymentLockedForEdit = Boolean(
+    isEditMode &&
+      (editingOrder?.isPaymentLockedForEdit ||
+        editingOrder?.payment?.shippingPaymentStatus === 'PAID' ||
+        editingOrder?.payment?.paymentStatus === 'PAID')
+  );
   // Step Wizard State (1: Sender, 2: Receiver, 3: Package, 4: Service & Payment)
   const [activeStep, setActiveStep] = useState<1 | 2 | 3 | 4>(1);
 
@@ -364,14 +373,92 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
       setErrorMessages({});
       setShowConfirmModal(false);
       setNotificationState({ isOpen: false, type: 'success', title: '', message: '' });
-      setSenderLatitude(0);
-      setSenderLongitude(0);
-      setReceiverLatitude(0);
-      setReceiverLongitude(0);
-      setSenderMapCenter([105.8542, 21.0285]);
-      setReceiverMapCenter([105.8542, 21.0285]);
-      setPickupDateOption(initDate);
-      setPickupShiftOption(initShift);
+
+      if (editingOrder) {
+        const pickupAddr = editingOrder.pickupAddress || {};
+        const deliveryAddr = editingOrder.deliveryAddress || {};
+        const pWard = pickupAddr.wardRelation?.fullName || pickupAddr.wardRelation?.name || '';
+        const pProv = pickupAddr.wardRelation?.province?.fullName || pickupAddr.wardRelation?.province?.name || '';
+        const dWard = deliveryAddr.wardRelation?.fullName || deliveryAddr.wardRelation?.name || '';
+        const dProv = deliveryAddr.wardRelation?.province?.fullName || deliveryAddr.wardRelation?.province?.name || '';
+
+        const pLat = Number(editingOrder.pickupLatitude || pickupAddr.latitude || 0);
+        const pLng = Number(editingOrder.pickupLongitude || pickupAddr.longitude || 0);
+        const dLat = Number(editingOrder.deliveryLatitude || deliveryAddr.latitude || 0);
+        const dLng = Number(editingOrder.deliveryLongitude || deliveryAddr.longitude || 0);
+
+        setCustomerId(editingOrder.customerId || editingOrder.customer?.id || '');
+        setSelectedSenderAddressId(null);
+        setSenderName(editingOrder.senderName || editingOrder.customer?.fullName || '');
+        setSenderPhone(editingOrder.senderPhone || editingOrder.customer?.phone || '');
+        setSenderProvince(pProv);
+        setSenderProvinceCode(pickupAddr.wardRelation?.provinceCode || pickupAddr.wardRelation?.province?.code || '');
+        setSenderWard(pWard);
+        setSenderWardCode(pickupAddr.wardCode || pickupAddr.wardRelation?.code || '');
+        setSenderAddressLine1(pickupAddr.addressLine1 || editingOrder.pickupAddressText || '');
+        setSenderLatitude(pLat);
+        setSenderLongitude(pLng);
+        setSenderTempLat(pLat);
+        setSenderTempLng(pLng);
+        if (pLat && pLng) setSenderMapCenter([pLng, pLat]);
+
+        setReceiverName(editingOrder.receiverName || '');
+        setReceiverPhone(editingOrder.receiverPhone || '');
+        setReceiverProvince(dProv);
+        setReceiverProvinceCode(deliveryAddr.wardRelation?.provinceCode || deliveryAddr.wardRelation?.province?.code || '');
+        setReceiverWard(dWard);
+        setReceiverWardCode(deliveryAddr.wardCode || deliveryAddr.wardRelation?.code || '');
+        setReceiverAddressLine1(deliveryAddr.addressLine1 || editingOrder.deliveryAddressText || '');
+        setReceiverLatitude(dLat);
+        setReceiverLongitude(dLng);
+        setReceiverTempLat(dLat);
+        setReceiverTempLng(dLng);
+        if (dLat && dLng) setReceiverMapCenter([dLng, dLat]);
+
+        const pkg = editingOrder.package || {};
+        setWeight(Number(pkg.weight || 1));
+        setLength(Number(pkg.length || 20));
+        setWidth(Number(pkg.width || 15));
+        setHeight(Number(pkg.height || 10));
+        setIsFragile(Boolean(pkg.isFragile));
+        setTemperatureRequirement(pkg.temperatureRequirement || '');
+        const pkgStorage = String(pkg.storageType || (pkg.isFragile ? 'FRAGILE' : 'NORMAL')).toUpperCase();
+        setStorageType(pkgStorage === 'FROZEN' || pkgStorage === 'FRAGILE' ? pkgStorage : 'NORMAL');
+        setStorageTypeManual(true);
+        setKeepUpright(Boolean(pkg.keepUpright));
+        setDescription(pkg.description || '');
+        setDeclaredValue(pkg.declaredValue != null ? Number(pkg.declaredValue) : '');
+
+        setServiceCode(editingOrder.service?.serviceCode || 'STANDARD');
+        setPickupType(editingOrder.pickupType || 'PICKUP');
+        setFeePayer(editingOrder.payment?.feePayer || 'SENDER');
+        setPaymentMethod(editingOrder.payment?.paymentMethod || 'CASH');
+        setCodAmount(Number(editingOrder.payment?.finalCodAmount ?? editingOrder.estimatedCodAmount ?? 0));
+
+        if (editingOrder.scheduledPickupAt) {
+          const sched = new Date(editingOrder.scheduledPickupAt);
+          const vnSched = new Date(sched.getTime() + 7 * 60 * 60 * 1000);
+          const vnNow = new Date(freshNow.getTime() + 7 * 60 * 60 * 1000);
+          const isSameVnDay =
+            vnSched.getUTCFullYear() === vnNow.getUTCFullYear() &&
+            vnSched.getUTCMonth() === vnNow.getUTCMonth() &&
+            vnSched.getUTCDate() === vnNow.getUTCDate();
+          setPickupDateOption(isSameVnDay && canUseToday ? 'TODAY' : 'TOMORROW');
+          setPickupShiftOption(vnSched.getUTCHours() < 13 ? 'MORNING' : 'AFTERNOON');
+        } else {
+          setPickupDateOption(initDate);
+          setPickupShiftOption(initShift);
+        }
+      } else {
+        setSenderLatitude(0);
+        setSenderLongitude(0);
+        setReceiverLatitude(0);
+        setReceiverLongitude(0);
+        setSenderMapCenter([105.8542, 21.0285]);
+        setReceiverMapCenter([105.8542, 21.0285]);
+        setPickupDateOption(initDate);
+        setPickupShiftOption(initShift);
+      }
 
       if (senderMapRef.current) {
         setTimeout(() => senderMapRef.current.resize(), 300);
@@ -410,7 +497,7 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
       setPickupDateOption(initDate);
       setPickupShiftOption(initShift);
     }
-  }, [isOpen]);
+  }, [isOpen, editingOrder]);
 
   // Keep pickup date/shift valid if user fills form past 10:30 or 17:00 without touching activeStep or map coords
   useEffect(() => {
@@ -554,7 +641,7 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
         if (data.success && data.data) {
           const activeServices = data.data.filter((s: any) => s.isActive);
           setServices(activeServices);
-          if (activeServices.length > 0) {
+          if (!isEditMode && activeServices.length > 0) {
             setServiceCode(activeServices[0].serviceCode);
           }
         }
@@ -571,7 +658,7 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
         .then(data => {
           if (data.success && data.data) {
             setCustomers(data.data || []);
-            if (data.data.length > 0) {
+            if (!isEditMode && data.data.length > 0) {
               setCustomerId(data.data[0].id);
             }
           }
@@ -836,59 +923,87 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
     const sanitizedDescription = sanitizeInput(description);
     const sanitizedTempReq = sanitizeInput(temperatureRequirement);
 
-    const payload = {
-      customerId: isAdminOrStaff ? customerId : undefined,
-      serviceCode,
-      feePayer,
-      paymentMethod,
-      codAmount: Number(codAmount),
-      pickupType,
-      scheduledPickupAt,
-      senderContact: {
-        fullName: sanitizedSenderName,
-        phone: normalizePhone(senderPhone),
-      },
-      pickupAddress: {
-        addressLine1: sanitizedSenderAddress,
-        ward: senderWard,
-        province: senderProvince,
-        country: 'Vietnam',
-        latitude: senderLatitude !== 0 ? senderLatitude : undefined,
-        longitude: senderLongitude !== 0 ? senderLongitude : undefined,
-        wardCode: senderWardCode || undefined,
-      },
-      receiverContact: {
-        fullName: sanitizedReceiverName,
-        phone: normalizePhone(receiverPhone),
-      },
-      deliveryAddress: {
-        addressLine1: sanitizedReceiverAddress,
-        ward: receiverWard,
-        province: receiverProvince,
-        country: 'Vietnam',
-        wardCode: receiverWardCode || undefined,
-        latitude: receiverLatitude !== 0 ? receiverLatitude : undefined,
-        longitude: receiverLongitude !== 0 ? receiverLongitude : undefined,
-      },
-      packages: [
-        {
-          weight: Number(weight),
-          length: Number(length),
-          width: Number(width),
-          height: Number(height),
-          isFragile,
-          storageType,
-          keepUpright,
-          temperatureRequirement: sanitizedTempReq || undefined,
-          description: sanitizedDescription || undefined,
-          declaredValue: declaredValue !== '' ? Number(declaredValue) : undefined,
+    const payload = isPaymentLockedForEdit
+      ? {
+          senderContact: {
+            fullName: sanitizedSenderName,
+            phone: normalizePhone(senderPhone),
+          },
+          receiverContact: {
+            fullName: sanitizedReceiverName,
+            phone: normalizePhone(receiverPhone),
+          },
+          packages: [
+            {
+              weight: Number(weight),
+              length: Number(length),
+              width: Number(width),
+              height: Number(height),
+              isFragile,
+              storageType,
+              keepUpright,
+              temperatureRequirement: sanitizedTempReq || undefined,
+              description: sanitizedDescription || undefined,
+              declaredValue: declaredValue !== '' ? Number(declaredValue) : undefined,
+            },
+          ],
         }
-      ]
-    };
+      : {
+          customerId: isAdminOrStaff && !isEditMode ? customerId : undefined,
+          serviceCode,
+          feePayer,
+          paymentMethod,
+          codAmount: Number(codAmount),
+          pickupType,
+          scheduledPickupAt: pickupType === 'DROP_OFF' ? null : scheduledPickupAt,
+          senderContact: {
+            fullName: sanitizedSenderName,
+            phone: normalizePhone(senderPhone),
+          },
+          pickupAddress: {
+            addressLine1: sanitizedSenderAddress,
+            ward: senderWard,
+            province: senderProvince,
+            country: 'Vietnam',
+            latitude: senderLatitude !== 0 ? senderLatitude : undefined,
+            longitude: senderLongitude !== 0 ? senderLongitude : undefined,
+            wardCode: senderWardCode || undefined,
+          },
+          receiverContact: {
+            fullName: sanitizedReceiverName,
+            phone: normalizePhone(receiverPhone),
+          },
+          deliveryAddress: {
+            addressLine1: sanitizedReceiverAddress,
+            ward: receiverWard,
+            province: receiverProvince,
+            country: 'Vietnam',
+            wardCode: receiverWardCode || undefined,
+            latitude: receiverLatitude !== 0 ? receiverLatitude : undefined,
+            longitude: receiverLongitude !== 0 ? receiverLongitude : undefined,
+          },
+          packages: [
+            {
+              weight: Number(weight),
+              length: Number(length),
+              width: Number(width),
+              height: Number(height),
+              isFragile,
+              storageType,
+              keepUpright,
+              temperatureRequirement: sanitizedTempReq || undefined,
+              description: sanitizedDescription || undefined,
+              declaredValue: declaredValue !== '' ? Number(declaredValue) : undefined,
+            },
+          ],
+        };
 
     try {
-      const response = await fetch(`${CONFIG.API_BASE_URL}/orders`, {
-        method: 'POST',
+      const targetUrl = isEditMode
+        ? `${CONFIG.API_BASE_URL}/orders/${editingOrder.id}`
+        : `${CONFIG.API_BASE_URL}/orders`;
+      const response = await fetch(targetUrl, {
+        method: isEditMode ? 'PUT' : 'POST',
         headers: {
           'Authorization': `Bearer ${token}`,
           'Content-Type': 'application/json',
@@ -902,14 +1017,16 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
         setNotificationState({
           isOpen: true,
           type: 'success',
-          title: 'TẠO ĐƠN HÀNG THÀNH CÔNG!',
-          message: `Đơn hàng vận chuyển mã ${resData.data?.orderCode || ''} đã được tạo thành công trên hệ thống.`,
+          title: isEditMode ? 'CẬP NHẬT ĐƠN HÀNG THÀNH CÔNG!' : 'TẠO ĐƠN HÀNG THÀNH CÔNG!',
+          message: isEditMode
+            ? `Đơn hàng vận chuyển mã ${resData.data?.orderCode || editingOrder?.orderCode || ''} đã được cập nhật thành công.`
+            : `Đơn hàng vận chuyển mã ${resData.data?.orderCode || ''} đã được tạo thành công trên hệ thống.`,
         });
       } else {
         setNotificationState({
           isOpen: true,
           type: 'error',
-          title: 'KHÔNG THỂ TẠO ĐƠN HÀNG',
+          title: isEditMode ? 'KHÔNG THỂ CẬP NHẬT ĐƠN HÀNG' : 'KHÔNG THỂ TẠO ĐƠN HÀNG',
           message: resData.message || 'Có lỗi xảy ra trong quá trình xử lý đơn hàng.',
         });
       }
@@ -1034,12 +1151,23 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
         <div className="p-4 bg-[#161D25] text-white flex justify-between items-center shrink-0">
           <div className="flex items-center gap-2">
             <Package className="text-[#bc0100]" size={20} />
-            <h3 className="text-sm font-extrabold uppercase tracking-wider">Đặt Đơn Hàng Mới</h3>
+            <h3 className="text-sm font-extrabold uppercase tracking-wider">
+              {isEditMode ? `Chỉnh Sửa Đơn Hàng ${editingOrder?.orderCode || ''}` : 'Đặt Đơn Hàng Mới'}
+            </h3>
           </div>
           <button onClick={onClose} className="text-gray-400 hover:text-white cursor-pointer transition-colors p-1 rounded-lg hover:bg-white/10">
             <X size={18} />
           </button>
         </div>
+
+        {isPaymentLockedForEdit && (
+          <div className="bg-amber-50 border-b border-amber-200 px-4 py-2.5 text-[11px] text-amber-900 font-semibold flex items-center gap-2 shrink-0">
+            <AlertCircle size={15} className="text-amber-600 shrink-0" />
+            <span>
+              Đơn hàng đã thanh toán cước hoặc đã thu tiền — chỉ cho phép chỉnh sửa Tên/SĐT người gửi, người nhận và mô tả hàng hóa.
+            </span>
+          </div>
+        )}
 
         {/* 4-Step Stepper Tabs Header (Unrestricted Clicking Enabled) */}
         <div className="bg-slate-100 border-b border-slate-200 p-2 flex items-center justify-between gap-1 overflow-x-auto shrink-0">
@@ -1132,7 +1260,7 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
                 </div>
 
                 {/* Sổ địa chỉ đã lưu cho Người gửi (Shopee Style Quick Selector) */}
-                {(loadingSavedAddresses || savedAddresses.length > 0) && (
+                {!isPaymentLockedForEdit && (loadingSavedAddresses || savedAddresses.length > 0) && (
                   <div className="flex flex-col gap-2 p-3 bg-red-50/40 border border-red-100 rounded-xl mb-1">
                     <div className="flex items-center justify-between">
                       <span className="text-[10px] font-bold uppercase tracking-wider text-[#bc0100] flex items-center gap-1.5">
@@ -1266,7 +1394,7 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
 
                 <AddressFormFields
                   token={token}
-                  disabled={!!selectedSenderAddressId}
+                  disabled={!!selectedSenderAddressId || isPaymentLockedForEdit}
                   provinceCode={senderProvinceCode}
                   wardCode={senderWardCode}
                   addressLine1={senderAddressLine1}
@@ -1326,8 +1454,8 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
                         <MapMarker
                           longitude={senderTempLng}
                           latitude={senderTempLat}
-                          draggable
-                          onDragEnd={onSenderMarkerDragEnd}
+                          draggable={!isPaymentLockedForEdit}
+                          onDragEnd={isPaymentLockedForEdit ? undefined : onSenderMarkerDragEnd}
                         >
                           <MarkerContent>
                             <div
@@ -1428,6 +1556,7 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
 
                 <AddressFormFields
                   token={token}
+                  disabled={isPaymentLockedForEdit}
                   provinceCode={receiverProvinceCode}
                   wardCode={receiverWardCode}
                   addressLine1={receiverAddressLine1}
@@ -1487,8 +1616,8 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
                         <MapMarker
                           longitude={receiverTempLng}
                           latitude={receiverTempLat}
-                          draggable
-                          onDragEnd={onReceiverMarkerDragEnd}
+                          draggable={!isPaymentLockedForEdit}
+                          onDragEnd={isPaymentLockedForEdit ? undefined : onReceiverMarkerDragEnd}
                         >
                           <MarkerContent>
                             <div
@@ -1563,10 +1692,11 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
                       type="number"
                       min="0"
                       step="1000"
+                      disabled={isPaymentLockedForEdit}
                       placeholder="Ví dụ: 500000"
                       value={declaredValue}
                       onChange={(e) => setDeclaredValue(e.target.value ? parseFloat(e.target.value) : '')}
-                      className="w-full px-3 py-2 border border-[#e2e8f0] rounded outline-none focus:border-[#bc0100] font-mono"
+                      className="w-full px-3 py-2 border border-[#e2e8f0] rounded outline-none focus:border-[#bc0100] font-mono disabled:bg-gray-100 disabled:cursor-not-allowed"
                     />
                   </div>
                   <div className="flex flex-col gap-1">
@@ -1578,12 +1708,13 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
                       step="0.01"
                       required
                       min="0.01"
+                      disabled={isPaymentLockedForEdit}
                       value={weight}
                       onChange={(e) => {
                         setWeight(parseFloat(e.target.value));
                         if (errors.weight) setErrors(prev => ({ ...prev, weight: false }));
                       }}
-                      className={`w-full px-3 py-2 border rounded outline-none font-mono transition-colors ${getFieldErrorClass('weight')}`}
+                      className={`w-full px-3 py-2 border rounded outline-none font-mono transition-colors disabled:bg-gray-100 disabled:cursor-not-allowed ${getFieldErrorClass('weight')}`}
                     />
                     {showErrors && errorMessages.weight && (
                       <span className="text-[10px] text-red-600 font-medium">{errorMessages.weight}</span>
@@ -1600,12 +1731,13 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
                       type="number"
                       required
                       min="1"
+                      disabled={isPaymentLockedForEdit}
                       value={length}
                       onChange={(e) => {
                         setLength(parseInt(e.target.value));
                         if (errors.length) setErrors(prev => ({ ...prev, length: false }));
                       }}
-                      className={`w-full px-3 py-2 border rounded outline-none font-mono transition-colors ${getFieldErrorClass('length')}`}
+                      className={`w-full px-3 py-2 border rounded outline-none font-mono transition-colors disabled:bg-gray-100 disabled:cursor-not-allowed ${getFieldErrorClass('length')}`}
                     />
                   </div>
                   <div className="flex flex-col gap-1">
@@ -1616,12 +1748,13 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
                       type="number"
                       required
                       min="1"
+                      disabled={isPaymentLockedForEdit}
                       value={width}
                       onChange={(e) => {
                         setWidth(parseInt(e.target.value));
                         if (errors.width) setErrors(prev => ({ ...prev, width: false }));
                       }}
-                      className={`w-full px-3 py-2 border rounded outline-none font-mono transition-colors ${getFieldErrorClass('width')}`}
+                      className={`w-full px-3 py-2 border rounded outline-none font-mono transition-colors disabled:bg-gray-100 disabled:cursor-not-allowed ${getFieldErrorClass('width')}`}
                     />
                   </div>
                   <div className="flex flex-col gap-1">
@@ -1632,12 +1765,13 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
                       type="number"
                       required
                       min="1"
+                      disabled={isPaymentLockedForEdit}
                       value={height}
                       onChange={(e) => {
                         setHeight(parseInt(e.target.value));
                         if (errors.height) setErrors(prev => ({ ...prev, height: false }));
                       }}
-                      className={`w-full px-3 py-2 border rounded outline-none font-mono transition-colors ${getFieldErrorClass('height')}`}
+                      className={`w-full px-3 py-2 border rounded outline-none font-mono transition-colors disabled:bg-gray-100 disabled:cursor-not-allowed ${getFieldErrorClass('height')}`}
                     />
                   </div>
                 </div>
@@ -1691,6 +1825,7 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
                         <button
                           key={opt.value}
                           type="button"
+                          disabled={isPaymentLockedForEdit}
                           onClick={() => {
                             setStorageType(opt.value);
                             setStorageTypeManual(true);
@@ -1699,7 +1834,7 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
                             }
                             if (errors.storageType) setErrors((prev) => ({ ...prev, storageType: false }));
                           }}
-                          className={`p-2.5 rounded-lg border text-left transition cursor-pointer ${
+                          className={`p-2.5 rounded-lg border text-left transition cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed ${
                             active
                               ? opt.activeCls
                               : 'border-[#e2e8f0] bg-white hover:bg-gray-50 text-gray-700'
@@ -1717,10 +1852,11 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
                   <label className="font-bold text-gray-500 uppercase text-[9px] tracking-wider">Yêu cầu nhiệt độ (nếu có)</label>
                   <input
                     type="text"
+                    disabled={isPaymentLockedForEdit}
                     placeholder="Ví dụ: 2-8 °C"
                     value={temperatureRequirement}
                     onChange={(e) => setTemperatureRequirement(e.target.value)}
-                    className="w-full px-3 py-2 border border-[#e2e8f0] rounded outline-none focus:border-[#bc0100]"
+                    className="w-full px-3 py-2 border border-[#e2e8f0] rounded outline-none focus:border-[#bc0100] disabled:bg-gray-100 disabled:cursor-not-allowed"
                   />
                 </div>
 
@@ -1729,6 +1865,7 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
                     <input
                       type="checkbox"
                       id="isFragileOrderCheckbox"
+                      disabled={isPaymentLockedForEdit}
                       checked={isFragile}
                       onChange={(e) => {
                         const checked = e.target.checked;
@@ -1737,7 +1874,7 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
                           setStorageType(checked ? 'FRAGILE' : 'NORMAL');
                         }
                       }}
-                      className="w-4 h-4 text-[#bc0100] border-gray-300 rounded focus:ring-[#bc0100] cursor-pointer"
+                      className="w-4 h-4 text-[#bc0100] border-gray-300 rounded focus:ring-[#bc0100] cursor-pointer disabled:cursor-not-allowed"
                     />
                     <label htmlFor="isFragileOrderCheckbox" className="font-bold text-red-600 uppercase tracking-widest cursor-pointer select-none text-[10px]">
                       Hàng dễ vỡ / Cần nhẹ tay
@@ -1748,9 +1885,10 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
                     <input
                       type="checkbox"
                       id="keepUprightOrderCheckbox"
+                      disabled={isPaymentLockedForEdit}
                       checked={keepUpright}
                       onChange={(e) => setKeepUpright(e.target.checked)}
-                      className="w-4 h-4 text-sky-600 border-gray-300 rounded focus:ring-sky-600 cursor-pointer"
+                      className="w-4 h-4 text-sky-600 border-gray-300 rounded focus:ring-sky-600 cursor-pointer disabled:cursor-not-allowed"
                     />
                     <label htmlFor="keepUprightOrderCheckbox" className="font-bold text-sky-700 uppercase tracking-wider cursor-pointer select-none text-[10px]">
                       Giữ thẳng đứng khi xếp sọt (không lật nghiêng)
@@ -1778,8 +1916,9 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
                     <>
                       <select
                         value={serviceCode}
+                        disabled={isPaymentLockedForEdit}
                         onChange={(e) => setServiceCode(e.target.value)}
-                        className="w-full px-3 py-2 border border-[#e2e8f0] rounded bg-white font-medium outline-none focus:border-[#bc0100]"
+                        className="w-full px-3 py-2 border border-[#e2e8f0] rounded bg-white font-medium outline-none focus:border-[#bc0100] disabled:bg-gray-100 disabled:cursor-not-allowed"
                         required
                       >
                         {services.map((s) => (
@@ -1801,8 +1940,9 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
                   <label className="font-bold text-gray-500 uppercase text-[9px] tracking-wider">Hình thức gửi hàng</label>
                   <select
                     value={pickupType}
+                    disabled={isPaymentLockedForEdit}
                     onChange={(e) => setPickupType(e.target.value as any)}
-                    className="w-full px-3 py-2 border border-[#e2e8f0] rounded bg-white font-medium outline-none focus:border-[#bc0100]"
+                    className="w-full px-3 py-2 border border-[#e2e8f0] rounded bg-white font-medium outline-none focus:border-[#bc0100] disabled:bg-gray-100 disabled:cursor-not-allowed"
                   >
                     <option value="PICKUP">Shipper đến lấy hàng tận nơi (PICKUP)</option>
                     <option value="DROP_OFF">Khách tự mang ra bưu cục gửi (DROP_OFF)</option>
@@ -1819,6 +1959,7 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
                         <span className="text-[9px] font-bold text-gray-500 uppercase">Ngày lấy hàng</span>
                         <select
                           value={pickupDateOption}
+                          disabled={isPaymentLockedForEdit}
                           onChange={(e) => {
                             const val = e.target.value as 'TODAY' | 'TOMORROW';
                             setPickupDateOption(val);
@@ -1826,7 +1967,7 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
                               setPickupShiftOption('AFTERNOON');
                             }
                           }}
-                          className="w-full px-2.5 py-1.5 border border-amber-300 rounded bg-white font-medium text-xs outline-none focus:border-[#bc0100]"
+                          className="w-full px-2.5 py-1.5 border border-amber-300 rounded bg-white font-medium text-xs outline-none focus:border-[#bc0100] disabled:bg-gray-100 disabled:cursor-not-allowed"
                         >
                           {isTodayShiftAvailable && (
                             <option value="TODAY">Hôm nay ({new Date().toLocaleDateString('vi-VN')})</option>
@@ -1838,8 +1979,9 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
                         <span className="text-[9px] font-bold text-gray-500 uppercase">Ca thu hàng</span>
                         <select
                           value={pickupShiftOption}
+                          disabled={isPaymentLockedForEdit}
                           onChange={(e) => setPickupShiftOption(e.target.value as any)}
-                          className="w-full px-2.5 py-1.5 border border-amber-300 rounded bg-white font-medium text-xs outline-none focus:border-[#bc0100]"
+                          className="w-full px-2.5 py-1.5 border border-amber-300 rounded bg-white font-medium text-xs outline-none focus:border-[#bc0100] disabled:bg-gray-100 disabled:cursor-not-allowed"
                         >
                           {isMorningShiftAvailable && (
                             <option value="MORNING">☀️ Ca Sáng (10:30 - 12:00)</option>
@@ -1868,8 +2010,9 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
                     <label className="font-bold text-gray-500 uppercase text-[9px] tracking-wider">Người chịu phí</label>
                     <select
                       value={feePayer}
+                      disabled={isPaymentLockedForEdit}
                       onChange={(e) => setFeePayer(e.target.value as any)}
-                      className="w-full px-3 py-2 border border-[#e2e8f0] rounded bg-white font-medium outline-none focus:border-[#bc0100]"
+                      className="w-full px-3 py-2 border border-[#e2e8f0] rounded bg-white font-medium outline-none focus:border-[#bc0100] disabled:bg-gray-100 disabled:cursor-not-allowed"
                     >
                       <option value="SENDER">Người gửi trả (SENDER)</option>
                       <option value="RECEIVER">Người nhận trả (RECEIVER)</option>
@@ -1879,8 +2022,9 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
                     <label className="font-bold text-gray-500 uppercase text-[9px] tracking-wider">Hình thức thanh toán</label>
                     <select
                       value={paymentMethod}
+                      disabled={isPaymentLockedForEdit}
                       onChange={(e) => setPaymentMethod(e.target.value as any)}
-                      className="w-full px-3 py-2 border border-[#e2e8f0] rounded bg-white font-medium outline-none focus:border-[#bc0100]"
+                      className="w-full px-3 py-2 border border-[#e2e8f0] rounded bg-white font-medium outline-none focus:border-[#bc0100] disabled:bg-gray-100 disabled:cursor-not-allowed"
                     >
                       <option value="CASH">Tiền mặt (CASH)</option>
                       <option value="BANK_TRANSFER">Chuyển khoản (BANK_TRANSFER)</option>
@@ -1895,10 +2039,11 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
                   <input
                     type="number"
                     min="0"
+                    disabled={isPaymentLockedForEdit}
                     placeholder="0"
                     value={codAmount === 0 ? '' : codAmount}
                     onChange={(e) => setCodAmount(Number(e.target.value))}
-                    className="w-full px-3 py-2 border border-[#e2e8f0] rounded outline-none focus:border-[#bc0100] font-mono text-amber-600 font-bold"
+                    className="w-full px-3 py-2 border border-[#e2e8f0] rounded outline-none focus:border-[#bc0100] font-mono text-amber-600 font-bold disabled:bg-gray-100 disabled:cursor-not-allowed"
                   />
                   <span className="text-[10px] text-gray-400 mt-0.5 leading-relaxed">
                     * COD (Cash on Delivery) là số tiền shipper thu hộ người gửi khi giao hàng thành công (ví dụ: tiền bán sản phẩm). Nếu gửi quà tặng hoặc đã thanh toán trước, hãy để là 0.
@@ -2013,7 +2158,7 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
                   disabled={actionLoading || (serviceCode === 'EXPRESS' && distanceKm > 20)}
                   className="px-6 py-2.5 bg-[#bc0100] hover:bg-[#a00100] text-white rounded-lg font-bold uppercase tracking-wider text-[10px] disabled:opacity-50 cursor-pointer flex items-center gap-1.5 shadow-md transition-all"
                 >
-                  {actionLoading ? 'Đang xử lý...' : 'Xác nhận tạo đơn'}
+                  {actionLoading ? 'Đang xử lý...' : isEditMode ? 'Lưu thay đổi đơn hàng' : 'Xác nhận tạo đơn'}
                 </button>
               )}
             </div>
@@ -2030,7 +2175,9 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
                 <HelpCircle size={22} />
               </div>
               <div>
-                <h4 className="font-extrabold text-slate-800 text-sm">XÁC NHẬN TẠO ĐƠN HÀNG</h4>
+                <h4 className="font-extrabold text-slate-800 text-sm">
+                  {isEditMode ? 'XÁC NHẬN CẬP NHẬT ĐƠN HÀNG' : 'XÁC NHẬN TẠO ĐƠN HÀNG'}
+                </h4>
                 <p className="text-[11px] text-slate-500">Vui lòng kiểm tra kỹ lại thông tin trước khi gửi lên hệ thống</p>
               </div>
             </div>
@@ -2075,7 +2222,7 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
                 className="px-5 py-2 bg-[#bc0100] hover:bg-red-700 text-white rounded-lg text-xs font-bold transition-colors cursor-pointer flex items-center gap-1.5 shadow"
               >
                 <ShieldCheck size={16} />
-                <span>{actionLoading ? 'Đang tạo đơn...' : 'Đồng ý tạo đơn'}</span>
+                <span>{actionLoading ? 'Đang lưu...' : isEditMode ? 'Đồng ý cập nhật' : 'Đồng ý tạo đơn'}</span>
               </button>
             </div>
           </div>
