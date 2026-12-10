@@ -718,6 +718,201 @@ class _LastMileStatus {
   });
 }
 
+String? _firstNonEmptyString(List<dynamic> candidates) {
+  for (final candidate in candidates) {
+    final String trimmed = candidate?.toString().trim() ?? '';
+    if (trimmed.isNotEmpty && trimmed.toUpperCase() != 'N/A') {
+      return trimmed;
+    }
+  }
+  return null;
+}
+
+/// Single source of truth for whether a Last-Mile stop is in a terminal state,
+/// returning its canonical Vietnamese display label when terminal or `null` otherwise.
+String? _resolveLastMileTerminalDisplayStatus({
+  required String stopType,
+  required String rawStopStatus,
+  required String rawOrderStatus,
+  bool isExpressReturnStop = false,
+  bool isExpressHandoffStop = false,
+}) {
+  if (isExpressReturnStop) {
+    if (rawOrderStatus == 'CANCELLED') {
+      return 'ĐÃ HỦY';
+    }
+    if (isIncidentSkippedStop(rawStopStatus, rawOrderStatus)) {
+      return kIncidentStopDisplayStatus;
+    }
+    if (rawStopStatus == 'DEPARTED' &&
+        (rawOrderStatus == 'AT_HUB' || rawOrderStatus == 'READY_FOR_DISPATCH')) {
+      return 'ĐÃ HOÀN KHO';
+    }
+    if (rawStopStatus == 'COMPLETED' ||
+        rawStopStatus == 'DEPARTED' ||
+        rawOrderStatus == 'RETURNED') {
+      return 'ĐÃ HOÀN NGƯỜI GỬI';
+    }
+    return null;
+  }
+
+  if (isExpressHandoffStop) {
+    if (rawOrderStatus == 'CANCELLED') {
+      return 'ĐÃ HỦY';
+    }
+    if (isIncidentSkippedStop(rawStopStatus, rawOrderStatus)) {
+      return kIncidentStopDisplayStatus;
+    }
+    if (rawStopStatus == 'COMPLETED' || rawStopStatus == 'DEPARTED') {
+      return 'ĐÃ NHẬN BÀN GIAO';
+    }
+    return null;
+  }
+
+  if (stopType == 'PICKUP') {
+    if (rawOrderStatus == 'CANCELLED') {
+      return 'ĐÃ HỦY';
+    }
+    if (rawStopStatus == 'FAILED' || rawOrderStatus == 'PICK_FAILED') {
+      return 'LẤY THẤT BẠI';
+    }
+    if (isIncidentSkippedStop(rawStopStatus, rawOrderStatus)) {
+      return kIncidentStopDisplayStatus;
+    }
+    if (rawStopStatus == 'COMPLETED' ||
+        rawStopStatus == 'DEPARTED' ||
+        rawOrderStatus == 'PICKED_UP' ||
+        isPickupOrderHandedOver(rawOrderStatus)) {
+      return 'ĐÃ LẤY HÀNG';
+    }
+    return null;
+  }
+
+  if (rawOrderStatus == 'CANCELLED') {
+    return 'ĐÃ HỦY';
+  }
+  if (rawStopStatus == 'FAILED' ||
+      rawOrderStatus == 'DELIVERY_FAILED' ||
+      rawOrderStatus == 'RETURNING' ||
+      rawOrderStatus == 'RETURNED') {
+    return 'GIAO THẤT BẠI';
+  }
+  if (rawStopStatus == 'SKIPPED' && rawOrderStatus == 'PICK_FAILED') {
+    return 'ĐÃ BỎ QUA (LẤY THẤT BẠI)';
+  }
+  if (isIncidentSkippedStop(rawStopStatus, rawOrderStatus)) {
+    return kIncidentStopDisplayStatus;
+  }
+  if (rawStopStatus == 'DEPARTED' &&
+      (rawOrderStatus == 'AT_HUB' || rawOrderStatus == 'READY_FOR_DISPATCH')) {
+    return 'ĐÃ HOÀN KHO';
+  }
+  if (rawStopStatus == 'COMPLETED' ||
+      rawStopStatus == 'DEPARTED' ||
+      rawOrderStatus == 'DELIVERED' ||
+      rawOrderStatus == 'COMPLETED') {
+    return 'ĐÃ GIAO';
+  }
+  return null;
+}
+
+/// Checks whether a mapped stop is already in a terminal state (picked up,
+/// delivered, failed, skipped, cancelled, returned, etc.).
+bool isTerminalStop(Map<String, dynamic> stop) {
+  if (isStopCompletedOrStopped(stop)) return true;
+  final String stopType = (stop['stopType']?.toString() ??
+          (stop['isPickup'] == true ? 'PICKUP' : 'DELIVERY'))
+      .trim()
+      .toUpperCase();
+  final String rawStopStatus =
+      (stop['stopStatus']?.toString() ?? '').trim().toUpperCase();
+  final String rawOrderStatus =
+      (stop['orderStatus']?.toString() ?? '').trim().toUpperCase();
+  final bool isExpressReturn = isExpressReturnToSenderStop(stop);
+  final bool isExpressHandoff = stop['isExpressDriverHandoff'] == true ||
+      (stopType == 'PICKUP' &&
+          stop['facilityId'] == null &&
+          isExpressHandoffAddressSnapshot(
+            (stop['addressSnapshot'] ?? stop['address'] ?? '').toString(),
+          ));
+
+  return _resolveLastMileTerminalDisplayStatus(
+        stopType: stopType,
+        rawStopStatus: rawStopStatus,
+        rawOrderStatus: rawOrderStatus,
+        isExpressReturnStop: isExpressReturn,
+        isExpressHandoffStop: isExpressHandoff,
+      ) !=
+      null;
+}
+
+int _stopSequenceOrder(Map<String, dynamic> stop, int fallbackPos) {
+  final int? seq = int.tryParse(stop['sequence']?.toString() ?? '');
+  if (seq != null) return seq;
+  final int? idx = int.tryParse(stop['index']?.toString() ?? '');
+  if (idx != null) return idx;
+  return fallbackPos + 1;
+}
+
+/// Returns the list index of the first non-terminal stop ordered by `sequence`,
+/// or `null` when the route has not started or every stop is already terminal.
+int? findCurrentActiveStopIndex(
+  List<Map<String, dynamic>> stops, {
+  bool isRouteStarted = true,
+}) {
+  if (!isRouteStarted || stops.isEmpty) return null;
+
+  final List<int> orderedIndices = List<int>.generate(stops.length, (i) => i);
+  orderedIndices.sort((a, b) {
+    final int seqCmp = _stopSequenceOrder(stops[a], a)
+        .compareTo(_stopSequenceOrder(stops[b], b));
+    if (seqCmp != 0) return seqCmp;
+    return a.compareTo(b);
+  });
+
+  for (final int i in orderedIndices) {
+    if (!isTerminalStop(stops[i])) {
+      return i;
+    }
+  }
+  return null;
+}
+
+/// Synchronizes `isActive` and display `status` across a list of Last-Mile stops
+/// using the exact same rules as `_resolveLastMileStatus`.
+void syncActiveStopInList(
+  List<Map<String, dynamic>> stops, {
+  bool isRouteStarted = true,
+}) {
+  final int? activeIndex = findCurrentActiveStopIndex(
+    stops,
+    isRouteStarted: isRouteStarted,
+  );
+
+  for (int i = 0; i < stops.length; i++) {
+    final Map<String, dynamic> stop = stops[i];
+    if (isTerminalStop(stop)) {
+      stop['isActive'] = false;
+      continue;
+    }
+    if (!isRouteStarted) {
+      final bool isPickup =
+          stop['stopType']?.toString().toUpperCase() == 'PICKUP' ||
+              stop['isPickup'] == true;
+      stop['isActive'] = false;
+      stop['status'] = isPickup ? 'CHỜ XÁC NHẬN' : 'CHỜ QUÉT NHẬN';
+      continue;
+    }
+    if (i == activeIndex) {
+      stop['isActive'] = true;
+      stop['status'] = 'ĐANG THỰC HIỆN';
+    } else {
+      stop['isActive'] = false;
+      stop['status'] = 'TIẾP THEO';
+    }
+  }
+}
+
 _LastMileStatus _resolveLastMileStatus({
   required dynamic stopType,
   required String rawStopStatus,
@@ -727,102 +922,24 @@ _LastMileStatus _resolveLastMileStatus({
   bool isExpressReturnStop = false,
   bool isExpressHandoffStop = false,
 }) {
-  bool isCompleted = false;
-  String displayStatus = 'CHỜ THỰC HIỆN';
-  bool isActive = false;
+  final String normalizedType =
+      (stopType?.toString() ?? 'DELIVERY').trim().toUpperCase();
+  final String? terminalDisplay = _resolveLastMileTerminalDisplayStatus(
+    stopType: normalizedType,
+    rawStopStatus: rawStopStatus,
+    rawOrderStatus: rawOrderStatus,
+    isExpressReturnStop: isExpressReturnStop,
+    isExpressHandoffStop: isExpressHandoffStop,
+  );
 
-  // Last-mile Shipper logic
-  if (isExpressReturnStop) {
-    if (rawOrderStatus == 'CANCELLED') {
-      isCompleted = true;
-      displayStatus = 'ĐÃ HỦY';
-    } else if (isIncidentSkippedStop(rawStopStatus, rawOrderStatus)) {
-      isCompleted = true;
-      displayStatus = kIncidentStopDisplayStatus;
-    } else if (rawStopStatus == 'DEPARTED' &&
-        (rawOrderStatus == 'AT_HUB' || rawOrderStatus == 'READY_FOR_DISPATCH')) {
-      isCompleted = true;
-      displayStatus = 'ĐÃ HOÀN KHO';
-    } else if (rawStopStatus == 'COMPLETED' ||
-        rawStopStatus == 'DEPARTED' ||
-        rawOrderStatus == 'RETURNED') {
-      isCompleted = true;
-      displayStatus = 'ĐÃ HOÀN NGƯỜI GỬI';
-    }
-  } else if (isExpressHandoffStop) {
-    if (rawOrderStatus == 'CANCELLED') {
-      isCompleted = true;
-      displayStatus = 'ĐÃ HỦY';
-    } else if (isIncidentSkippedStop(rawStopStatus, rawOrderStatus)) {
-      isCompleted = true;
-      displayStatus = kIncidentStopDisplayStatus;
-    } else if (rawStopStatus == 'COMPLETED' || rawStopStatus == 'DEPARTED') {
-      isCompleted = true;
-      displayStatus = 'ĐÃ NHẬN BÀN GIAO';
-    }
-  } else if (stopType == 'PICKUP') {
-    if (rawOrderStatus == 'CANCELLED') {
-      isCompleted = true;
-      displayStatus = 'ĐÃ HỦY';
-      isActive = false;
-    } else if (rawStopStatus == 'FAILED' || rawOrderStatus == 'PICK_FAILED') {
-      isCompleted = true;
-      displayStatus = 'LẤY THẤT BẠI';
-      isActive = false;
-    } else if (isIncidentSkippedStop(rawStopStatus, rawOrderStatus)) {
-      isCompleted = true;
-      displayStatus = kIncidentStopDisplayStatus;
-      isActive = false;
-    } else {
-      isCompleted = (rawStopStatus == 'COMPLETED' ||
-          rawStopStatus == 'DEPARTED' ||
-          rawOrderStatus == 'PICKED_UP' ||
-          isPickupOrderHandedOver(rawOrderStatus));
-      if (isCompleted) {
-        displayStatus = 'ĐÃ LẤY HÀNG';
-        isActive = false;
-      }
-    }
-  } else {
-    if (rawOrderStatus == 'CANCELLED') {
-      isCompleted = true;
-      displayStatus = 'ĐÃ HỦY';
-      isActive = false;
-    } else if (rawStopStatus == 'FAILED' ||
-        rawOrderStatus == 'DELIVERY_FAILED' ||
-        rawOrderStatus == 'RETURNING' ||
-        rawOrderStatus == 'RETURNED') {
-      isCompleted = true;
-      displayStatus = 'GIAO THẤT BẠI';
-      isActive = false;
-    } else if (rawStopStatus == 'SKIPPED' && rawOrderStatus == 'PICK_FAILED') {
-      isCompleted = true;
-      displayStatus = 'ĐÃ BỎ QUA (LẤY THẤT BẠI)';
-      isActive = false;
-    } else if (isIncidentSkippedStop(rawStopStatus, rawOrderStatus)) {
-      isCompleted = true;
-      displayStatus = kIncidentStopDisplayStatus;
-      isActive = false;
-    } else if (rawStopStatus == 'DEPARTED' &&
-        (rawOrderStatus == 'AT_HUB' || rawOrderStatus == 'READY_FOR_DISPATCH')) {
-      isCompleted = true;
-      displayStatus = 'ĐÃ HOÀN KHO';
-      isActive = false;
-    } else {
-      isCompleted = (rawStopStatus == 'COMPLETED' ||
-          rawStopStatus == 'DEPARTED' ||
-          rawOrderStatus == 'DELIVERED' ||
-          rawOrderStatus == 'COMPLETED');
-      if (isCompleted) {
-        displayStatus = 'ĐÃ GIAO';
-        isActive = false;
-      }
-    }
-  }
+  bool isCompleted = terminalDisplay != null;
+  String displayStatus = terminalDisplay ?? 'CHỜ THỰC HIỆN';
+  bool isActive = false;
 
   if (!isCompleted) {
     if (!isRouteStarted) {
-      displayStatus = (stopType == 'PICKUP') ? 'CHỜ XÁC NHẬN' : 'CHỜ QUÉT NHẬN';
+      displayStatus =
+          (normalizedType == 'PICKUP') ? 'CHỜ XÁC NHẬN' : 'CHỜ QUÉT NHẬN';
       isActive = false;
     } else if (!foundActiveIncomplete) {
       displayStatus = 'ĐANG THỰC HIỆN';
@@ -941,8 +1058,39 @@ DriverRouteMapResult mapRouteToStops({
           (firstOrder?['service']?['serviceCode']?.toString() ?? '').trim().toUpperCase();
       final bool isExpressOrder = serviceCodeStr == 'EXPRESS';
 
-      final String customerName = firstOrder?['customer']?['fullName']?.toString() ?? '';
-      final String customerPhone = firstOrder?['customer']?['phone']?.toString() ?? '';
+      final String customerName = _firstNonEmptyString([
+            firstOrder?['senderName'],
+            stop['senderName'],
+            firstOrder?['customer']?['fullName'],
+            firstOrder?['customer']?['companyName'],
+          ]) ??
+          '';
+      final String customerPhone = _firstNonEmptyString([
+            firstOrder?['senderPhone'],
+            stop['senderPhone'],
+            firstOrder?['customer']?['phone'],
+          ]) ??
+          '';
+      final int stopSequence =
+          int.tryParse(stop['sequence']?.toString() ?? '') ?? (i + 1);
+      final String? resolvedContactName = isLinehaul
+          ? null
+          : _firstNonEmptyString([
+              stop['contactName'],
+              if (stopType == 'PICKUP' || isExpressReturnStop)
+                customerName
+              else if (!isExpressHandoffStop)
+                receiverName,
+            ]);
+      final String? resolvedContactPhone = isLinehaul
+          ? null
+          : _firstNonEmptyString([
+              stop['contactPhone'],
+              if (stopType == 'PICKUP' || isExpressReturnStop)
+                customerPhone
+              else if (!isExpressHandoffStop)
+                receiverPhone,
+            ]);
       final String displayPersonName = isExpressReturnStop
           ? (customerName.isNotEmpty
               ? (customerPhone.isNotEmpty ? '$customerName ($customerPhone)' : customerName)
@@ -995,11 +1143,19 @@ DriverRouteMapResult mapRouteToStops({
 
       mappedStops.add({
         'index': i + 1,
+        'sequence': stopSequence,
         'id': stop['id'] ?? '$i',
+        'facilityId': stop['facilityId'],
         'shipmentId': shipmentId,
         'orderId': orderId.isNotEmpty ? orderId : null,
         'orderCode': orderCode,
         'receiverName': displayPersonName,
+        'receiverNameRaw': receiverName,
+        'receiverPhone': receiverPhone,
+        'senderName': customerName,
+        'senderPhone': customerPhone,
+        'contactName': resolvedContactName,
+        'contactPhone': resolvedContactPhone,
         'serviceCode': serviceCodeStr,
         'isExpressOrder': isExpressOrder,
         'isExpressReturnToSender': isExpressReturnStop,
