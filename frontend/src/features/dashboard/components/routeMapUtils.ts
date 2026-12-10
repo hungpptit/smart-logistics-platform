@@ -7,6 +7,7 @@ export interface RouteStopOrderItem {
   customerName?: string;
   status: string;
   isCompleted: boolean;
+  addressSnapshot?: string | null;
 }
 
 export interface StopLocationGroup {
@@ -188,6 +189,7 @@ export function groupRouteStopsByLocation(
       customerName: getStopCustomerName(stop),
       status: String(stop?.status || 'PENDING'),
       isCompleted: isRouteStopCompleted(stop),
+      addressSnapshot: stop?.addressSnapshot ?? null,
     };
 
     const existing = groups.find((g) =>
@@ -325,13 +327,27 @@ export function buildRoutePathPlan(
     rawStops.every((s: any) => s?.stopType === 'PICKUP');
   const hasFailedDeliveryReturn =
     !isPurePickup &&
-    rawStops.some(
-      (s: any) =>
-        s?.stopType === 'DELIVERY' &&
-        !s?.facilityId &&
-        (String(s?.status || '').toUpperCase() === 'FAILED' ||
-          String(s?.order?.status || '').toUpperCase() === 'DELIVERY_FAILED')
-    );
+    rawStops.some((s: any) => {
+      if (s?.stopType !== 'DELIVERY' || Boolean(s?.facilityId)) return false;
+      const stStatus = String(s?.status || '').toUpperCase();
+      const ordStatus = String(s?.order?.status || '').toUpperCase();
+      if (isDirectExpress) {
+        const oid = String(
+          s?.orderId || s?.order?.id || s?.shipment?.shipmentPackages?.[0]?.package?.order?.id || ''
+        );
+        const hasReturnToSenderStop =
+          oid &&
+          rawStops.some(
+            (rs: any) =>
+              String(rs?.orderId || rs?.order?.id || '') === oid &&
+              String(rs?.addressSnapshot || '').trim().startsWith('[HOÀN TRẢ NGƯỜI GỬI]')
+          );
+        if (hasReturnToSenderStop) {
+          return stStatus === 'SKIPPED' && ordStatus !== 'CANCELLED';
+        }
+      }
+      return stStatus === 'FAILED' || ordStatus === 'DELIVERY_FAILED';
+    });
 
   const primaryFacility = resolveManagingFacility(route, rawStops, isPurePickup);
   const depotCoords = resolveFacilityAddressCoords(primaryFacility);
@@ -480,12 +496,17 @@ export function buildRoutePathPlan(
           ...groupedStops.map((g) => {
             const hasPickupStop = g.stops.some((s) => s.stopType === 'PICKUP');
             const hasDeliveryStop = g.stops.some((s) => s.stopType === 'DELIVERY');
+            const hasReturnToSender = g.stops.some((s) =>
+              String(s?.addressSnapshot || '').trim().startsWith('[HOÀN TRẢ NGƯỜI GỬI]')
+            );
             const prefix =
-              hasPickupStop && !hasDeliveryStop
-                ? 'Lấy'
-                : !hasPickupStop && hasDeliveryStop
-                  ? 'Giao'
-                  : 'Điểm';
+              hasReturnToSender && !hasPickupStop
+                ? 'Hoàn'
+                : hasPickupStop && !hasDeliveryStop
+                  ? 'Lấy'
+                  : !hasPickupStop && hasDeliveryStop
+                    ? 'Giao'
+                    : 'Điểm';
             return {
               kind: 'STOP' as const,
               pointIndex: g.pointIndex,

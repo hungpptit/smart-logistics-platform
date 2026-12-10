@@ -29,6 +29,7 @@ import {
   evaluateDeliveryReturnHandover,
   evaluatePickupRouteHandover,
   extractDirectExpressOrderIds,
+  isExpressReturnToSenderStop,
   isIncidentSkippedStop,
   isLastMileDeliveryStop,
   isLastMilePickupStop,
@@ -52,7 +53,11 @@ import { enqueueOrderRefundIfApplicable } from './payment/refund-queue.service';
 import {
   canReturnOrderFromDeliveryFailed,
   canStaffManualRefundOrder,
+  computeExpressReturnFeeBreakdown,
   computeRefundableShippingSummary,
+  EXPRESS_RETURN_STOP_PREFIX,
+  isExpressReturnToSenderAddressSnapshot,
+  isExpressServiceCode,
   MAX_MANDATORY_DELIVERY_ATTEMPTS,
   resolveManualRefundReasonCode,
 } from '../utils/delivery-recovery.util';
@@ -1582,8 +1587,12 @@ export class OrderService {
           },
         },
         routeStops: {
+          orderBy: { sequence: 'asc' },
           select: {
+            id: true,
+            status: true,
             stopType: true,
+            addressSnapshot: true,
             deliveryProof: {
               select: {
                 fileUrl: true,
@@ -1591,11 +1600,21 @@ export class OrderService {
             },
             route: {
               select: {
+                id: true,
+                routeCode: true,
+                status: true,
                 driverVehicleAssignment: {
                   select: {
                     driver: {
                       select: {
+                        id: true,
                         fullName: true,
+                        phone: true,
+                      },
+                    },
+                    vehicle: {
+                      select: {
+                        plateNumber: true,
                       },
                     },
                   },
@@ -1670,9 +1689,52 @@ export class OrderService {
       console.warn('⚠️ [OrderService] Không thể dựng routeChecklist:', err);
     }
 
+    let activeExpressDriver: {
+      driverId?: string | null;
+      driverName: string;
+      driverPhone?: string | null;
+      vehiclePlate?: string | null;
+      routeCode?: string | null;
+      routeStatus?: string | null;
+      isReturnToSenderStop?: boolean;
+    } | null = null;
+
+    const isExpressDetail = isExpressServiceCode(order.service?.serviceCode);
+    if (isExpressDetail) {
+      const activeStops = Array.isArray(order.routeStops) ? order.routeStops : [];
+      const activeStop = [...activeStops]
+        .reverse()
+        .find(
+          (st: any) =>
+            st?.status !== RouteStopStatus.FAILED &&
+            st?.status !== RouteStopStatus.SKIPPED &&
+            st?.route &&
+            (st.route.status === RouteStatus.PLANNED ||
+              st.route.status === RouteStatus.ASSIGNED ||
+              st.route.status === RouteStatus.IN_PROGRESS)
+        );
+      const drv = activeStop?.route?.driverVehicleAssignment?.driver;
+      const veh = activeStop?.route?.driverVehicleAssignment?.vehicle;
+      if (activeStop && drv?.fullName) {
+        activeExpressDriver = {
+          driverId: drv.id || null,
+          driverName: drv.fullName,
+          driverPhone: drv.phone || null,
+          vehiclePlate: veh?.plateNumber || null,
+          routeCode: activeStop.route?.routeCode || null,
+          routeStatus: activeStop.route?.status || null,
+          isReturnToSenderStop: isExpressReturnToSenderAddressSnapshot(activeStop.addressSnapshot),
+        };
+      }
+    }
+
     return {
       ...this.formatOrderWithSenderInfo(order),
       routeChecklist,
+      activeExpressDriver,
+      expressReturnFeeBreakdown: isExpressDetail
+        ? computeExpressReturnFeeBreakdown(order.payment)
+        : null,
     };
   }
 
@@ -1687,6 +1749,7 @@ export class OrderService {
         : { orderCode: idOrCode },
       include: {
         payment: true,
+        service: { select: { serviceCode: true } },
         package: {
           select: { id: true, currentFacilityId: true },
         },
@@ -1740,7 +1803,8 @@ export class OrderService {
           ? RouteStopType.PICKUP
           : dto.status === OrderStatus.OUT_FOR_DELIVERY ||
               dto.status === OrderStatus.DELIVERED ||
-              dto.status === OrderStatus.DELIVERY_FAILED
+              dto.status === OrderStatus.DELIVERY_FAILED ||
+              dto.status === OrderStatus.RETURNED
             ? RouteStopType.DELIVERY
             : undefined;
 
@@ -1755,6 +1819,42 @@ export class OrderService {
           'Bạn không phải tài xế đang được phân công cho chặng xử lý của đơn hàng này'
         );
       }
+
+      if (dto.status === OrderStatus.RETURNED) {
+        if (!isExpressServiceCode(order.service?.serviceCode) || order.status !== OrderStatus.RETURNING) {
+          throw new ForbiddenException(
+            'Chỉ tài xế Hỏa tốc đang hoàn trả trực tiếp về Người gửi mới có quyền xác nhận RETURNED'
+          );
+        }
+        const activeReturnStop = await prisma.routeStop.findFirst({
+          where: {
+            orderId: order.id,
+            stopType: RouteStopType.DELIVERY,
+            facilityId: null,
+            status: { in: [RouteStopStatus.PENDING, RouteStopStatus.ARRIVED] },
+            addressSnapshot: { startsWith: EXPRESS_RETURN_STOP_PREFIX },
+            route: {
+              status: RouteStatus.IN_PROGRESS,
+              driverVehicleAssignment: { driverId: driverStaff.id },
+            },
+          },
+          select: { id: true },
+        });
+        if (!activeReturnStop) {
+          throw new ForbiddenException(
+            'Không tìm thấy điểm hoàn trả Người gửi đang mở trên chuyến Hỏa tốc của bạn'
+          );
+        }
+        if (
+          dto.actualCodCollected !== undefined &&
+          dto.actualCodCollected !== null &&
+          Number(dto.actualCodCollected) > 0
+        ) {
+          throw new BadRequestException(
+            'Tuyệt đối không thu tiền COD tại điểm hoàn trả Người gửi!'
+          );
+        }
+      }
       callerDriverStaffId = driverStaff.id;
     }
 
@@ -1768,6 +1868,24 @@ export class OrderService {
         order.status === OrderStatus.DELIVERY_FAILED ||
         order.status === OrderStatus.RETURNING
       ) {
+        if (isExpressServiceCode(order.service?.serviceCode) && dto.status === OrderStatus.AT_HUB) {
+          const liveExpressReturnStop = await prisma.routeStop.findFirst({
+            where: {
+              orderId: order.id,
+              stopType: RouteStopType.DELIVERY,
+              facilityId: null,
+              status: { in: [RouteStopStatus.PENDING, RouteStopStatus.ARRIVED] },
+              addressSnapshot: { startsWith: EXPRESS_RETURN_STOP_PREFIX },
+              route: { status: RouteStatus.IN_PROGRESS },
+            },
+            select: { id: true },
+          });
+          if (liveExpressReturnStop) {
+            throw new BadRequestException(
+              `Đơn Hỏa tốc [${order.orderCode}] đang trên lộ trình tài xế hoàn trả trực tiếp về Người gửi, không thể đẩy vào giao lại theo ca kho (AT_HUB).`
+            );
+          }
+        }
         const physicalFacilityId =
           order.package?.currentFacilityId ?? order.destinationFacilityId;
         if (
@@ -1980,7 +2098,10 @@ export class OrderService {
       if (
         freshOrder.status === OrderStatus.DELIVERY_FAILED &&
         (dto.status === OrderStatus.RETURNING || dto.status === OrderStatus.RETURNED) &&
-        !canReturnOrderFromDeliveryFailed(freshOrder.deliveryFailedCount)
+        !canReturnOrderFromDeliveryFailed(
+          freshOrder.deliveryFailedCount,
+          freshOrder.service?.serviceCode
+        )
       ) {
         throw new BadRequestException(
           `Đơn hàng [${freshOrder.orderCode}] mới giao thất bại ${freshOrder.deliveryFailedCount}/${MAX_MANDATORY_DELIVERY_ATTEMPTS} lần. Bắt buộc cho đi giao lại đủ 2 lần (tổng ${MAX_MANDATORY_DELIVERY_ATTEMPTS} lần thất bại) mới được phép chuyển hoàn.`
@@ -2437,6 +2558,181 @@ export class OrderService {
         }
       }
 
+      // Hook RETURNED cho đơn Hỏa tốc hoàn trả trực tiếp Người gửi:
+      // Thu phần cước chiều đi chưa thu (100% nếu trước đó RECEIVER/chưa trả) + 70% phí hoàn về tách riêng vào cụm expressReturn*
+      if (dto.status === OrderStatus.RETURNED && isExpressOrder) {
+        if (
+          dto.actualCodCollected !== undefined &&
+          dto.actualCodCollected !== null &&
+          Number(dto.actualCodCollected) > 0
+        ) {
+          throw new BadRequestException(
+            'Tuyệt đối không thu tiền COD tại điểm hoàn trả Người gửi!'
+          );
+        }
+
+        if (freshOrder.payment) {
+          const freshPayment = freshOrder.payment;
+          const returnBreakdown = computeExpressReturnFeeBreakdown(freshPayment);
+          const expectedTotalCash = returnBreakdown.totalReturnCashToCollect;
+
+          if (expectedTotalCash > 0) {
+            await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${freshPayment.id}))`;
+
+            const rawInputTotal =
+              dto.actualExpressReturnCollected !== undefined &&
+              dto.actualExpressReturnCollected !== null &&
+              dto.actualShippingCollected !== undefined &&
+              dto.actualShippingCollected !== null &&
+              Number(dto.actualExpressReturnCollected) < expectedTotalCash &&
+              Number(dto.actualExpressReturnCollected) + Number(dto.actualShippingCollected) >=
+                expectedTotalCash
+                ? Number(dto.actualExpressReturnCollected) + Number(dto.actualShippingCollected)
+                : (dto.actualExpressReturnCollected ??
+                  dto.actualShippingCollected ??
+                  expectedTotalCash);
+            const roundedCollected = Math.round(Number(rawInputTotal));
+            if (Number.isNaN(roundedCollected) || roundedCollected < expectedTotalCash) {
+              throw new BadRequestException(
+                `Cần thu đủ ${expectedTotalCash.toLocaleString('vi-VN')} đ tiền cước khi hoàn trả đơn Hỏa tốc cho Người gửi.`
+              );
+            }
+
+            const nowReturn = new Date();
+            const collectorId =
+              callerDriverStaffId ??
+              (await getActiveAssignedDriverId(tx, freshOrder.id, RouteStopType.DELIVERY)) ??
+              undefined;
+            const outboundPart = returnBreakdown.outboundUnpaidToCollect;
+            const returnPart = Math.max(
+              0,
+              roundedCollected - outboundPart > 0
+                ? roundedCollected - outboundPart
+                : returnBreakdown.expressReturnUnpaidToCollect
+            );
+
+            const updateReturnPaymentData: Prisma.OrderPaymentUncheckedUpdateManyInput = {
+              version: { increment: 1 },
+              ...(freshPayment.codCollectionStatus === CodCollectionStatus.PENDING_COLLECTION
+                ? { codCollectionStatus: CodCollectionStatus.NOT_APPLICABLE }
+                : {}),
+            };
+
+            if (outboundPart > 0) {
+              updateReturnPaymentData.actualShippingCollected = new Prisma.Decimal(outboundPart);
+              updateReturnPaymentData.shippingCollectedAt = nowReturn;
+              updateReturnPaymentData.shippingCollectionStatus = CodCollectionStatus.COLLECTED;
+              updateReturnPaymentData.shippingCollectionSource = CashCollectionSource.DRIVER_INPUT;
+              updateReturnPaymentData.shippingCollectionNote =
+                dto.expressReturnCollectionNote?.trim() ||
+                dto.shippingCollectionNote?.trim() ||
+                'Thu cước chiều đi (100%) từ Người gửi khi hoàn trả Hỏa tốc';
+              if (freshPayment.feePayer === 'RECEIVER') {
+                updateReturnPaymentData.feePayer = 'SENDER';
+                updateReturnPaymentData.shippingPaymentTiming = ShippingPaymentTiming.ON_PICKUP;
+              }
+              if (collectorId) {
+                updateReturnPaymentData.shippingCollectedByDriverId = collectorId;
+              }
+            }
+
+            if (returnBreakdown.expressReturnShippingFee > 0) {
+              updateReturnPaymentData.expressReturnShippingFee = new Prisma.Decimal(
+                returnBreakdown.expressReturnShippingFee
+              );
+            }
+
+            if (returnPart > 0) {
+              updateReturnPaymentData.expressReturnShippingCollected = new Prisma.Decimal(returnPart);
+              updateReturnPaymentData.expressReturnCollectedAt = nowReturn;
+              updateReturnPaymentData.expressReturnCollectionStatus = CodCollectionStatus.COLLECTED;
+              if (collectorId) {
+                updateReturnPaymentData.expressReturnCollectedByDriverId = collectorId;
+              }
+            }
+
+            const resReturnPay = await tx.orderPayment.updateMany({
+              where: {
+                id: freshPayment.id,
+                version: freshPayment.version,
+              },
+              data: updateReturnPaymentData,
+            });
+            if (resReturnPay.count !== 1) {
+              throw new ConflictException(
+                'Xung đột dữ liệu khi ghi nhận cước hoàn Hỏa tốc. Vui lòng thử lại.'
+              );
+            }
+          }
+        }
+
+        // Chỉ đóng đúng Stop [HOÀN TRẢ NGƯỜI GỬI] trên chuyến đang chạy
+        const returnStops = await tx.routeStop.findMany({
+          where: {
+            orderId: order.id,
+            stopType: RouteStopType.DELIVERY,
+            facilityId: null,
+            addressSnapshot: { startsWith: EXPRESS_RETURN_STOP_PREFIX },
+            status: { notIn: [RouteStopStatus.FAILED, RouteStopStatus.SKIPPED, RouteStopStatus.DEPARTED] },
+            route: {
+              status: { notIn: [RouteStatus.COMPLETED, RouteStatus.CANCELLED] },
+              ...(callerDriverStaffId
+                ? { driverVehicleAssignment: { driverId: callerDriverStaffId } }
+                : {}),
+            },
+          },
+          select: { id: true, routeId: true },
+        });
+
+        if (returnStops.length > 0) {
+          const returnStopIds = returnStops.map((s) => s.id);
+          await tx.routeStop.updateMany({
+            where: { id: { in: returnStopIds } },
+            data: { status: RouteStopStatus.DEPARTED },
+          });
+
+          const hasLocationProofReturn =
+            dto.verifiedLatitude !== undefined || dto.verifiedLongitude !== undefined;
+          if (dto.fileUrl || hasLocationProofReturn) {
+            for (const rs of returnStops) {
+              await tx.deliveryProof.upsert({
+                where: { routeStopId: rs.id },
+                update: {
+                  deliveryResult: DeliveryResult.SUCCESS,
+                  actualCodCollected: new Prisma.Decimal(0),
+                  fileUrl: dto.fileUrl || undefined,
+                  verifiedLatitude: dto.verifiedLatitude ?? undefined,
+                  verifiedLongitude: dto.verifiedLongitude ?? undefined,
+                },
+                create: {
+                  routeStopId: rs.id,
+                  deliveryResult: DeliveryResult.SUCCESS,
+                  actualCodCollected: new Prisma.Decimal(0),
+                  fileUrl: dto.fileUrl || null,
+                  verifiedLatitude: dto.verifiedLatitude ?? null,
+                  verifiedLongitude: dto.verifiedLongitude ?? null,
+                },
+              });
+            }
+          }
+
+          const returnRouteIds = Array.from(new Set(returnStops.map((s) => s.routeId)));
+          for (const rid of returnRouteIds) {
+            const nextPending = await tx.routeStop.findFirst({
+              where: { routeId: rid, status: RouteStopStatus.PENDING },
+              orderBy: { sequence: 'asc' },
+              select: { id: true },
+            });
+            if (nextPending) {
+              await tx.routeStop.update({
+                where: { id: nextPending.id },
+                data: { status: RouteStopStatus.ARRIVED },
+              });
+            }
+          }
+        }
+      }
+
       // If order is completed/picked up/delivered, update linked RouteStops and check if Route is completed
       if (['PICKED_UP', 'DELIVERED', 'COMPLETED', 'ARRIVED_ORIGIN_FACILITY'].includes(dto.status)) {
         const expectedSuccessStopType =
@@ -2650,8 +2946,126 @@ export class OrderService {
             },
           });
 
-          // Cô lập Hỏa tốc: nếu lấy hàng thất bại (PICK_FAILED) tại Stop 1, tự động đóng SKIPPED cho Stop 2 (DELIVERY) trên cùng chuyến
-          if (dto.status === 'PICK_FAILED') {
+          // Cô lập Hỏa tốc (Point-to-Point Direct Return):
+          // Khi giao thất bại (DELIVERY_FAILED) ở Stop 2 trên chuyến Hỏa tốc đang chạy:
+          // - Không hoàn kho 3 lần như đơn thường
+          // - Tự động chuyển sang RETURNING + sinh ngay Stop #3 [HOÀN TRẢ NGƯỜI GỬI] trên chính chuyến đó
+          // - Tính 70% phí ship gốc vào expressReturnShippingFee; nếu trước đó RECEIVER trả -> chuyển nghĩa vụ sang SENDER
+          if (dto.status === 'DELIVERY_FAILED' && isExpressOrder) {
+            const existingReturnStop = await tx.routeStop.findFirst({
+              where: {
+                orderId: order.id,
+                stopType: RouteStopType.DELIVERY,
+                facilityId: null,
+                addressSnapshot: { startsWith: EXPRESS_RETURN_STOP_PREFIX },
+                status: { notIn: [RouteStopStatus.FAILED, RouteStopStatus.SKIPPED] },
+                route: { status: { in: [RouteStatus.IN_PROGRESS, RouteStatus.ASSIGNED] } },
+              },
+              select: { id: true },
+            });
+
+            if (!existingReturnStop && linkedStops.length > 0) {
+              const targetRouteId = linkedStops[0].routeId;
+              const failedStopDetail = await tx.routeStop.findUnique({
+                where: { id: linkedStops[0].id },
+                select: { shipmentId: true },
+              });
+              const maxSeqRes = await tx.routeStop.aggregate({
+                where: { routeId: targetRouteId },
+                _max: { sequence: true },
+              });
+              const nextSequence = (maxSeqRes._max.sequence || 0) + 1;
+              const otherOpenStop = await tx.routeStop.findFirst({
+                where: {
+                  routeId: targetRouteId,
+                  status: { in: [RouteStopStatus.PENDING, RouteStopStatus.ARRIVED] },
+                },
+                select: { id: true },
+              });
+
+              await tx.routeStop.create({
+                data: {
+                  routeId: targetRouteId,
+                  shipmentId: failedStopDetail?.shipmentId ?? null,
+                  orderId: freshOrder.id,
+                  stopType: RouteStopType.DELIVERY,
+                  sequence: nextSequence,
+                  addressSnapshot: `${EXPRESS_RETURN_STOP_PREFIX} ${
+                    freshOrder.pickupAddressText || 'Địa chỉ Người gửi'
+                  }`,
+                  latitude: freshOrder.pickupLatitude ?? null,
+                  longitude: freshOrder.pickupLongitude ?? null,
+                  status: otherOpenStop ? RouteStopStatus.PENDING : RouteStopStatus.ARRIVED,
+                },
+              });
+
+              await tx.route.update({
+                where: { id: targetRouteId },
+                data: { totalStops: { increment: 1 } },
+              });
+
+              updatedOrder = await tx.order.update({
+                where: { id: freshOrder.id },
+                data: {
+                  status: OrderStatus.RETURNING,
+                  updatedBy: userId,
+                },
+              });
+
+              await tx.orderStatusHistory.create({
+                data: {
+                  orderId: freshOrder.id,
+                  status: OrderStatus.RETURNING,
+                  changedByUserId: userId,
+                  reason:
+                    'Người nhận không nhận đơn Hỏa tốc — tài xế đang mang hàng quay đầu trả trực tiếp về Người gửi (phí hoàn 70% cước gốc)',
+                },
+              });
+
+              if (freshOrder.payment) {
+                const pay = freshOrder.payment;
+                const returnBreakdown = computeExpressReturnFeeBreakdown(pay);
+                const returnFee = returnBreakdown.expressReturnShippingFee;
+                const wasReceiverPayer = pay.feePayer === 'RECEIVER';
+
+                await tx.orderPayment.update({
+                  where: { id: pay.id },
+                  data: {
+                    expressReturnShippingFee: new Prisma.Decimal(returnFee),
+                    expressReturnCollectionStatus:
+                      returnFee > 0 ? CodCollectionStatus.PENDING_COLLECTION : CodCollectionStatus.NOT_APPLICABLE,
+                    ...(pay.codCollectionStatus === CodCollectionStatus.PENDING_COLLECTION
+                      ? { codCollectionStatus: CodCollectionStatus.NOT_APPLICABLE }
+                      : {}),
+                    ...(wasReceiverPayer
+                      ? {
+                          feePayer: 'SENDER',
+                          shippingPaymentTiming: ShippingPaymentTiming.ON_PICKUP,
+                        }
+                      : {}),
+                    version: { increment: 1 },
+                  },
+                });
+
+                if (wasReceiverPayer) {
+                  await tx.orderPaymentAudit.create({
+                    data: {
+                      orderPaymentId: pay.id,
+                      field: 'feePayer',
+                      oldValue: 'RECEIVER',
+                      newValue: 'SENDER',
+                      changedByUserId: userId,
+                      reason: `Đơn Hỏa tốc hoàn trả trực tiếp Người gửi — chuyển nghĩa vụ 100% cước chiều đi (${returnBreakdown.outboundShippingTotal.toLocaleString('vi-VN')} đ) + 70% cước hoàn (${returnFee.toLocaleString('vi-VN')} đ) sang Người gửi`,
+                    },
+                  });
+                }
+              }
+            }
+          }
+
+          // Cô lập Hỏa tốc: nếu lấy hàng thất bại (PICK_FAILED) tại Stop 1,
+          // tự động đóng SKIPPED cho Stop 2 (DELIVERY) trên cùng chuyến và giải phóng Shipment/ShipmentPackage
+          if (dto.status === 'PICK_FAILED' && isExpressOrder) {
             const failedRouteIds = Array.from(new Set(linkedStops.map((s) => s.routeId)));
             await tx.routeStop.updateMany({
               where: {
@@ -2663,6 +3077,37 @@ export class OrderService {
               },
               data: { status: RouteStopStatus.SKIPPED },
             });
+
+            const failedStopShipments = await tx.routeStop.findMany({
+              where: { id: { in: stopIds } },
+              select: { shipmentId: true },
+            });
+            const shipmentIdsToCancel = Array.from(
+              new Set(
+                failedStopShipments
+                  .map((s) => s.shipmentId)
+                  .filter((id): id is string => Boolean(id))
+              )
+            );
+            for (const shpId of shipmentIdsToCancel) {
+              const otherActiveStop = await tx.routeStop.findFirst({
+                where: {
+                  shipmentId: shpId,
+                  orderId: { not: order.id },
+                  status: { notIn: [RouteStopStatus.FAILED, RouteStopStatus.SKIPPED] },
+                },
+                select: { id: true },
+              });
+              if (!otherActiveStop) {
+                await tx.shipment.update({
+                  where: { id: shpId },
+                  data: { status: ShipmentStatus.CANCELLED },
+                });
+                await tx.shipmentPackage.deleteMany({
+                  where: { shipmentId: shpId },
+                });
+              }
+            }
           }
         }
       } else if (dto.status === OrderStatus.CANCELLED) {
@@ -2681,11 +3126,13 @@ export class OrderService {
       }
 
       // Hook hàng đợi hoàn tiền Admin sau CANCELLED / DELIVERY_FAILED / RETURNED (Phase A.3)
-      if (
+      // Cô lập Hỏa tốc: khi đơn Hỏa tốc đã chạy giao thất bại -> trả về Người gửi (DELIVERY_FAILED / RETURNED),
+      // KHÔNG đưa vào hàng đợi hoàn cước chiều đi vì Người gửi phải thanh toán chiều đi + 70% chiều hoàn.
+      const shouldEnqueueRefund =
         dto.status === OrderStatus.CANCELLED ||
-        dto.status === OrderStatus.DELIVERY_FAILED ||
-        dto.status === OrderStatus.RETURNED
-      ) {
+        (!isExpressOrder &&
+          (dto.status === OrderStatus.DELIVERY_FAILED || dto.status === OrderStatus.RETURNED));
+      if (shouldEnqueueRefund) {
         await enqueueOrderRefundIfApplicable(tx, {
           orderId: freshOrder.id,
           orderCode: freshOrder.orderCode,
@@ -2729,6 +3176,7 @@ export class OrderService {
       (dto.status === OrderStatus.PICK_FAILED ||
         dto.status === OrderStatus.DELIVERY_FAILED ||
         dto.status === OrderStatus.PICKED_UP ||
+        dto.status === OrderStatus.RETURNED ||
         dto.status === OrderStatus.CANCELLED)
     ) {
       getTrackingGateway()?.broadcastRoutesUpdated();
@@ -2794,6 +3242,7 @@ export class OrderService {
       const freshOrder = await tx.order.findUniqueOrThrow({
         where: { id: order.id },
         include: {
+          service: { select: { serviceCode: true } },
           payment: {
             include: {
               transactions: {
@@ -2807,6 +3256,7 @@ export class OrderService {
       const eligibility = canStaffManualRefundOrder({
         orderStatus: freshOrder.status,
         deliveryFailedCount: freshOrder.deliveryFailedCount,
+        serviceCode: freshOrder.service?.serviceCode,
       });
       if (!eligibility.allowed) {
         throw new BadRequestException(eligibility.reason || 'Đơn hàng chưa đủ điều kiện hoàn tiền');
@@ -3214,6 +3664,7 @@ export class OrderService {
       status: OrderStatus;
       pickupType: string;
       originFacilityId: string | null;
+      service?: { serviceCode?: string | null } | null;
     },
     expectedRouteRef?: string,
     targetZoneFacilityId?: string | null,
@@ -3262,6 +3713,16 @@ export class OrderService {
                 },
               },
             },
+            stops: {
+              select: {
+                id: true,
+                orderId: true,
+                stopType: true,
+                facilityId: true,
+                status: true,
+                addressSnapshot: true,
+              },
+            },
           },
         },
       },
@@ -3270,7 +3731,16 @@ export class OrderService {
     const pendingReturnDeliveryStops = activeReturnDeliveryStops.filter(
       (s) =>
         (s.status === RouteStopStatus.FAILED &&
-          (order.status === OrderStatus.DELIVERY_FAILED || order.status === OrderStatus.RETURNING)) ||
+          (order.status === OrderStatus.DELIVERY_FAILED || order.status === OrderStatus.RETURNING) &&
+          !(
+            isExpressServiceCode(order.service?.serviceCode) &&
+            s.route.stops?.some(
+              (rs: any) =>
+                isExpressReturnToSenderStop(rs) &&
+                rs.status !== RouteStopStatus.FAILED &&
+                rs.status !== RouteStopStatus.SKIPPED
+            )
+          )) ||
         isIncidentSkippedStop(s.status, order.status)
     );
 
@@ -3303,6 +3773,7 @@ export class OrderService {
               stopType: true,
               status: true,
               facilityId: true,
+              addressSnapshot: true,
               shipment: {
                 select: {
                   shipmentPackages: {
@@ -3346,11 +3817,31 @@ export class OrderService {
             s.stopType === 'DELIVERY' &&
             !s.facilityId &&
             s.orderId === order.id &&
-            (s.status === RouteStopStatus.FAILED ||
-              isIncidentSkippedStop(s.status, order.status) ||
-              order.status === OrderStatus.DELIVERY_FAILED ||
-              order.status === OrderStatus.RETURNING)
+            (isIncidentSkippedStop(s.status, order.status) ||
+              (!targetRoute.stops.some(
+                (rs) =>
+                  rs.orderId === order.id &&
+                  isExpressReturnToSenderStop(rs) &&
+                  (rs.status === RouteStopStatus.PENDING || rs.status === RouteStopStatus.ARRIVED)
+              ) &&
+                (s.status === RouteStopStatus.FAILED ||
+                  order.status === OrderStatus.DELIVERY_FAILED ||
+                  order.status === OrderStatus.RETURNING)))
         );
+
+      if (
+        directExpressIdsOnTarget.has(order.id) &&
+        targetRoute.stops.some(
+          (rs) =>
+            rs.orderId === order.id &&
+            isExpressReturnToSenderStop(rs) &&
+            (rs.status === RouteStopStatus.PENDING || rs.status === RouteStopStatus.ARRIVED)
+        )
+      ) {
+        throw new BadRequestException(
+          `Đơn Hỏa tốc [${order.orderCode}] đang trên lộ trình tài xế hoàn trả trực tiếp về Người gửi, KHÔNG quét nhập kho hoàn!`
+        );
+      }
 
       const isDeliveryRouteSession =
         (targetRoute.stops.some((s) => isLastMileDeliveryStop(s as any)) &&
@@ -3358,13 +3849,21 @@ export class OrderService {
         isDirectExpressDeliveryReturnSession;
 
       if (isDeliveryRouteSession) {
-        const matchingDeliveryStop = targetRoute.stops.find((s) => {
-          if (s.stopType !== 'DELIVERY' || s.facilityId) return false;
-          if (s.orderId === order.id) return true;
-          return Boolean(
-            s.shipment?.shipmentPackages?.some((sp) => sp.package?.orderId === order.id)
-          );
-        });
+        const matchingDeliveryStop =
+          targetRoute.stops.find((s) => {
+            if (s.stopType !== 'DELIVERY' || s.facilityId) return false;
+            const belongsToOrder =
+              s.orderId === order.id ||
+              Boolean(s.shipment?.shipmentPackages?.some((sp) => sp.package?.orderId === order.id));
+            return belongsToOrder && isIncidentSkippedStop(s.status, order.status);
+          }) ||
+          targetRoute.stops.find((s) => {
+            if (s.stopType !== 'DELIVERY' || s.facilityId) return false;
+            if (s.orderId === order.id) return true;
+            return Boolean(
+              s.shipment?.shipmentPackages?.some((sp) => sp.package?.orderId === order.id)
+            );
+          });
 
         if (!matchingDeliveryStop) {
           if (primaryFailedDeliveryStop && primaryFailedDeliveryStop.route.id !== targetRoute.id) {
@@ -3509,6 +4008,16 @@ export class OrderService {
                 driver: {
                   select: { fullName: true, employeeCode: true },
                 },
+              },
+            },
+            stops: {
+              select: {
+                id: true,
+                orderId: true,
+                stopType: true,
+                facilityId: true,
+                status: true,
+                addressSnapshot: true,
               },
             },
           },

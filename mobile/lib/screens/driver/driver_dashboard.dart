@@ -952,7 +952,14 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
           } else {
             stop['status'] = 'GIAO THẤT BẠI';
             stop['orderStatus'] = 'DELIVERY_FAILED';
-            if (!_isLinehaulDriverProfile &&
+            if (_isDirectExpressRoute) {
+              if (_activeRouteId != null) {
+                final progress = computeDeliveryReturnProgress(_driverStops);
+                _awaitingHandoverRouteId =
+                    progress.allReturned ? null : _activeRouteId;
+              }
+              unawaited(_initSocketAndFetchRoutes(force: true));
+            } else if (!_isLinehaulDriverProfile &&
                 !_isLinehaulRoute &&
                 _activeRouteId != null) {
               _awaitingHandoverRouteId = _activeRouteId;
@@ -1102,7 +1109,9 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
         stop: stop,
         activeStops: _driverStops,
       );
-      stop['status'] = isPickupStop ? 'ĐÃ LẤY HÀNG' : 'ĐÃ GIAO';
+      stop['status'] = isPickupStop
+          ? 'ĐÃ LẤY HÀNG'
+          : (nextStatus == 'RETURNED' ? 'ĐÃ HOÀN NGƯỜI GỬI' : 'ĐÃ GIAO');
       stop['orderStatus'] = nextStatus;
       stop['isActive'] = false;
       if (isPickupStop &&
@@ -1178,17 +1187,23 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
 
     // Luồng Shipper Chặng Cuối (Last-Mile)
     final orderCode = stop['orderCode'];
-    final bool isPickupStop = stop['isPickup'] == true ||
-        stop['stopType'] == 'PICKUP' ||
-        stop['title']?.toString().toLowerCase().contains('lay hang') == true ||
-        stop['status'] == 'PICKING' ||
-        stop['status'] == 'READY_FOR_PICKUP' ||
-        stop['status'] == 'PICKUP_ASSIGNED';
+    final bool isExpressReturnStop = stop['isExpressReturnToSender'] == true;
+    final bool isPickupStop = !isExpressReturnStop &&
+        (stop['isPickup'] == true ||
+            stop['stopType'] == 'PICKUP' ||
+            stop['title']?.toString().toLowerCase().contains('lay hang') == true ||
+            stop['status'] == 'PICKING' ||
+            stop['status'] == 'READY_FOR_PICKUP' ||
+            stop['status'] == 'PICKUP_ASSIGNED');
 
-    final String nextStatus = isPickupStop ? 'PICKED_UP' : 'DELIVERED';
+    final String nextStatus = isPickupStop
+        ? 'PICKED_UP'
+        : (isExpressReturnStop ? 'RETURNED' : 'DELIVERED');
     String reason = isPickupStop
         ? 'Shipper đã xác nhận lấy hàng từ người gửi thành công'
-        : 'Shipper đã hoàn thành giao hàng cho người nhận';
+        : (isExpressReturnStop
+            ? 'Shipper Hỏa tốc đã hoàn trả kiện hàng tận tay cho Người gửi'
+            : 'Shipper đã hoàn thành giao hàng cho người nhận');
 
     // Kiểm tra khoảng cách GPS với điểm lấy/giao (ngưỡng 100m) cho luồng Last-Mile
     final bool hasReadyGps = await _ensureFreshGpsBeforeStopCheck();
@@ -1279,12 +1294,76 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
     String? codCollectionNote;
     double? actualShippingCollected;
     String? shippingCollectionNote;
+    double? actualExpressReturnCollected;
+    String? expressReturnCollectionNote;
     String? requestId;
 
     if (AppFeatureFlags.enableMobileDriverCashCollection &&
         orderCode != null &&
         orderCode.toString().isNotEmpty) {
-      if (isPickupStop &&
+      if (isExpressReturnStop) {
+        final double expectedReturnCash =
+            (stop['totalExpressReturnToCollect'] as num? ?? 0).toDouble();
+        final double outboundUnpaid =
+            (stop['outboundUnpaidAtReturn'] as num? ?? 0).toDouble();
+        final double return70 =
+            (stop['expressReturnShippingFee'] as num? ?? 0).toDouble();
+        if (expectedReturnCash > 0) {
+          final bool? confirmedCash = await showDialog<bool>(
+            context: context,
+            barrierDismissible: false,
+            builder: (dialogCtx) => AlertDialog(
+              title: const Text(
+                'Thu cước hoàn trả Hỏa tốc',
+                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+              ),
+              content: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('Đơn hàng: $orderCode'),
+                  const SizedBox(height: 8),
+                  if (outboundUnpaid > 0)
+                    Text('• Cước chiều đi chưa thu (100%): ${_formatCurrency(outboundUnpaid)}'),
+                  if (return70 > 0)
+                    Text('• Phí hoàn Hỏa tốc (70%): ${_formatCurrency(return70)}'),
+                  const Divider(height: 16),
+                  Text(
+                    'Tổng cần thu tiền mặt từ Người gửi: ${_formatCurrency(expectedReturnCash)}',
+                    style: const TextStyle(
+                      fontWeight: FontWeight.w800,
+                      color: Color(0xFF166534),
+                    ),
+                  ),
+                ],
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(dialogCtx, false),
+                  child: const Text('Hủy'),
+                ),
+                ElevatedButton(
+                  onPressed: () => Navigator.pop(dialogCtx, true),
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: const Color(0xFF166534),
+                    foregroundColor: Colors.white,
+                  ),
+                  child: const Text('Đã thu đủ tiền mặt'),
+                ),
+              ],
+            ),
+          );
+          if (confirmedCash != true) {
+            _discardPendingStopDraft(stop);
+            return;
+          }
+          if (!mounted) return;
+          actualExpressReturnCollected = expectedReturnCash;
+          expressReturnCollectionNote =
+              'Tài xế Hỏa tốc đã thu đủ tiền mặt cước hoàn (${_formatCurrency(expectedReturnCash)}) từ Người gửi';
+          requestId = buildDriverStatusRequestId(orderCode.toString(), 'RETURNED');
+        }
+      } else if (isPickupStop &&
           stop['requiresPickupCashCollection'] == true &&
           !shouldSkipPickupPaymentDialogOnCrashRecovery(stop) &&
           stop['isPickupOnlineSettled'] != true) {
@@ -1367,6 +1446,8 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
         codCollectionNote: codCollectionNote,
         actualShippingCollected: actualShippingCollected,
         shippingCollectionNote: shippingCollectionNote,
+        actualExpressReturnCollected: actualExpressReturnCollected,
+        expressReturnCollectionNote: expressReturnCollectionNote,
         requestId: requestId ?? buildDriverStatusRequestId(orderCode.toString(), nextStatus),
       );
 
@@ -1411,7 +1492,9 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
               child: Text(
                 isPickupStop
                     ? 'Đã lấy hàng [${stop['orderCode'] ?? ''}] thành công!'
-                    : 'Đã giao hàng [${stop['orderCode'] ?? ''}] thành công!',
+                    : (nextStatus == 'RETURNED'
+                        ? 'Đã hoàn trả [${stop['orderCode'] ?? ''}] cho Người gửi!'
+                        : 'Đã giao hàng [${stop['orderCode'] ?? ''}] thành công!'),
                 style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
               ),
             ),
@@ -1694,6 +1777,7 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
             s['status'] == 'ĐÃ GIAO' ||
             s['status'] == 'DA LAY HANG' ||
             s['status'] == 'ĐÃ LẤY HÀNG' ||
+            s['status'] == 'ĐÃ HOÀN NGƯỜI GỬI' ||
             s['status'] == 'COMPLETED');
 
     final bool isPickupRoute = _driverStops.isNotEmpty &&

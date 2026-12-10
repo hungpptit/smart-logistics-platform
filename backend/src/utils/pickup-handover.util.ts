@@ -1,4 +1,5 @@
 import { OrderStatus, RouteStopStatus } from '@prisma/client';
+import { isExpressReturnToSenderAddressSnapshot } from './delivery-recovery.util';
 
 /**
  * Shared constants and pure helpers for Last-Mile PICKUP & DELIVERY warehouse handover reconciliation.
@@ -43,6 +44,7 @@ export interface PickupStopSnapshot {
   status?: RouteStopStatus | string | null;
   orderId: string | null;
   facilityId: string | null;
+  addressSnapshot?: string | null;
   order?: StopOrderSnapshot | null;
   shipment?: {
     shipmentPackages?: Array<{
@@ -121,6 +123,21 @@ export function isLastMileDeliveryStop(stop: {
   if (stop.stopType !== 'DELIVERY' || Boolean(stop.facilityId)) return false;
   if (stop.orderId) return true;
   return Boolean(stop.order?.id || stop.shipment?.shipmentPackages?.[0]?.package?.order?.id);
+}
+
+/**
+ * Stop hoàn trả trực tiếp về Người gửi của đơn Hỏa tốc (`[HOÀN TRẢ NGƯỜI GỬI]`, `DELIVERY` với `facilityId === null`).
+ */
+export function isExpressReturnToSenderStop(stop: {
+  stopType: string;
+  facilityId?: string | null;
+  addressSnapshot?: string | null;
+}): boolean {
+  return (
+    stop.stopType === 'DELIVERY' &&
+    !stop.facilityId &&
+    isExpressReturnToSenderAddressSnapshot(stop.addressSnapshot)
+  );
 }
 
 export function isOrderHandedOverToWarehouse(status?: OrderStatus | string | null): boolean {
@@ -295,12 +312,17 @@ export function evaluateDeliveryReturnHandover(stops: PickupStopSnapshot[]) {
   const deliveryStops = stops.filter(isLastMileDeliveryStop);
   const directExpressOrderIds = extractDirectExpressOrderIds(stops);
   const unpickedExpressPickupOrderIds = new Set<string>();
+  const directExpressReturnToSenderOrderIds = new Set<string>();
 
   if (directExpressOrderIds.size > 0) {
     for (const s of stops) {
-      if (!isLastMilePickupStop(s)) continue;
       const oid = resolveStopOrderId(s);
       if (!oid || !directExpressOrderIds.has(oid)) continue;
+      if (isExpressReturnToSenderStop(s)) {
+        directExpressReturnToSenderOrderIds.add(oid);
+        continue;
+      }
+      if (!isLastMilePickupStop(s)) continue;
       const pStopStatus = String(s.status || '').trim().toUpperCase();
       const pOrd = resolveStopOrderSnapshot(s);
       const pOrderStatus = String(pOrd?.status || '').trim().toUpperCase();
@@ -333,6 +355,37 @@ export function evaluateDeliveryReturnHandover(stops: PickupStopSnapshot[]) {
         orderStatus === OrderStatus.PICK_FAILED ||
         (stopStatus === 'SKIPPED' && DIRECT_EXPRESS_UNPICKED_STATUSES.has(orderStatus)))
     ) {
+      continue;
+    }
+
+    // Cô lập Hỏa tốc (Point-to-Point Direct Return):
+    // Khi đơn EXPRESS giao thất bại tại Stop 2 và đã mở Stop 3 [HOÀN TRẢ NGƯỜI GỬI]:
+    // - Stop 2 cũ (FAILED) không còn bắt mang về Bưu cục nữa (chỉ Stop 3 chịu trách nhiệm).
+    // - Stop 3 đang mở (PENDING/ARRIVED) -> chưa cho chốt chuyến (`unfinishedStops`).
+    // - Stop 3 đã trả xong cho Người gửi (DEPARTED / COMPLETED hoặc order = RETURNED) -> 0 kiện cần về kho!
+    // - Ngoại lệ: nếu Stop 3 bị INCIDENT_STOP (SKIPPED) khi đang giữ hàng -> vẫn bắt hoàn kho (`DELIVERY_RETURN`).
+    if (oid && directExpressOrderIds.has(oid) && directExpressReturnToSenderOrderIds.has(oid)) {
+      if (!isExpressReturnToSenderStop(stop)) {
+        continue;
+      }
+      if (isIncidentSkippedStop(stopStatus, orderStatus)) {
+        requiredReturnStops.push(stop);
+        missingReturnStops.push(stop);
+        continue;
+      }
+      if (isDeliveryStopReturnedToWarehouse(stopStatus, orderStatus)) {
+        // Trường hợp hoàn kho từ sự cố đã được kho quét nhận (hoặc orderStatus === RETURNED)
+        if (orderStatus === OrderStatus.RETURNED) {
+          continue;
+        }
+        requiredReturnStops.push(stop);
+        returnedStops.push(stop);
+        continue;
+      }
+      if (stopStatus === 'DEPARTED' || stopStatus === 'COMPLETED' || orderStatus === OrderStatus.RETURNED) {
+        continue;
+      }
+      unfinishedStops.push(stop);
       continue;
     }
 

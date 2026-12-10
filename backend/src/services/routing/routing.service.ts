@@ -21,6 +21,7 @@ import {
   evaluateDeliveryReturnHandover,
   evaluatePickupRouteHandover,
   extractDirectExpressOrderIds,
+  isExpressReturnToSenderStop,
   isIncidentSkippedStop,
   isLastMileDeliveryStop,
   isLastMilePickupStop,
@@ -155,6 +156,9 @@ const PICKUP_ALREADY_HANDLED_ORDER_STATUSES = new Set<string>([
   OrderStatus.IN_TRANSIT,
   OrderStatus.OUT_FOR_DELIVERY,
   OrderStatus.DELIVERED,
+  OrderStatus.DELIVERY_FAILED,
+  OrderStatus.RETURNING,
+  OrderStatus.RETURNED,
   OrderStatus.COMPLETED,
 ]);
 
@@ -202,8 +206,13 @@ export function classifyOpenStopsForIncidentStop(stops: any[]): IncidentStopClas
       const ord = s.order ?? s.shipment?.shipmentPackages?.[0]?.package?.order ?? null;
       const oid = (ord?.id || s.orderId || null) as string | null;
       if (!oid || !directExpressOrderIds.has(oid)) continue;
+      const stopStatus = String(s?.status || '').trim().toUpperCase();
       const orderStatus = String(ord?.status || '').trim().toUpperCase();
-      if (!PICKUP_ALREADY_HANDLED_ORDER_STATUSES.has(orderStatus)) {
+      if (
+        stopStatus !== RouteStopStatus.DEPARTED &&
+        stopStatus !== RouteStopStatus.FAILED &&
+        !PICKUP_ALREADY_HANDLED_ORDER_STATUSES.has(orderStatus)
+      ) {
         unpickedExpressOrderIds.add(oid);
       }
     }
@@ -245,6 +254,17 @@ export function classifyOpenStopsForIncidentStop(stops: any[]): IncidentStopClas
       }
       if (DELIVERY_ALREADY_DONE_ORDER_STATUSES.has(orderStatus)) {
         result.staleDepartedStopIds.push(stop.id);
+      } else if (
+        orderStatus === OrderStatus.RETURNING &&
+        isExpressReturnToSenderStop(stop)
+      ) {
+        result.deliveryIncidentStops.push({
+          stopId: stop.id,
+          orderId,
+          shipmentId,
+          orderCode,
+          orderStatus: OrderStatus.RETURNING,
+        });
       } else if (orderStatus === OrderStatus.DELIVERY_FAILED || orderStatus === OrderStatus.RETURNING || orderStatus === OrderStatus.RETURNED) {
         result.staleFailedStopIds.push(stop.id);
       } else {
@@ -1076,6 +1096,8 @@ export class RoutingService {
       estimatedCodAmount: true,
       estimatedShippingFee: true,
       estimatedInsuranceFee: true,
+      service: { select: { serviceCode: true } },
+      customer: { select: { fullName: true, phone: true } },
       originFacility: { select: facilitySelect },
       destinationFacility: { select: facilitySelect },
       payment: {
@@ -1092,6 +1114,9 @@ export class RoutingService {
           finalCodAmount: true,
           actualCodCollected: true,
           actualShippingCollected: true,
+          expressReturnShippingFee: true,
+          expressReturnShippingCollected: true,
+          expressReturnCollectionStatus: true,
         },
       },
     } as const;
@@ -1232,6 +1257,8 @@ export class RoutingService {
       estimatedCodAmount: true,
       estimatedShippingFee: true,
       estimatedInsuranceFee: true,
+      service: { select: { serviceCode: true } },
+      customer: { select: { fullName: true, phone: true } },
       originFacility: { select: facilitySelect },
       destinationFacility: { select: facilitySelect },
       payment: {
@@ -1248,6 +1275,9 @@ export class RoutingService {
           finalCodAmount: true,
           actualCodCollected: true,
           actualShippingCollected: true,
+          expressReturnShippingFee: true,
+          expressReturnShippingCollected: true,
+          expressReturnCollectionStatus: true,
         },
       },
     } as const;

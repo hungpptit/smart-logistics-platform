@@ -694,6 +694,12 @@ model OrderPayment {
   codCollectionStatus         CodCollectionStatus   @default(NOT_APPLICABLE) @map("cod_collection_status")
   codCollectionSource         CashCollectionSource     @default(DRIVER_INPUT) @map("cod_collection_source")
   shippingCollectionSource    CashCollectionSource     @default(DRIVER_INPUT) @map("shipping_collection_source")
+  expressReturnShippingFee       Decimal               @default(0) @map("express_return_shipping_fee") @db.Decimal(12, 2)
+  expressReturnShippingCollected Decimal?              @map("express_return_shipping_collected") @db.Decimal(12, 2)
+  expressReturnCollectionStatus  CodCollectionStatus   @default(NOT_APPLICABLE) @map("express_return_collection_status")
+  expressReturnCollectedAt       DateTime?             @map("express_return_collected_at") @db.Timestamptz
+  expressReturnCollectedByDriverId String?             @map("express_return_collected_by_driver_id") @db.Uuid
+  expressReturnRemittanceId      String?               @map("express_return_remittance_id") @db.Uuid
   shopSettlementStatus        CodShopSettlementStatus  @default(UNSETTLED) @map("shop_settlement_status")
   shopSettlementId            String?                  @map("shop_settlement_id") @db.Uuid
   version                     Int                      @default(0)
@@ -706,6 +712,8 @@ model OrderPayment {
   shopSettlement              ShopSettlement?       @relation(fields: [shopSettlementId], references: [id], onDelete: SetNull)
   codCollectedByDriver        Staff?                @relation("DriverCodCollections", fields: [codCollectedByDriverId], references: [id], onDelete: SetNull)
   shippingCollectedByDriver   Staff?                @relation("DriverShippingCollections", fields: [shippingCollectedByDriverId], references: [id], onDelete: SetNull)
+  expressReturnRemittance     CodRemittance?        @relation("ExpressReturnRemittances", fields: [expressReturnRemittanceId], references: [id], onDelete: SetNull)
+  expressReturnCollectedByDriver Staff?             @relation("DriverExpressReturnCollections", fields: [expressReturnCollectedByDriverId], references: [id], onDelete: SetNull)
   remittanceItems             CodRemittanceItem[]
   shopSettlementItems         ShopSettlementItem[]
   transactions                PaymentTransaction[]
@@ -819,9 +827,10 @@ model CodRemittance {
   shipper               Staff               @relation("ShipperRemittances", fields: [shipperId], references: [id], onDelete: Restrict)
   facility              Facility            @relation("FacilityRemittances", fields: [facilityId], references: [id], onDelete: Restrict)
   confirmedBy           Staff?              @relation("StaffConfirmedRemittances", fields: [confirmedById], references: [id], onDelete: SetNull)
-  orderPayments         OrderPayment[]
-  shippingOrderPayments OrderPayment[]      @relation("ShippingRemittances")
-  items                 CodRemittanceItem[]
+  orderPayments              OrderPayment[]
+  shippingOrderPayments      OrderPayment[]      @relation("ShippingRemittances")
+  expressReturnOrderPayments OrderPayment[]      @relation("ExpressReturnRemittances")
+  items                      CodRemittanceItem[]
 
   @@index([shipperId, status], name: "idx_remittance_shipper_status")
   @@index([facilityId, status], name: "idx_remittance_facility_status")
@@ -834,9 +843,10 @@ model CodRemittanceItem {
   remittanceId    String        @map("remittance_id") @db.Uuid
   orderPaymentId  String        @map("order_payment_id") @db.Uuid
   amount          Decimal       @db.Decimal(12, 2)
-  codAmount       Decimal       @default(0) @map("cod_amount") @db.Decimal(12, 2)
-  shippingAmount  Decimal       @default(0) @map("shipping_amount") @db.Decimal(12, 2)
-  createdAt       DateTime      @default(now()) @map("created_at") @db.Timestamptz
+  codAmount           Decimal       @default(0) @map("cod_amount") @db.Decimal(12, 2)
+  shippingAmount      Decimal       @default(0) @map("shipping_amount") @db.Decimal(12, 2)
+  expressReturnAmount Decimal       @default(0) @map("express_return_amount") @db.Decimal(12, 2)
+  createdAt           DateTime      @default(now()) @map("created_at") @db.Timestamptz
 
   remittance      CodRemittance @relation(fields: [remittanceId], references: [id], onDelete: Cascade)
   orderPayment    OrderPayment  @relation(fields: [orderPaymentId], references: [id], onDelete: Restrict)
@@ -1044,8 +1054,9 @@ model Staff {
   dispatchTasks        DispatchTask[]
   collectedPayments       PaymentTransaction[] @relation("DriverCollectedPayments")
   codCollectedOrders      OrderPayment[]       @relation("DriverCodCollections")
-  shippingCollectedOrders OrderPayment[]       @relation("DriverShippingCollections")
-  remittancesCreated      CodRemittance[]      @relation("ShipperRemittances")
+  shippingCollectedOrders      OrderPayment[]       @relation("DriverShippingCollections")
+  expressReturnCollectedOrders OrderPayment[]       @relation("DriverExpressReturnCollections")
+  remittancesCreated           CodRemittance[]      @relation("ShipperRemittances")
   remittancesConfirmed    CodRemittance[]      @relation("StaffConfirmedRemittances")
   violations              DriverViolation[]
 

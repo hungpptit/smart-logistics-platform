@@ -221,12 +221,13 @@ export class RoutingController {
   public dispatchExpress = async (req: Request, res: Response, next: NextFunction) => {
     try {
       const { orderId } = req.params;
-      const { forceExtendRadius = true } = req.body || {};
+      const { forceExtendRadius = true, ignorePreviousRejections = false } = req.body || {};
       const user = (req as any).user;
 
       const outcome = await expressDispatchService.dispatchExpressOrder(orderId, {
         actorUserId: user?.id || null,
         forceExtendRadius: Boolean(forceExtendRadius),
+        ignorePreviousRejections: Boolean(ignorePreviousRejections),
       });
 
       if (!outcome.dispatched) {

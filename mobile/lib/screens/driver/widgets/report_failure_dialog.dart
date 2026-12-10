@@ -131,13 +131,14 @@ class _ReportFailureDialogState extends State<ReportFailureDialog> {
 
             final orderCode = widget.stop['orderCode'];
             final shipmentId = widget.stop['shipmentId'];
+            final bool isExpressDirectStop = widget.stop['isExpressOrder'] == true;
             final targetStatus = _isPickupStop ? 'PICK_FAILED' : 'DELIVERY_FAILED';
 
             if (orderCode != null) {
               await DriverService.updateOrderStatus(
                   orderCode.toString(), targetStatus, reason: finalReason);
             }
-            if (shipmentId != null) {
+            if (!isExpressDirectStop && shipmentId != null) {
               await DriverService.updateShipmentStatus(
                   shipmentId.toString(), targetStatus, notes: finalReason);
             }

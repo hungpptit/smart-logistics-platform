@@ -22,7 +22,7 @@ import {
   rankDriversForExpress,
   RejectReason,
 } from './express_insertion';
-import { isDirectExpressRoute } from '../../utils/pickup-handover.util';
+import { isDirectExpressRoute, isExpressReturnToSenderStop } from '../../utils/pickup-handover.util';
 
 const URBAN_BIKE_ROAD_FACTOR = 1.32;
 const URBAN_BIKE_SPEED_MPS = (28 * 1000) / 3600; // ~28 km/h trong đô thị
@@ -39,6 +39,8 @@ export interface ExpressDispatchOptions {
   allowUrbanFallbackPass?: boolean;
   /** Chế độ Nhân viên Điều phối bấm gán cưỡng bức trên Web (tối đa 20km / 45p tiếp cận) */
   forceExtendRadius?: boolean;
+  /** Bỏ qua lịch sử các tài xế đã từ chối trước đó khi Admin/Staff chủ động ép điều phối lại */
+  ignorePreviousRejections?: boolean;
   /** Ghi đè cấu hình phục vụ test định lượng */
   configOverrides?: Partial<InsertionConfig>;
 }
@@ -46,6 +48,8 @@ export interface ExpressDispatchOptions {
 export interface ExpressDispatchOutcome {
   dispatched: boolean;
   alreadyAssigned?: boolean;
+  allDriversRejected?: boolean;
+  rejectedOnlineCount?: number;
   orderId: string;
   orderCode: string;
   routeId?: string;
@@ -398,11 +402,14 @@ export class ExpressDispatchService {
       };
     }
 
-    const autoExcluded = await this.getPreviouslyRejectedDriverIdsForOrder(order.id);
-    const excludedSet = new Set<string>([
-      ...(options.excludeDriverIds || []),
-      ...autoExcluded,
-    ]);
+    const autoExcluded = options.ignorePreviousRejections
+      ? []
+      : await this.getPreviouslyRejectedDriverIdsForOrder(order.id);
+    const excludedSet = new Set<string>(
+      options.ignorePreviousRejections
+        ? []
+        : [...(options.excludeDriverIds || []), ...autoExcluded]
+    );
 
     // Truy vấn tất cả tài xế ON_DEMAND đang trực tuyến (ACTIVE) trên hệ thống
     const onDemandDrivers = await prisma.staff.findMany({
@@ -455,6 +462,26 @@ export class ExpressDispatchService {
     });
 
     if (onDemandDrivers.length === 0) {
+      if (excludedSet.size > 0 && !options.ignorePreviousRejections) {
+        const totalOnlineIgnoringRejections = await prisma.staff.count({
+          where: {
+            position: 'DRIVER',
+            employmentStatus: DriverEmploymentStatus.ACTIVE,
+            driverTypes: { some: { driverType: 'ON_DEMAND' } },
+            user: { status: 'ACTIVE' },
+          },
+        });
+        if (totalOnlineIgnoringRejections > 0) {
+          return {
+            dispatched: false,
+            allDriversRejected: true,
+            rejectedOnlineCount: totalOnlineIgnoringRejections,
+            orderId: order.id,
+            orderCode: order.orderCode,
+            message: `Tất cả ${totalOnlineIgnoringRejections} tài xế Hỏa tốc đang trực tuyến đều đã từ chối nhận đơn [${order.orderCode}] trước đó.`,
+          };
+        }
+      }
       return {
         dispatched: false,
         orderId: order.id,
@@ -557,7 +584,11 @@ export class ExpressDispatchService {
           (s) =>
             s.status === RouteStopStatus.PENDING || s.status === RouteStopStatus.ARRIVED
         );
-        if (openStopsRaw.length > 0 && openStopsRaw.length <= 4) {
+        if (
+          openStopsRaw.length > 0 &&
+          openStopsRaw.length <= 4 &&
+          !openStopsRaw.some((s) => isExpressReturnToSenderStop(s as any))
+        ) {
           const seenOrders = new Set<string>();
           let currentLoadKg = 0;
           for (const st of openStopsRaw) {
@@ -827,17 +858,49 @@ export class ExpressDispatchService {
         vehiclePlate = bike.plateNumber;
       }
 
-      // Dọn các liên kết ShipmentPackage của Shipment đã CANCELLED (nếu từng bị dừng sự cố/từ chối trước đó)
+      // Dọn các liên kết ShipmentPackage cũ nếu Shipment đã CANCELLED
+      // HOẶC thuộc chuyến/stop cũ đã chết hết (vd: PICK_FAILED ở lần lấy trước) để không khóa @unique(package_id)
       if (freshOrder.package) {
         const existingSp = await tx.shipmentPackage.findUnique({
           where: { packageId: freshOrder.package.id },
-          include: { shipment: true },
+          include: {
+            shipment: {
+              include: {
+                shipmentPackages: { select: { id: true } },
+                routeStops: {
+                  select: {
+                    status: true,
+                    route: { select: { status: true } },
+                  },
+                },
+              },
+            },
+          },
         });
         if (existingSp) {
-          if (existingSp.shipment.status === ShipmentStatus.CANCELLED) {
+          const hasLivingStopOnActiveRoute = existingSp.shipment.routeStops.some(
+            (st) =>
+              st.status !== RouteStopStatus.FAILED &&
+              st.status !== RouteStopStatus.SKIPPED &&
+              st.route &&
+              (st.route.status === RouteStatus.PLANNED ||
+                st.route.status === RouteStatus.ASSIGNED ||
+                st.route.status === RouteStatus.IN_PROGRESS)
+          );
+          const canSafelyCleanStaleShipment =
+            existingSp.shipment.status === ShipmentStatus.CANCELLED ||
+            (!hasLivingStopOnActiveRoute && existingSp.shipment.shipmentPackages.length <= 1);
+
+          if (canSafelyCleanStaleShipment) {
+            if (existingSp.shipment.status !== ShipmentStatus.CANCELLED) {
+              await tx.shipment.update({
+                where: { id: existingSp.shipmentId },
+                data: { status: ShipmentStatus.CANCELLED },
+              });
+            }
             await tx.shipmentPackage.delete({ where: { id: existingSp.id } });
           } else {
-            // Đang gắn vào một shipment sống khác -> dừng an toàn để không bao giờ crash @unique(package_id)
+            // Đang gắn vào một shipment sống trên chuyến đang hoạt động -> dừng an toàn để không bao giờ crash @unique(package_id)
             return null;
           }
         }

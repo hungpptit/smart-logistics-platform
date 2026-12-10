@@ -197,6 +197,14 @@ export class UpdateOrderStatusDto {
   shippingCollectionNote?: string;
 
   @IsOptional()
+  @IsNumber({}, { message: 'Số tiền cước hoàn Hỏa tốc thực thu phải là số' })
+  actualExpressReturnCollected?: number;
+
+  @IsOptional()
+  @IsString({ message: 'Ghi chú thu tiền cước hoàn Hỏa tốc phải là một chuỗi ký tự' })
+  expressReturnCollectionNote?: string;
+
+  @IsOptional()
   @IsString({ message: 'URL chứng từ POD phải là một chuỗi ký tự' })
   fileUrl?: string;
 

@@ -299,6 +299,8 @@ class DriverService {
     String? codCollectionNote,
     double? actualShippingCollected,
     String? shippingCollectionNote,
+    double? actualExpressReturnCollected,
+    String? expressReturnCollectionNote,
     String? requestId,
   }) async {
     final detail = await updateOrderStatusWithDetail(
@@ -312,6 +314,8 @@ class DriverService {
       codCollectionNote: codCollectionNote,
       actualShippingCollected: actualShippingCollected,
       shippingCollectionNote: shippingCollectionNote,
+      actualExpressReturnCollected: actualExpressReturnCollected,
+      expressReturnCollectionNote: expressReturnCollectionNote,
       requestId: requestId,
     );
     return detail.success;
@@ -330,6 +334,8 @@ class DriverService {
     String? codCollectionNote,
     double? actualShippingCollected,
     String? shippingCollectionNote,
+    double? actualExpressReturnCollected,
+    String? expressReturnCollectionNote,
     String? requestId,
   }) async {
     try {
@@ -355,6 +361,9 @@ class DriverService {
         'actualShippingCollected': ?actualShippingCollected,
         if (shippingCollectionNote != null && shippingCollectionNote.trim().isNotEmpty)
           'shippingCollectionNote': shippingCollectionNote.trim(),
+        'actualExpressReturnCollected': ?actualExpressReturnCollected,
+        if (expressReturnCollectionNote != null && expressReturnCollectionNote.trim().isNotEmpty)
+          'expressReturnCollectionNote': expressReturnCollectionNote.trim(),
         if (requestId != null && requestId.trim().isNotEmpty)
           'requestId': requestId.trim(),
       };

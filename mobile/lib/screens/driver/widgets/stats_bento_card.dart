@@ -33,7 +33,8 @@ class StatsBentoCard extends StatelessWidget {
           s['status'] == 'DA GIAO' ||
           s['status'] == 'ĐÃ GIAO' ||
           s['status'] == 'DA LAY HANG' ||
-          s['status'] == 'ĐÃ LẤY HÀNG')
+          s['status'] == 'ĐÃ LẤY HÀNG' ||
+          s['status'] == 'ĐÃ HOÀN NGƯỜI GỬI')
       .length;
 
   double get _totalRouteDistanceKm {
