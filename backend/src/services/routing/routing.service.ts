@@ -29,6 +29,7 @@ import {
   isLastMilePickupStop,
 } from '../../utils/pickup-handover.util';
 import {
+  enrichRouteStopsWithContact,
   isRouteOwnerOrPrivileged,
   RouteRequester,
 } from '../../utils/route-stop-contact.util';
@@ -1108,6 +1109,7 @@ export class RoutingService {
     } as const;
     const stopOrderSelect = {
       id: true,
+      customerId: true,
       orderCode: true,
       status: true,
       receiverName: true,
@@ -1116,7 +1118,18 @@ export class RoutingService {
       estimatedShippingFee: true,
       estimatedInsuranceFee: true,
       service: { select: { serviceCode: true } },
-      customer: { select: { fullName: true, phone: true } },
+      customer: { select: { fullName: true, phone: true, companyName: true } },
+      pickupAddress: {
+        select: {
+          customerAddresses: {
+            select: {
+              customerId: true,
+              contactName: true,
+              contactPhone: true,
+            },
+          },
+        },
+      },
       originFacility: { select: facilitySelect },
       destinationFacility: { select: facilitySelect },
       payment: {
@@ -1241,10 +1254,10 @@ export class RoutingService {
     return await Promise.all(
       routes.map(async (route) => {
         const currentGpsLocation = await this.readRouteLiveGps(route.id, route.status);
-        return {
+        return enrichRouteStopsWithContact({
           ...route,
           currentGpsLocation,
-        };
+        });
       })
     );
   }
@@ -1267,6 +1280,7 @@ export class RoutingService {
     } as const;
     const stopOrderSelect = {
       id: true,
+      customerId: true,
       orderCode: true,
       status: true,
       receiverName: true,
@@ -1277,7 +1291,18 @@ export class RoutingService {
       estimatedShippingFee: true,
       estimatedInsuranceFee: true,
       service: { select: { serviceCode: true } },
-      customer: { select: { fullName: true, phone: true } },
+      customer: { select: { fullName: true, phone: true, companyName: true } },
+      pickupAddress: {
+        select: {
+          customerAddresses: {
+            select: {
+              customerId: true,
+              contactName: true,
+              contactPhone: true,
+            },
+          },
+        },
+      },
       originFacility: { select: facilitySelect },
       destinationFacility: { select: facilitySelect },
       payment: {
@@ -1384,10 +1409,10 @@ export class RoutingService {
 
     const currentGpsLocation = await this.readRouteLiveGps(routeId, route.status);
 
-    return {
+    return enrichRouteStopsWithContact({
       ...route,
       currentGpsLocation,
-    };
+    });
   }
 
   /**
