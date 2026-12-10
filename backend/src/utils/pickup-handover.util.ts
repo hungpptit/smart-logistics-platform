@@ -59,6 +59,50 @@ export function resolveStopOrderSnapshot(stop: PickupStopSnapshot): StopOrderSna
   return firstPkgOrder ?? null;
 }
 
+export function resolveStopOrderId(stop: {
+  orderId?: string | null;
+  order?: { id?: string | null } | null;
+  shipment?: PickupStopSnapshot['shipment'];
+}): string | null {
+  if (stop.orderId) return String(stop.orderId);
+  if (stop.order?.id) return String(stop.order.id);
+  const pkgOrderId = stop.shipment?.shipmentPackages?.[0]?.package?.order?.id;
+  return pkgOrderId ? String(pkgOrderId) : null;
+}
+
+/**
+ * Trả về tập orderId xuất hiện đồng thời ở CẢ điểm dừng PICKUP khách hàng lẫn điểm dừng DELIVERY khách hàng
+ * trên cùng một chuyến (đặc trưng duy nhất của tuyến Giao Hỏa Tốc trực tiếp Point-to-Point).
+ * Với mọi tuyến gom hàng theo ca, giao hàng từ kho, và trung chuyển Linehaul, tập này LUÔN RỖNG (size === 0),
+ * đảm bảo cô lập 100% không chạm tới hành vi của các module cũ.
+ */
+export function extractDirectExpressOrderIds(stops: PickupStopSnapshot[]): Set<string> {
+  const pickupOrderIds = new Set<string>();
+  const directOrderIds = new Set<string>();
+
+  for (const s of stops) {
+    if (isLastMilePickupStop(s)) {
+      const oid = resolveStopOrderId(s);
+      if (oid) pickupOrderIds.add(oid);
+    }
+  }
+  if (pickupOrderIds.size === 0) return directOrderIds;
+
+  for (const s of stops) {
+    if (isLastMileDeliveryStop(s)) {
+      const oid = resolveStopOrderId(s);
+      if (oid && pickupOrderIds.has(oid)) {
+        directOrderIds.add(oid);
+      }
+    }
+  }
+  return directOrderIds;
+}
+
+export function isDirectExpressRoute(stops: PickupStopSnapshot[]): boolean {
+  return extractDirectExpressOrderIds(stops).size > 0;
+}
+
 export function isLastMilePickupStop(stop: {
   stopType: string;
   orderId?: string | null;
@@ -139,10 +183,56 @@ export function isPickupStopExemptFromHandover(stop: PickupStopSnapshot): boolea
   return (PICKUP_EXEMPT_STATUSES as readonly string[]).includes(ord.status);
 }
 
+const DIRECT_EXPRESS_POST_PICKUP_STATUSES = new Set<string>([
+  OrderStatus.PICKED_UP,
+  OrderStatus.ARRIVED_ORIGIN_FACILITY,
+  OrderStatus.AT_HUB,
+  OrderStatus.READY_FOR_DISPATCH,
+  OrderStatus.IN_TRANSIT,
+  OrderStatus.OUT_FOR_DELIVERY,
+  OrderStatus.DELIVERED,
+  OrderStatus.COMPLETED,
+  OrderStatus.DELIVERY_FAILED,
+  OrderStatus.RETURNING,
+  OrderStatus.RETURNED,
+]);
+
+const DIRECT_EXPRESS_UNPICKED_STATUSES = new Set<string>([
+  OrderStatus.CREATED,
+  OrderStatus.READY_FOR_PICKUP,
+  OrderStatus.PICKUP_ASSIGNED,
+  OrderStatus.PICKING,
+  OrderStatus.PICK_FAILED,
+  OrderStatus.CANCELLED,
+]);
+
 export function evaluatePickupRouteHandover(stops: PickupStopSnapshot[]) {
   const pickupStops = stops.filter(isLastMilePickupStop);
-  const exemptStops = pickupStops.filter(isPickupStopExemptFromHandover);
-  const requiredStops = pickupStops.filter((s) => !isPickupStopExemptFromHandover(s));
+  const directExpressOrderIds = extractDirectExpressOrderIds(stops);
+
+  // Cô lập 100%: với chặng PICKUP của đơn Hỏa tốc giao thẳng (có cặp stop DELIVERY cùng orderId trên cùng chuyến),
+  // sau khi tài xế đã lấy hàng xong (DEPARTED/COMPLETED hoặc trạng thái đơn đã sang chặng sau lấy),
+  // trách nhiệm bàn giao chuyển trực tiếp sang stop DELIVERY trên cùng chuyến (không bắt quét nhập kho gốc).
+  const isDirectExpressPickedUp = (s: PickupStopSnapshot): boolean => {
+    if (directExpressOrderIds.size === 0) return false;
+    const oid = resolveStopOrderId(s);
+    if (!oid || !directExpressOrderIds.has(oid)) return false;
+    const stopStatus = String(s.status || '').trim().toUpperCase();
+    const ord = resolveStopOrderSnapshot(s);
+    const orderStatus = String(ord?.status || '').trim().toUpperCase();
+    return (
+      stopStatus === 'COMPLETED' ||
+      stopStatus === 'DEPARTED' ||
+      DIRECT_EXPRESS_POST_PICKUP_STATUSES.has(orderStatus)
+    );
+  };
+
+  const exemptStops = pickupStops.filter(
+    (s) => isPickupStopExemptFromHandover(s) || isDirectExpressPickedUp(s)
+  );
+  const requiredStops = pickupStops.filter(
+    (s) => !isPickupStopExemptFromHandover(s) && !isDirectExpressPickedUp(s)
+  );
 
   const unfinishedStops = requiredStops.filter((s) => {
     const stopStatus = String(s.status || '').trim().toUpperCase();
@@ -184,7 +274,7 @@ export function evaluatePickupRouteHandover(stops: PickupStopSnapshot[]) {
     unfinishedOrderCodes,
     handedOverStops,
     missingOrderCodes,
-    // Khi tất cả các điểm lấy đều thất bại/hủy (requiredStops = 0), không cần kho kiểm đếm (allHandedOver = true nếu pickupStops > 0)
+    // Khi tất cả các điểm lấy đều thất bại/hủy hoặc đã chuyển thẳng sang chặng giao Hỏa tốc (requiredStops = 0), không cần kho gốc kiểm đếm
     allHandedOver:
       pickupStops.length > 0 && unfinishedStops.length === 0 && missingOrderCodes.length === 0,
   };
@@ -193,14 +283,37 @@ export function evaluatePickupRouteHandover(stops: PickupStopSnapshot[]) {
 /**
  * Đánh giá bàn giao hoàn kho đối với chuyến GIAO HÀNG chặng cuối (`DELIVERY`):
  * - Đơn `DELIVERED` / `COMPLETED` / `CANCELLED` (bao gồm `SKIPPED` + `CANCELLED` do khách hủy): KHÔNG cần hoàn kho.
+ * - Với tuyến Hỏa tốc trực tiếp (`directExpressOrderIds`): nếu chặng lấy trước đó bị `PICK_FAILED` hoặc dừng sự cố
+ *   TRƯỚC khi lấy hàng (tài xế chưa từng cầm kiện hàng trên xe), chặng giao `SKIPPED` tương ứng cũng được miễn trừ 100%.
  * - Đơn cần kho quét nhận lại trên xe:
  *   + Giao thất bại (`stop.status === 'FAILED'` hoặc `DELIVERY_FAILED`/`RETURNING` mà `stop.status !== 'DEPARTED'`).
- *   + Dừng do sự cố phương tiện/tài xế (`isIncidentSkippedStop` trên xe vẫn `OUT_FOR_DELIVERY`/`READY_FOR_DISPATCH`).
+ *   + Dừng do sự cố phương tiện/tài xế SAU khi đã có hàng trên xe (`isIncidentSkippedStop` trên xe vẫn `OUT_FOR_DELIVERY`/`READY_FOR_DISPATCH`/`PICKED_UP`).
  * - Đã được kho quét nhận lại: `isDeliveryStopReturnedToWarehouse` (`stop.status === 'DEPARTED'` + `DELIVERY_FAILED`/`RETURNING`/`AT_HUB`/`READY_FOR_DISPATCH`, hoặc `RETURNED`).
  * - Đơn chưa xử lý ngoài hiện trường (`unfinishedStops`): còn `PENDING` / `ARRIVED` / `IN_PROGRESS` mà chưa giao xong, chưa thất bại và chưa dừng sự cố.
  */
 export function evaluateDeliveryReturnHandover(stops: PickupStopSnapshot[]) {
   const deliveryStops = stops.filter(isLastMileDeliveryStop);
+  const directExpressOrderIds = extractDirectExpressOrderIds(stops);
+  const unpickedExpressPickupOrderIds = new Set<string>();
+
+  if (directExpressOrderIds.size > 0) {
+    for (const s of stops) {
+      if (!isLastMilePickupStop(s)) continue;
+      const oid = resolveStopOrderId(s);
+      if (!oid || !directExpressOrderIds.has(oid)) continue;
+      const pStopStatus = String(s.status || '').trim().toUpperCase();
+      const pOrd = resolveStopOrderSnapshot(s);
+      const pOrderStatus = String(pOrd?.status || '').trim().toUpperCase();
+      if (
+        pStopStatus === 'FAILED' ||
+        (pStopStatus === 'SKIPPED' && DIRECT_EXPRESS_UNPICKED_STATUSES.has(pOrderStatus)) ||
+        pOrderStatus === OrderStatus.PICK_FAILED
+      ) {
+        unpickedExpressPickupOrderIds.add(oid);
+      }
+    }
+  }
+
   const unfinishedStops: PickupStopSnapshot[] = [];
   const requiredReturnStops: PickupStopSnapshot[] = [];
   const returnedStops: PickupStopSnapshot[] = [];
@@ -210,6 +323,18 @@ export function evaluateDeliveryReturnHandover(stops: PickupStopSnapshot[]) {
     const stopStatus = String(stop.status || '').trim().toUpperCase();
     const ord = resolveStopOrderSnapshot(stop);
     const orderStatus = String(ord?.status || '').trim().toUpperCase();
+    const oid = resolveStopOrderId(stop);
+
+    // Cô lập Hỏa tốc: nếu kiện chưa từng được lấy ở Stop 1 (PICK_FAILED hoặc dừng sự cố trước khi lấy) -> miễn hoàn kho
+    if (
+      oid &&
+      directExpressOrderIds.has(oid) &&
+      (unpickedExpressPickupOrderIds.has(oid) ||
+        orderStatus === OrderStatus.PICK_FAILED ||
+        (stopStatus === 'SKIPPED' && DIRECT_EXPRESS_UNPICKED_STATUSES.has(orderStatus)))
+    ) {
+      continue;
+    }
 
     const isReturnedToWarehouse = isDeliveryStopReturnedToWarehouse(stopStatus, orderStatus);
     if (isReturnedToWarehouse) {

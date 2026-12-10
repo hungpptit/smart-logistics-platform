@@ -170,11 +170,25 @@ export async function buildOrderRouteChecklist(order: any): Promise<RouteCheckli
     visitedFacilities.push(currentFacility);
   }
 
+  const isDirectExpressOrder =
+    String(order?.service?.serviceCode || '').trim().toUpperCase() === 'EXPRESS';
+
   // Tính chuỗi trạm dự kiến ban đầu & phần đuôi cập nhật động theo vị trí hiện tại
-  const basePipelineRes = await resolveOrderFacilityPipeline(order);
+  // Cô lập Hỏa tốc: đơn EXPRESS giao thẳng không qua kho (visitedFacilities rỗng và không đang lưu kho) -> không vẽ trạm kho ảo
+  const skipVirtualFacilitiesForDirectExpress =
+    isDirectExpressOrder &&
+    visitedFacilities.length === 0 &&
+    !WAREHOUSE_ACTIVE_STATUSES.has(status) &&
+    status !== 'IN_TRANSIT';
+
+  const basePipelineRes = skipVirtualFacilitiesForDirectExpress
+    ? { validPipeline: [] }
+    : await resolveOrderFacilityPipeline(order);
   let facilityNodes: any[] = [];
 
-  if (visitedFacilities.length === 0) {
+  if (skipVirtualFacilitiesForDirectExpress) {
+    facilityNodes = [];
+  } else if (visitedFacilities.length === 0) {
     facilityNodes = [...basePipelineRes.validPipeline];
     if (facilityNodes.length === 0) {
       if (order.originFacility) facilityNodes.push(order.originFacility);

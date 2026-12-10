@@ -1,5 +1,6 @@
 import { Request, Response, NextFunction } from 'express';
 import { RoutingService } from '../services/routing/routing.service';
+import { expressDispatchService } from '../services/routing/express_dispatch.service';
 import { prisma } from '../config/prisma';
 
 export class RoutingController {
@@ -211,6 +212,35 @@ export class RoutingController {
         success: true,
         message: result.message,
         data: result,
+      });
+    } catch (error) {
+      next(error);
+    }
+  };
+
+  public dispatchExpress = async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const { orderId } = req.params;
+      const { forceExtendRadius = true } = req.body || {};
+      const user = (req as any).user;
+
+      const outcome = await expressDispatchService.dispatchExpressOrder(orderId, {
+        actorUserId: user?.id || null,
+        forceExtendRadius: Boolean(forceExtendRadius),
+      });
+
+      if (!outcome.dispatched) {
+        return res.status(400).json({
+          success: false,
+          message: outcome.message,
+          data: outcome,
+        });
+      }
+
+      return res.status(200).json({
+        success: true,
+        message: outcome.message,
+        data: outcome,
       });
     } catch (error) {
       next(error);

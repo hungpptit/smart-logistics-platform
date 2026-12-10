@@ -98,6 +98,8 @@ export interface DriverCandidate {
   durationMatrix: number[][];
   loadKg?: number;                          // tải hiện tại
   capacityKg?: number;
+  /** Khóa điểm cam kết đầu tiên (node 1) khi chuyến đang IN_PROGRESS để không chen ngang điểm tài xế đang đi */
+  lockFirstCommittedStop?: boolean;
 }
 
 export type RejectReason =
@@ -211,8 +213,9 @@ export function bestInsertion(
   // passed = số nhóm kiểm tra (lấy -> hạn hỏa tốc -> điểm cam kết -> đi vòng) đã qua ở ít nhất một phương án
   let passed = 0;
   let best: InsertionResult | null = null;
+  const startIdx = driver.lockFirstCommittedStop && m > 0 ? 1 : 0;
 
-  for (let i = 0; i <= m; i++) {
+  for (let i = startIdx; i <= m; i++) {
     for (let j = i; j <= m; j++) {
       const seq: number[] = [];
       for (let k = 0; k <= m; k++) {

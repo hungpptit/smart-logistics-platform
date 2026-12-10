@@ -20,10 +20,12 @@ import { selectBatchDrivers, DriverRole } from './express_insertion';
 import {
   evaluateDeliveryReturnHandover,
   evaluatePickupRouteHandover,
+  extractDirectExpressOrderIds,
   isIncidentSkippedStop,
   isLastMileDeliveryStop,
   isLastMilePickupStop,
 } from '../../utils/pickup-handover.util';
+import { expressDispatchService } from './express_dispatch.service';
 
 /**
  * Xóa toàn bộ key GPS live trên Redis cho lộ trình đã kết thúc (dùng chung sau khi commit transaction).
@@ -165,6 +167,7 @@ export interface IncidentStopClassification {
   staleDepartedStopIds: string[];
   staleFailedStopIds: string[];
   staleCancelledStopIds: string[];
+  pairedUnpickedExpressStopIds: string[];
   pickupIncidentStops: Array<{ stopId: string; orderId: string | null; shipmentId: string | null; orderCode: string }>;
   deliveryIncidentStops: Array<{
     stopId: string;
@@ -178,15 +181,33 @@ export interface IncidentStopClassification {
 /**
  * Phân loại các stop chặng cuối đang mở (PENDING/ARRIVED) khi tài xế báo sự cố dừng tuyến:
  * đối chiếu kép cả trạng thái stop lẫn trạng thái đơn để không bao giờ đánh SKIPPED nhầm đơn đã lấy/giao.
+ * Với tuyến Hỏa tốc trực tiếp (cùng orderId có cả PICKUP và DELIVERY): nếu chặng PICKUP chưa được lấy hàng,
+ * chặng DELIVERY đi kèm sẽ được đóng SKIPPED theo chặng PICKUP (không sinh log mang hàng hoàn kho sai lệch).
  */
 export function classifyOpenStopsForIncidentStop(stops: any[]): IncidentStopClassification {
   const result: IncidentStopClassification = {
     staleDepartedStopIds: [],
     staleFailedStopIds: [],
     staleCancelledStopIds: [],
+    pairedUnpickedExpressStopIds: [],
     pickupIncidentStops: [],
     deliveryIncidentStops: [],
   };
+
+  const directExpressOrderIds = extractDirectExpressOrderIds(stops);
+  const unpickedExpressOrderIds = new Set<string>();
+  if (directExpressOrderIds.size > 0) {
+    for (const s of stops) {
+      if (s?.facilityId || s?.stopType !== RouteStopType.PICKUP) continue;
+      const ord = s.order ?? s.shipment?.shipmentPackages?.[0]?.package?.order ?? null;
+      const oid = (ord?.id || s.orderId || null) as string | null;
+      if (!oid || !directExpressOrderIds.has(oid)) continue;
+      const orderStatus = String(ord?.status || '').trim().toUpperCase();
+      if (!PICKUP_ALREADY_HANDLED_ORDER_STATUSES.has(orderStatus)) {
+        unpickedExpressOrderIds.add(oid);
+      }
+    }
+  }
 
   for (const stop of stops) {
     if (stop?.facilityId) continue;
@@ -218,6 +239,10 @@ export function classifyOpenStopsForIncidentStop(stops: any[]): IncidentStopClas
     }
 
     if (stop.stopType === RouteStopType.DELIVERY) {
+      if (orderId && unpickedExpressOrderIds.has(orderId)) {
+        result.pairedUnpickedExpressStopIds.push(stop.id);
+        continue;
+      }
       if (DELIVERY_ALREADY_DONE_ORDER_STATUSES.has(orderStatus)) {
         result.staleDepartedStopIds.push(stop.id);
       } else if (orderStatus === OrderStatus.DELIVERY_FAILED || orderStatus === OrderStatus.RETURNING || orderStatus === OrderStatus.RETURNED) {
@@ -467,13 +492,14 @@ export class RoutingService {
     };
 
     // 2. Fetch all orders ready for AI routing at this facility based on routeType (PICKUP, DELIVERY, or ALL)
-    // Với PICKUP: lấy READY_FOR_PICKUP (pickupType=PICKUP) và CREATED (pickupType=PICKUP); loại trừ DROP_OFF.
+    // Với PICKUP: lấy READY_FOR_PICKUP (pickupType=PICKUP) và CREATED (pickupType=PICKUP); loại trừ DROP_OFF và gói Hỏa tốc EXPRESS (chạy điều phối tức thời Point-to-Point).
     let orderConditions: any[] = [];
     if (routeType === 'PICKUP') {
       orderConditions.push({
         originFacilityId: facilityId,
         pickupType: 'PICKUP',
         status: { in: [OrderStatus.READY_FOR_PICKUP, OrderStatus.CREATED] },
+        NOT: { service: { is: { serviceCode: 'EXPRESS' } } },
       });
     } else if (routeType === 'DELIVERY') {
       orderConditions.push({
@@ -486,6 +512,7 @@ export class RoutingService {
         originFacilityId: facilityId,
         pickupType: 'PICKUP',
         status: { in: [OrderStatus.READY_FOR_PICKUP, OrderStatus.CREATED] },
+        NOT: { service: { is: { serviceCode: 'EXPRESS' } } },
       });
       orderConditions.push({
         destinationFacilityId: facilityId,
@@ -1069,19 +1096,27 @@ export class RoutingService {
       },
     } as const;
 
-    const where: any = {};
+    const andFilters: any[] = [];
     if (filters.status) {
-      where.status = filters.status;
+      andFilters.push({ status: filters.status });
     }
     if (filters.facilityId) {
-      where.startFacilityId = filters.facilityId;
+      andFilters.push({
+        OR: [
+          { startFacilityId: filters.facilityId },
+          { endFacilityId: filters.facilityId },
+        ],
+      });
     }
     if (filters.driverId) {
-      where.OR = [
-        { driverVehicleAssignment: { driverId: filters.driverId } },
-        { driverVehicleAssignment: { driver: { userId: filters.driverId } } },
-      ];
+      andFilters.push({
+        OR: [
+          { driverVehicleAssignment: { driverId: filters.driverId } },
+          { driverVehicleAssignment: { driver: { userId: filters.driverId } } },
+        ],
+      });
     }
+    const where: any = andFilters.length > 0 ? { AND: andFilters } : {};
 
     const routes = await prisma.route.findMany({
       where,
@@ -1354,6 +1389,7 @@ export class RoutingService {
         startFacilityId: validFacilityId,
         status: RouteStatus.PLANNED,
         routeCode: { notIn: ['RTE_1000', 'RTE_1001', 'RTE_1002', 'RTE_1003', 'RTE_1004'] },
+        NOT: { routeCode: { startsWith: 'RTE-EXP-' } },
         stops: {
           some: {
             stopType: { in: targetStopTypes },
@@ -1943,10 +1979,12 @@ export class RoutingService {
           openLastMileStops.length === 0 &&
           (route.status === RouteStatus.IN_PROGRESS || route.status === RouteStatus.COMPLETED)
         ) {
+          const evalDeliveryIdem = evaluateDeliveryReturnHandover(route.stops);
           const isDeliveryMode =
-            route.stops.some(isLastMileDeliveryStop) && !route.stops.some(isLastMilePickupStop);
+            (route.stops.some(isLastMileDeliveryStop) && !route.stops.some(isLastMilePickupStop)) ||
+            evalDeliveryIdem.requiredReturnStops.length > 0;
           const summary = isDeliveryMode
-            ? evaluateDeliveryReturnHandover(route.stops)
+            ? evalDeliveryIdem
             : evaluatePickupRouteHandover(route.stops);
           const skippedCount = route.stops.filter((s) => {
             const ord = s.order ?? s.shipment?.shipmentPackages?.[0]?.package?.order;
@@ -2016,8 +2054,12 @@ export class RoutingService {
         }
 
         const incidentStopIds = incidentTargets.map((item) => item.stopId);
+        const allSkippedStopIds = [
+          ...incidentStopIds,
+          ...classified.pairedUnpickedExpressStopIds,
+        ];
         await tx.routeStop.updateMany({
-          where: { id: { in: incidentStopIds } },
+          where: { id: { in: allSkippedStopIds } },
           data: { status: RouteStopStatus.SKIPPED },
         });
 
@@ -2143,12 +2185,17 @@ export class RoutingService {
         });
 
         // 4. Tính lại snapshot sau khi cập nhật để kiểm tra case biên (0 kiện PICKED_UP -> auto-complete)
-        const incidentIdSet = new Set(incidentStopIds);
+        const incidentIdSet = new Set(allSkippedStopIds);
         const departedIdSet = new Set(classified.staleDepartedStopIds);
         const failedIdSet = new Set(classified.staleFailedStopIds);
         const cancelledIdSet = new Set(classified.staleCancelledStopIds);
         const revertedPickupIdSet = new Set(
           classified.pickupIncidentStops.map((i) => i.stopId)
+        );
+        const revertedPickupOrderIdSet = new Set(
+          classified.pickupIncidentStops
+            .map((i) => i.orderId)
+            .filter((id): id is string => Boolean(id))
         );
 
         const simulatedStops = route.stops.map((s) => {
@@ -2161,14 +2208,20 @@ export class RoutingService {
             nextStop.status = RouteStopStatus.FAILED;
           }
 
-          if (revertedPickupIdSet.has(s.id) && nextStop.order) {
+          if (
+            (revertedPickupIdSet.has(s.id) ||
+              (s.orderId && revertedPickupOrderIdSet.has(s.orderId))) &&
+            nextStop.order
+          ) {
             nextStop.order = { ...nextStop.order, status: OrderStatus.READY_FOR_PICKUP };
           }
           return nextStop;
         });
 
+        const evalDeliverySnapshot = evaluateDeliveryReturnHandover(simulatedStops);
         const isDeliveryMode =
-          route.stops.some(isLastMileDeliveryStop) && !route.stops.some(isLastMilePickupStop);
+          (route.stops.some(isLastMileDeliveryStop) && !route.stops.some(isLastMilePickupStop)) ||
+          evalDeliverySnapshot.requiredReturnStops.length > 0;
 
         let autoCompleted = false;
         let shouldClearGps = false;
@@ -2176,9 +2229,8 @@ export class RoutingService {
         let handedOverCount = 0;
 
         if (isDeliveryMode) {
-          const evalDelivery = evaluateDeliveryReturnHandover(simulatedStops);
-          requiredHandoverCount = evalDelivery.requiredReturnStops.length;
-          handedOverCount = evalDelivery.returnedStops.length;
+          requiredHandoverCount = evalDeliverySnapshot.requiredReturnStops.length;
+          handedOverCount = evalDeliverySnapshot.returnedStops.length;
         } else {
           const evalPickup = evaluatePickupRouteHandover(simulatedStops);
           requiredHandoverCount = evalPickup.requiredStops.length;
@@ -2218,6 +2270,8 @@ export class RoutingService {
 
         return {
           routeId: route.id,
+          oldDriverId: route.driverVehicleAssignment?.driverId || null,
+          revertedPickupOrderIds: Array.from(revertedPickupOrderIdSet),
           shouldClearGps,
           shouldBroadcast: true,
           response: {
@@ -2244,6 +2298,27 @@ export class RoutingService {
     }
     if (txResult.shouldBroadcast) {
       getTrackingGateway()?.broadcastRoutesUpdated();
+    }
+
+    // Tự động tái điều phối tức thời cho các đơn Hỏa tốc (EXPRESS) chưa lấy vừa quay lại READY_FOR_PICKUP
+    if (txResult.revertedPickupOrderIds && txResult.revertedPickupOrderIds.length > 0) {
+      try {
+        const expressOrders = await dbClient.order.findMany({
+          where: {
+            id: { in: txResult.revertedPickupOrderIds },
+            status: OrderStatus.READY_FOR_PICKUP,
+            service: { is: { serviceCode: 'EXPRESS' } },
+          },
+          select: { id: true },
+        });
+        for (const expOrd of expressOrders) {
+          await expressDispatchService.dispatchExpressOrder(expOrd.id, {
+            excludeDriverIds: txResult.oldDriverId ? [txResult.oldDriverId] : [],
+          });
+        }
+      } catch (err) {
+        console.warn('[RoutingService] Tái điều phối EXPRESS sau incident-stop thất bại nhẹ:', err);
+      }
     }
 
     return txResult.response;
@@ -2313,6 +2388,7 @@ export class RoutingService {
       if (s.orderId) orderIds.push(s.orderId);
     });
 
+    const revertedPickupOrderIds: string[] = [];
     const uniqueOrderIds = Array.from(new Set(orderIds));
     if (uniqueOrderIds.length > 0) {
       const orders = await prisma.order.findMany({
@@ -2329,6 +2405,7 @@ export class RoutingService {
           o.status === OrderStatus.READY_FOR_PICKUP
         ) {
           pickupOrderIds.push(o.id);
+          revertedPickupOrderIds.push(o.id);
         } else {
           deliveryOrderIds.push(o.id);
         }
@@ -2341,10 +2418,12 @@ export class RoutingService {
           data: { status: OrderStatus.READY_FOR_PICKUP },
         });
 
+        const historyActorUserId =
+          userId || driverStaff?.userId || route.driverVehicleAssignment?.driver?.userId || null;
         const historyLogs = pickupOrderIds.map((orderId) => ({
           orderId,
           status: OrderStatus.READY_FOR_PICKUP,
-          changedByUserId: userId || null,
+          changedByUserId: historyActorUserId,
           reason: `Tài xế ${driverStaff?.fullName || 'Tài xế'} đã từ chối nhận lộ trình. Lý do: ${rejectionReason}. Đơn hàng đã quay lại trạng thái Chờ lấy hàng để điều phối lại.`,
         }));
         await prisma.orderStatusHistory.createMany({ data: historyLogs as any });
@@ -2383,6 +2462,27 @@ export class RoutingService {
 
     // 5. Broadcast real-time websocket update
     getTrackingGateway()?.broadcastRoutesUpdated();
+
+    // 6. Tự động tái điều phối tức thời cho đơn Hỏa tốc (EXPRESS) sang tài xế ON_DEMAND kế tiếp (loại trừ tài xế vừa từ chối)
+    if (revertedPickupOrderIds.length > 0) {
+      try {
+        const expressOrders = await prisma.order.findMany({
+          where: {
+            id: { in: revertedPickupOrderIds },
+            status: OrderStatus.READY_FOR_PICKUP,
+            service: { is: { serviceCode: 'EXPRESS' } },
+          },
+          select: { id: true },
+        });
+        for (const expOrd of expressOrders) {
+          await expressDispatchService.dispatchExpressOrder(expOrd.id, {
+            excludeDriverIds: driverStaff?.id ? [driverStaff.id] : [],
+          });
+        }
+      } catch (err) {
+        console.warn('[RoutingService] Tái điều phối EXPRESS sau rejectRoute thất bại nhẹ:', err);
+      }
+    }
 
     return {
       success: true,

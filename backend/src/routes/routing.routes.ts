@@ -49,6 +49,12 @@ router.post(
   routingController.devReset
 );
 
+router.post(
+  '/dispatch-express/:orderId',
+  requireRoles(['ADMIN', 'STAFF']),
+  routingController.dispatchExpress
+);
+
 /**
  * @openapi
  * /routes:
