@@ -55,7 +55,9 @@ class ApiConstants {
   static String locationWards(String provinceCode) =>
       '${AppConfig.baseUrl}/locations/provinces/$provinceCode/wards';
   static String locationPlaceDetail(String placeId) =>
-      '${AppConfig.baseUrl}/locations/place-detail?placeId=$placeId';
+      '${AppConfig.baseUrl}/locations/place-detail?placeId=${Uri.encodeComponent(placeId)}';
+  static String locationGeocode(String address) =>
+      '${AppConfig.baseUrl}/locations/geocode?address=${Uri.encodeComponent(address)}';
 
   // Order Endpoints
   static String get orders => '${AppConfig.baseUrl}/orders';

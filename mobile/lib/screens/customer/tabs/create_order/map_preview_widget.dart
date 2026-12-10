@@ -16,6 +16,8 @@ class AddressMapPreview extends StatelessWidget {
   final MapController mapController;
   final bool isLocating;
   final VoidCallback onLocate;
+  final ValueChanged<LatLng>? onMapTap;
+  final bool hasRealCoords;
 
   const AddressMapPreview({
     super.key,
@@ -25,6 +27,8 @@ class AddressMapPreview extends StatelessWidget {
     required this.mapController,
     required this.isLocating,
     required this.onLocate,
+    this.onMapTap,
+    this.hasRealCoords = true,
   });
 
   @override
@@ -45,6 +49,7 @@ class AddressMapPreview extends StatelessWidget {
               options: MapOptions(
                 initialCenter: LatLng(lat, lng),
                 initialZoom: 15.0,
+                onTap: onMapTap != null ? (_, point) => onMapTap!(point) : null,
               ),
               children: [
                 TileLayer(
@@ -69,6 +74,22 @@ class AddressMapPreview extends StatelessWidget {
                 ),
               ],
             ),
+            if (!hasRealCoords)
+              Positioned(
+                top: 8,
+                left: 8,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10.0, vertical: 5.0),
+                  decoration: BoxDecoration(
+                    color: Colors.black.withValues(alpha: 0.65),
+                    borderRadius: BorderRadius.circular(14.0),
+                  ),
+                  child: const Text(
+                    'Chạm bản đồ hoặc GPS để chỉnh ghim',
+                    style: TextStyle(color: Colors.white, fontSize: 10.5, fontWeight: FontWeight.w600),
+                  ),
+                ),
+              ),
             Positioned(
               bottom: 10,
               right: 10,

@@ -448,8 +448,10 @@ class AuthService {
           if (contactPhone != null && contactPhone.isNotEmpty) 'contactPhone': contactPhone,
           'addressType': addressType,
           'isDefault': isDefault,
-          'latitude': latitude ?? 10.7725,
-          'longitude': longitude ?? 106.6980,
+          if (latitude != null && longitude != null && (latitude != 0 || longitude != 0)) ...{
+            'latitude': latitude,
+            'longitude': longitude,
+          },
         }),
       );
 
@@ -510,8 +512,10 @@ class AuthService {
           if (contactPhone != null && contactPhone.isNotEmpty) 'contactPhone': contactPhone,
           'addressType': addressType,
           'isDefault': isDefault,
-          'latitude': latitude ?? 10.7725,
-          'longitude': longitude ?? 106.6980,
+          if (latitude != null && longitude != null && (latitude != 0 || longitude != 0)) ...{
+            'latitude': latitude,
+            'longitude': longitude,
+          },
         }),
       );
 

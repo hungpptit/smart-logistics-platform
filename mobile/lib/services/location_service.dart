@@ -9,66 +9,100 @@ class AddressPrediction {
   final String description;
   final String mainText;
   final String secondaryText;
+  final double? lat;
+  final double? lng;
+  final String? provinceHint;
+  final String? communeHint;
 
   AddressPrediction({
     required this.placeId,
     required this.description,
     required this.mainText,
     required this.secondaryText,
+    this.lat,
+    this.lng,
+    this.provinceHint,
+    this.communeHint,
   });
 
   factory AddressPrediction.fromJson(Map<String, dynamic> json) {
     final structured = json['structured_formatting'] ?? {};
+    final compound = json['compound'] as Map<String, dynamic>?;
+    final loc = json['geometry']?['location'];
     return AddressPrediction(
       placeId: json['place_id'] ?? json['placeId'] ?? '',
       description: json['description'] ?? '',
       mainText: structured['main_text'] ?? json['mainText'] ?? json['description'] ?? '',
       secondaryText: structured['secondary_text'] ?? json['secondaryText'] ?? '',
+      lat: (loc?['lat'] as num?)?.toDouble(),
+      lng: (loc?['lng'] as num?)?.toDouble(),
+      provinceHint: compound?['province']?.toString(),
+      communeHint: compound?['commune']?.toString(),
     );
   }
 }
 
 class LocationService {
-  /// Fetch real-time live Vietnam address predictions from backend & live search APIs
+  static List<Map<String, dynamic>> _cachedProvinces = [];
+  static final Map<String, List<Map<String, dynamic>>> _cachedWardsByProvince = {};
+
+  /// Performs an authenticated GET with one automatic retry if JWT expired (401).
+  static Future<http.Response?> _getAuthorizedWithRetry(
+    Uri uri, {
+    Duration timeout = const Duration(seconds: 8),
+  }) async {
+    Future<http.Response> send(String? token) {
+      return http
+          .get(
+            uri,
+            headers: {
+              'Content-Type': 'application/json',
+              if (token != null && token.isNotEmpty) 'Authorization': 'Bearer $token',
+            },
+          )
+          .timeout(timeout);
+    }
+
+    var token = await AuthService.getToken();
+    var response = await send(token);
+    if (response.statusCode == 401) {
+      final refreshedToken = await AuthService.tryRefreshToken();
+      if (refreshedToken != null && refreshedToken.isNotEmpty) {
+        response = await send(refreshedToken);
+      }
+    }
+    return response;
+  }
+
+  /// Fetch real-time live Vietnam address predictions from backend & OpenStreetMap Nominatim.
   static Future<List<AddressPrediction>> fetchAutocomplete(String input) async {
     if (input.trim().length < 2) {
       return [];
     }
 
-    // 1. Call Backend API (/locations/autocomplete)
+    // 1. Call Backend API (/locations/autocomplete -> Goong Places)
     try {
-      final token = await AuthService.getToken();
       final uri = Uri.parse(ApiConstants.locationAutocomplete(input));
-      debugPrint('📡 [Autocomplete] Gọi backend: $uri');
-      final response = await http.get(
-        uri,
-        headers: {
-          'Content-Type': 'application/json',
-          if (token != null) 'Authorization': 'Bearer $token',
-        },
-      ).timeout(const Duration(seconds: 8));
-
-      debugPrint('📨 [Autocomplete] Backend status: ${response.statusCode}');
-      if (response.statusCode == 200) {
+      final response = await _getAuthorizedWithRetry(uri);
+      if (response != null && response.statusCode == 200) {
         final body = jsonDecode(response.body);
         if (body['success'] == true && body['data'] is List && (body['data'] as List).isNotEmpty) {
           final List list = body['data'];
-          debugPrint('✅ [Autocomplete] Backend trả về ${list.length} gợi ý');
-          return list.map((item) => AddressPrediction.fromJson(item)).toList();
-        } else {
-          debugPrint('⚠️ [Autocomplete] Backend trả về rỗng hoặc success=false: ${response.body.substring(0, response.body.length.clamp(0, 200))}');
+          return list
+              .whereType<Map>()
+              .map((item) => AddressPrediction.fromJson(Map<String, dynamic>.from(item)))
+              .toList();
         }
-      } else {
-        debugPrint('❌ [Autocomplete] Backend lỗi HTTP ${response.statusCode}: ${response.body.substring(0, response.body.length.clamp(0, 200))}');
       }
     } catch (e) {
-      debugPrint('💥 [Autocomplete] Không kết nối được backend: $e');
+      debugPrint('⚠️ [Autocomplete] Backend error: $e');
     }
 
-    // 2. OpenStreetMap Nominatim Live Vietnam Address Search
+    // 2. Fallback to OpenStreetMap Nominatim keeping coordinates & addressdetails hints
     try {
-      final uri = Uri.parse('https://nominatim.openstreetmap.org/search?q=${Uri.encodeComponent(input)}&countrycodes=vn&format=json&addressdetails=1&limit=5');
-      debugPrint('🌐 [Autocomplete] Thử OpenStreetMap Nominatim: $uri');
+      final uri = Uri.parse(
+        'https://nominatim.openstreetmap.org/search?q=${Uri.encodeComponent(input)}&countrycodes=vn&format=json&addressdetails=1&limit=5',
+      );
       final response = await http.get(
         uri,
         headers: {
@@ -77,332 +111,136 @@ class LocationService {
         },
       ).timeout(const Duration(seconds: 5));
 
-      debugPrint('📨 [Autocomplete] Nominatim status: ${response.statusCode}');
       if (response.statusCode == 200) {
         final List list = jsonDecode(response.body);
         if (list.isNotEmpty) {
-          debugPrint('✅ [Autocomplete] Nominatim trả về ${list.length} kết quả');
-          return list.map((item) {
-            final displayName = item['display_name'] ?? '';
-            final parts = (displayName as String).split(',');
-            final main = parts[0].trim();
-            final secondary = parts.skip(1).take(3).join(',').trim();
+          return list.map((raw) {
+            final item = Map<String, dynamic>.from(raw as Map);
+            final displayName = (item['display_name'] ?? '').toString();
+            final addrObj = item['address'] is Map ? Map<String, dynamic>.from(item['address']) : <String, dynamic>{};
+
+            final houseNumber = (addrObj['house_number'] ?? '').toString().trim();
+            final road = (addrObj['road'] ?? addrObj['street'] ?? '').toString().trim();
+            final builtMain = [houseNumber, road].where((s) => s.isNotEmpty).join(' ').trim();
+
+            final parts = displayName.split(',').map((s) => s.trim()).where((s) => s.isNotEmpty).toList();
+            final main = builtMain.isNotEmpty ? builtMain : (parts.isNotEmpty ? parts.first : displayName);
+            final secondary = parts.skip(1).take(3).join(', ');
+
+            final provHint = (addrObj['state'] ?? addrObj['province'] ?? addrObj['city'] ?? '').toString().trim();
+            final communeHint = (addrObj['suburb'] ??
+                    addrObj['quarter'] ??
+                    addrObj['neighbourhood'] ??
+                    addrObj['village'] ??
+                    addrObj['town'] ??
+                    '')
+                .toString()
+                .trim();
 
             return AddressPrediction(
-              placeId: '${item['place_id']}',
+              placeId: 'osm-${item['place_id']}',
               description: displayName,
               mainText: main,
               secondaryText: secondary,
+              lat: double.tryParse((item['lat'] ?? '').toString()),
+              lng: double.tryParse((item['lon'] ?? '').toString()),
+              provinceHint: provHint.isNotEmpty ? provHint : null,
+              communeHint: communeHint.isNotEmpty ? communeHint : null,
             );
           }).toList();
-        } else {
-          debugPrint('⚠️ [Autocomplete] Nominatim không có kết quả');
         }
       }
     } catch (e) {
-      debugPrint('💥 [Autocomplete] Nominatim lỗi: $e');
+      debugPrint('⚠️ [Autocomplete] Nominatim error: $e');
     }
 
-    // 3. Fallback Vietnam local predictions
-    debugPrint('🔴 [Autocomplete] Dùng fallback cứng nội bộ cho: "$input"');
-    return _getFallbackSuggestions(input);
+    return [];
   }
 
-  /// Synchronized call to Backend GET /locations/provinces
+  /// Synchronized call to Backend GET /locations/provinces with session cache & 401 retry.
   static Future<List<Map<String, dynamic>>> fetchProvinces() async {
     try {
-      final token = await AuthService.getToken();
       final uri = Uri.parse(ApiConstants.locationProvinces);
-      debugPrint('📡 [Provinces] Gọi API Backend: GET $uri');
-      debugPrint('🔑 [Provinces] Token: ${token != null ? "có token" : "KHÔNG có token"}');
-      final response = await http.get(
-        uri,
-        headers: {
-          'Content-Type': 'application/json',
-          if (token != null) 'Authorization': 'Bearer $token',
-        },
-      ).timeout(const Duration(seconds: 8));
-
-      debugPrint('📨 [Provinces] Status: ${response.statusCode}');
-      if (response.statusCode == 200) {
+      final response = await _getAuthorizedWithRetry(uri);
+      if (response != null && response.statusCode == 200) {
         final body = jsonDecode(response.body);
         if (body['success'] == true && body['data'] is List && (body['data'] as List).isNotEmpty) {
           final list = List<Map<String, dynamic>>.from(body['data']);
-          debugPrint('✅ [Provinces] Đã nhận ${list.length} Tỉnh/Thành từ Backend API');
+          _cachedProvinces = list;
           return list;
-        } else {
-          debugPrint('⚠️ [Provinces] Backend trả về rỗng/lỗi: ${response.body.substring(0, response.body.length.clamp(0, 300))}');
         }
-      } else if (response.statusCode == 401) {
-        debugPrint('🔐 [Provinces] Token 401 - Đang thử làm mới token...');
-        await AuthService.tryRefreshToken();
-      } else {
-        debugPrint('❌ [Provinces] HTTP lỗi ${response.statusCode}: ${response.body.substring(0, response.body.length.clamp(0, 300))}');
       }
     } catch (e) {
-      debugPrint('💥 [Provinces] Không kết nối được API: $e');
-      debugPrint('🔴 [Provinces] Rơi vào fallback 12 tỉnh cứng!');
+      debugPrint('⚠️ [Provinces] API error: $e');
     }
 
-    // Full 63 Official Vietnam Provinces & Cities
-    return [
-      {'code': '79', 'name': 'TP. Hồ Chí Minh', 'fullName': 'Thành phố Hồ Chí Minh'},
-      {'code': '01', 'name': 'Hà Nội', 'fullName': 'Thành phố Hà Nội'},
-      {'code': '48', 'name': 'Đà Nẵng', 'fullName': 'Thành phố Đà Nẵng'},
-      {'code': '31', 'name': 'Hải Phòng', 'fullName': 'Thành phố Hải Phòng'},
-      {'code': '92', 'name': 'Cần Thơ', 'fullName': 'Thành phố Cần Thơ'},
-      {'code': '74', 'name': 'Bình Dương', 'fullName': 'Tỉnh Bình Dương'},
-      {'code': '75', 'name': 'Đồng Nai', 'fullName': 'Tỉnh Đồng Nai'},
-      {'code': '77', 'name': 'Bà Rịa - Vũng Tàu', 'fullName': 'Tỉnh Bà Rịa - Vũng Tàu'},
-      {'code': '89', 'name': 'An Giang', 'fullName': 'Tỉnh An Giang'},
-      {'code': '56', 'name': 'Khánh Hòa', 'fullName': 'Tỉnh Khánh Hòa'},
-      {'code': '49', 'name': 'Quảng Nam', 'fullName': 'Tỉnh Quảng Nam'},
-      {'code': '22', 'name': 'Quảng Ninh', 'fullName': 'Tỉnh Quảng Ninh'},
-    ];
+    if (_cachedProvinces.isNotEmpty) {
+      return List<Map<String, dynamic>>.from(_cachedProvinces);
+    }
+    return [];
   }
 
-  /// Fetch Districts for selected Province (Level 2)
+  /// Fetch Districts (kept only for backward compatibility with unused legacy callers).
   static Future<List<Map<String, dynamic>>> fetchDistricts(String provinceCode) async {
-    final Map<String, List<Map<String, dynamic>>> districtsMap = {
-      '79': [
-        {'code': '760', 'name': 'Quận 1', 'fullName': 'Quận 1'},
-        {'code': '761', 'name': 'Quận 3', 'fullName': 'Quận 3'},
-        {'code': '765', 'name': 'Quận Bình Thạnh', 'fullName': 'Quận Bình Thạnh'},
-        {'code': '769', 'name': 'TP. Thủ Đức', 'fullName': 'Thành phố Thủ Đức'},
-        {'code': '766', 'name': 'Quận Tân Bình', 'fullName': 'Quận Tân Bình'},
-        {'code': '767', 'name': 'Quận 7', 'fullName': 'Quận 7'},
-        {'code': '768', 'name': 'Quận 10', 'fullName': 'Quận 10'},
-      ],
-      '01': [
-        {'code': '001', 'name': 'Quận Hoàn Kiếm', 'fullName': 'Quận Hoàn Kiếm'},
-        {'code': '002', 'name': 'Quận Ba Đình', 'fullName': 'Quận Ba Đình'},
-        {'code': '005', 'name': 'Quận Cầu Giấy', 'fullName': 'Quận Cầu Giấy'},
-        {'code': '008', 'name': 'Quận Nam Từ Liêm', 'fullName': 'Quận Nam Từ Liêm'},
-        {'code': '009', 'name': 'Quận Đống Đa', 'fullName': 'Quận Đống Đa'},
-      ],
-      '48': [
-        {'code': '490', 'name': 'Quận Hải Châu', 'fullName': 'Quận Hải Châu'},
-        {'code': '492', 'name': 'Quận Sơn Trà', 'fullName': 'Quận Sơn Trà'},
-        {'code': '491', 'name': 'Quận Thanh Khê', 'fullName': 'Quận Thanh Khê'},
-      ],
-      '74': [
-        {'code': '718', 'name': 'TP. Thủ Dầu Một', 'fullName': 'Thành phố Thủ Dầu Một'},
-        {'code': '724', 'name': 'TP. Dĩ An', 'fullName': 'Thành phố Dĩ An'},
-        {'code': '725', 'name': 'TP. Thuận An', 'fullName': 'Thành phố Thuận An'},
-      ],
-    };
-
-    return districtsMap[provinceCode] ?? [
-      {'code': 'd1', 'name': 'Quận Trung tâm', 'fullName': 'Quận Trung tâm'},
-      {'code': 'd2', 'name': 'Quận / Huyện 1', 'fullName': 'Quận / Huyện 1'},
-      {'code': 'd3', 'name': 'Quận / Huyện 2', 'fullName': 'Quận / Huyện 2'},
-    ];
+    return [];
   }
 
-  /// Synchronized call to Backend GET /locations/provinces/:provinceCode/wards
+  /// Synchronized call to Backend GET /locations/provinces/:provinceCode/wards with session cache & 401 retry.
   static Future<List<Map<String, dynamic>>> fetchWards(String provinceCode, [String? districtCode]) async {
     try {
-      final token = await AuthService.getToken();
       final uri = Uri.parse(ApiConstants.locationWards(provinceCode));
-      debugPrint('📡 [Wards] Gọi API Backend: GET $uri');
-      debugPrint('🔑 [Wards] Token: ${token != null ? "có token" : "KHÔNG có token"}');
-      final response = await http.get(
-        uri,
-        headers: {
-          'Content-Type': 'application/json',
-          if (token != null) 'Authorization': 'Bearer $token',
-        },
-      ).timeout(const Duration(seconds: 8));
-
-      debugPrint('📨 [Wards] Status: ${response.statusCode}');
-      if (response.statusCode == 200) {
+      final response = await _getAuthorizedWithRetry(uri);
+      if (response != null && response.statusCode == 200) {
         final body = jsonDecode(response.body);
         if (body['success'] == true && body['data'] is List && (body['data'] as List).isNotEmpty) {
           final list = List<Map<String, dynamic>>.from(body['data']);
-          debugPrint('✅ [Wards] Đã nhận ${list.length} Phường/Xã cho tỉnh $provinceCode từ Backend API');
+          _cachedWardsByProvince[provinceCode] = list;
           return list;
-        } else {
-          debugPrint('⚠️ [Wards] Backend trả về rỗng/lỗi: ${response.body.substring(0, response.body.length.clamp(0, 300))}');
         }
-      } else if (response.statusCode == 401) {
-        debugPrint('🔐 [Wards] Token 401 - Đang thử làm mới token...');
-        await AuthService.tryRefreshToken();
-      } else {
-        debugPrint('❌ [Wards] HTTP lỗi ${response.statusCode}: ${response.body.substring(0, response.body.length.clamp(0, 300))}');
       }
     } catch (e) {
-      debugPrint('💥 [Wards] Không kết nối được API (provinceCode=$provinceCode): $e');
-      debugPrint('🔴 [Wards] Rơi vào fallback cứng!');
+      debugPrint('⚠️ [Wards] API error (provinceCode=$provinceCode): $e');
     }
 
-    // Fallback wards by PROVINCE CODE (khi API không kết nối được)
-    final Map<String, List<Map<String, dynamic>>> wardsByProvince = {
-      '79': [ // Thành phố Hồ Chí Minh
-        {'code': '26734', 'name': 'Phường Bến Nghé', 'fullName': 'Phường Bến Nghé'},
-        {'code': '26737', 'name': 'Phường Bến Thành', 'fullName': 'Phường Bến Thành'},
-        {'code': '26740', 'name': 'Phường Đa Kao', 'fullName': 'Phường Đa Kao'},
-        {'code': '26743', 'name': 'Phường Tân Định', 'fullName': 'Phường Tân Định'},
-        {'code': '26800', 'name': 'Phường 25', 'fullName': 'Phường 25'},
-        {'code': '26820', 'name': 'Phường Thảo Điền', 'fullName': 'Phường Thảo Điền'},
-        {'code': '26823', 'name': 'Phường An Phú', 'fullName': 'Phường An Phú'},
-        {'code': '26826', 'name': 'Phường Linh Trung', 'fullName': 'Phường Linh Trung'},
-      ],
-      '01': [ // Thành phố Hà Nội
-        {'code': '00001', 'name': 'Phường Hàng Bạc', 'fullName': 'Phường Hàng Bạc'},
-        {'code': '00004', 'name': 'Phường Tràng Tiền', 'fullName': 'Phường Tràng Tiền'},
-        {'code': '00007', 'name': 'Phường Lý Thái Tổ', 'fullName': 'Phường Lý Thái Tổ'},
-        {'code': '00010', 'name': 'Phường Hàng Gai', 'fullName': 'Phường Hàng Gai'},
-        {'code': '00013', 'name': 'Phường Chương Dương', 'fullName': 'Phường Chương Dương'},
-      ],
-      '48': [ // Thành phố Đà Nẵng
-        {'code': '20194', 'name': 'Phường Hải Châu 1', 'fullName': 'Phường Hải Châu 1'},
-        {'code': '20195', 'name': 'Phường Hải Châu 2', 'fullName': 'Phường Hải Châu 2'},
-        {'code': '20197', 'name': 'Phường Nam Dương', 'fullName': 'Phường Nam Dương'},
-        {'code': '20200', 'name': 'Phường Phước Ninh', 'fullName': 'Phường Phước Ninh'},
-      ],
-      '31': [ // Thành phố Hải Phòng
-        {'code': '11977', 'name': 'Phường Máy Tơ', 'fullName': 'Phường Máy Tơ'},
-        {'code': '11980', 'name': 'Phường Máy Chai', 'fullName': 'Phường Máy Chai'},
-        {'code': '11983', 'name': 'Phường Đông Khê', 'fullName': 'Phường Đông Khê'},
-      ],
-      '92': [ // Thành phố Cần Thơ
-        {'code': '31117', 'name': 'Phường Tân An', 'fullName': 'Phường Tân An'},
-        {'code': '31120', 'name': 'Phường Lê Bình', 'fullName': 'Phường Lê Bình'},
-        {'code': '31123', 'name': 'Phường Hưng Lợi', 'fullName': 'Phường Hưng Lợi'},
-      ],
-      '74': [ // Tỉnh Bình Dương
-        {'code': '26008', 'name': 'Phường Phú Cường', 'fullName': 'Phường Phú Cường'},
-        {'code': '26011', 'name': 'Phường Phú Hòa', 'fullName': 'Phường Phú Hòa'},
-        {'code': '26014', 'name': 'Phường Phú Lợi', 'fullName': 'Phường Phú Lợi'},
-      ],
-    };
-
-    if (wardsByProvince.containsKey(provinceCode)) {
-      return wardsByProvince[provinceCode]!;
+    final cached = _cachedWardsByProvince[provinceCode];
+    if (cached != null && cached.isNotEmpty) {
+      return List<Map<String, dynamic>>.from(cached);
     }
-
-    // Generic fallback
-    return [
-      {'code': '001', 'name': 'Phường Bến Nghé', 'fullName': 'Phường Bến Nghé'},
-      {'code': '002', 'name': 'Phường Bến Thành', 'fullName': 'Phường Bến Thành'},
-      {'code': '003', 'name': 'Phường Võ Thị Sáu', 'fullName': 'Phường Võ Thị Sáu'},
-      {'code': '004', 'name': 'Phường 25', 'fullName': 'Phường 25'},
-      {'code': '005', 'name': 'Phường Thảo Điền', 'fullName': 'Phường Thảo Điền'},
-    ];
+    return [];
   }
 
-  static List<AddressPrediction> _getFallbackSuggestions(String query) {
-    final List<Map<String, String>> mockDatabase = [
-      {
-        'placeId': 'vn-1',
-        'main': '120 Lê Lợi',
-        'secondary': 'Phường Bến Thành, Quận 1, TP. Hồ Chí Minh',
-        'desc': '120 Lê Lợi, Phường Bến Thành, Quận 1, TP. Hồ Chí Minh',
-      },
-      {
-        'placeId': 'vn-2',
-        'main': '450 Điện Biên Phủ',
-        'secondary': 'Phường 25, Quận Bình Thạnh, TP. Hồ Chí Minh',
-        'desc': '450 Điện Biên Phủ, Phường 25, Quận Bình Thạnh, TP. Hồ Chí Minh',
-      },
-      {
-        'placeId': 'vn-3',
-        'main': 'Tòa nhà Landmark 81',
-        'secondary': '720A Điện Biên Phủ, Phường 22, Bình Thạnh, TP. Hồ Chí Minh',
-        'desc': 'Tòa nhà Landmark 81, 720A Điện Biên Phủ, Phường 22, Bình Thạnh, TP. Hồ Chí Minh',
-      },
-      {
-        'placeId': 'vn-4',
-        'main': 'Phố Cổ Hà Nội',
-        'secondary': 'Hàng Bạc, Hoàn Kiếm, Hà Nội',
-        'desc': 'Phố Cổ Hà Nội, Phường Hàng Bạc, Quận Hoàn Kiếm, Hà Nội',
-      },
-      {
-        'placeId': 'vn-5',
-        'main': 'Tòa nhà Keangnam Landmark 72',
-        'secondary': 'Đường Phạm Hùng, Phường Mễ Trì, Quận Nam Từ Liêm, Hà Nội',
-        'desc': 'Keangnam Landmark 72, Đường Phạm Hùng, Nam Từ Liêm, Hà Nội',
-      },
-    ];
-
-    String removeAccents(String str) {
-      const vietnameseMarks = [
-        'aàáảãạâầấẩẫậăằắẳẵặ',
-        'AÀÁẢÃẠÂẦẤẨẪẬĂẰẮẲẴẶ',
-        'eèéẻẽẹêềếểễệ',
-        'EÈÉẺẼẸÊỀẾỂỄỆ',
-        'iìíỉĩị',
-        'IÌÍỈĨỊ',
-        'oòóỏõọôồốổỗộơờớởỡợ',
-        'OÒÓỎÕỌÔỒỐỔỖỘƠỜỚỞỠỢ',
-        'uùúủũụưừứửữự',
-        'UÙÚỦŨỤƯỪỨỬỮỰ',
-        'yỳýỷỹỵ',
-        'YỲÝỶỸỴ',
-        'dđ',
-        'DĐ'
-      ];
-      String result = str;
-      for (var mark in vietnameseMarks) {
-        for (int i = 1; i < mark.length; i++) {
-          result = result.replaceAll(mark[i], mark[0]);
+  /// Forward geocode via Backend GET /locations/geocode.
+  static Future<Map<String, dynamic>?> geocodeAddress(String address) async {
+    final trimmed = address.trim();
+    if (trimmed.isEmpty) return null;
+    try {
+      final uri = Uri.parse(ApiConstants.locationGeocode(trimmed));
+      final response = await _getAuthorizedWithRetry(uri, timeout: const Duration(seconds: 6));
+      if (response != null && response.statusCode == 200) {
+        final body = jsonDecode(response.body);
+        if (body['success'] == true && body['data'] is Map) {
+          final data = Map<String, dynamic>.from(body['data']);
+          final lat = (data['latitude'] as num?)?.toDouble();
+          final lng = (data['longitude'] as num?)?.toDouble();
+          if (lat != null && lng != null && (lat != 0 || lng != 0)) {
+            return data;
+          }
         }
       }
-      return result;
+    } catch (e) {
+      debugPrint('⚠️ [Geocode] Error: $e');
     }
-
-    final q = query.toLowerCase().trim();
-    final qNoAccent = removeAccents(q);
-
-    final matches = mockDatabase.where((item) {
-      final desc = item['desc']!.toLowerCase();
-      final main = item['main']!.toLowerCase();
-      final secondary = item['secondary']!.toLowerCase();
-
-      return desc.contains(q) ||
-          main.contains(q) ||
-          secondary.contains(q) ||
-          removeAccents(desc).contains(qNoAccent) ||
-          removeAccents(main).contains(qNoAccent) ||
-          removeAccents(secondary).contains(qNoAccent);
-    }).toList();
-
-    if (matches.isEmpty) {
-      return [
-        AddressPrediction(
-          placeId: 'dyn-1',
-          description: '$query, Phường Bến Nghé, Quận 1, TP. Hồ Chí Minh',
-          mainText: query,
-          secondaryText: 'Phường Bến Nghé, Quận 1, TP. Hồ Chí Minh',
-        ),
-        AddressPrediction(
-          placeId: 'dyn-2',
-          description: '$query, Quận Hoàn Kiếm, Hà Nội',
-          mainText: query,
-          secondaryText: 'Quận Hoàn Kiếm, Hà Nội',
-        ),
-      ];
-    }
-
-    return matches
-        .map((item) => AddressPrediction(
-              placeId: item['placeId']!,
-              description: item['desc']!,
-              mainText: item['main']!,
-              secondaryText: item['secondary']!,
-            ))
-        .toList();
+    return null;
   }
 
-  /// Reverse Geocode: Chuyển từ Tọa độ GPS [lat, lng] sang Địa chỉ văn bản + Tỉnh/Phường
-  /// Reverse Geocode: Chuyển từ Tọa độ GPS [lat, lng] sang Địa chỉ văn bản + Tỉnh/Phường
+  /// Reverse Geocode: GPS [lat, lng] -> short/formatted address + Province/Commune hints.
   static Future<Map<String, dynamic>?> reverseGeocode(double lat, double lng) async {
     String formattedAddress = '';
     String shortAddress = '';
     String provinceName = '';
     String communeName = '';
 
-    // 1. Thử gọi OpenStreetMap Nominatim
+    // 1. OpenStreetMap Nominatim
     try {
       final uri = Uri.parse(
         'https://nominatim.openstreetmap.org/reverse?lat=$lat&lon=$lng&format=json&addressdetails=1',
@@ -443,9 +281,11 @@ class LocationService {
         final neighbourhood = (addressObj['neighbourhood'] ?? addressObj['residential'] ?? '') as String;
 
         if (houseNumber.isNotEmpty && road.isNotEmpty) {
-          shortAddress = neighbourhood.isNotEmpty ? '$neighbourhood, $houseNumber $road' : '$houseNumber $road';
+          shortAddress = neighbourhood.isNotEmpty && !neighbourhood.toLowerCase().startsWith('phường') && !neighbourhood.toLowerCase().startsWith('xã')
+              ? '$houseNumber $road, $neighbourhood'
+              : '$houseNumber $road';
         } else if (road.isNotEmpty) {
-          shortAddress = neighbourhood.isNotEmpty ? '$neighbourhood, $road' : road;
+          shortAddress = road;
         } else if (formattedAddress.isNotEmpty) {
           final parts = formattedAddress.split(',');
           shortAddress = parts.take(2).join(',').trim();
@@ -455,7 +295,7 @@ class LocationService {
       debugPrint('⚠️ Nominatim Reverse Geocode timeout/error: $e');
     }
 
-    // 2. Fallback hoặc bổ sung dữ liệu Tỉnh/Phường từ BigDataCloud API miễn phí
+    // 2. Supplement Province/Commune via BigDataCloud when missing or Thu Duc city
     if (provinceName.isEmpty || provinceName.toLowerCase().contains('thủ đức') || communeName.isEmpty) {
       try {
         final uriBdc = Uri.parse(
@@ -499,23 +339,202 @@ class LocationService {
   /// Synchronized call to Backend GET /locations/place-detail?placeId=...
   static Future<Map<String, dynamic>?> fetchPlaceDetail(String placeId) async {
     try {
-      final token = await AuthService.getToken();
       final uri = Uri.parse(ApiConstants.locationPlaceDetail(placeId));
-      final response = await http.get(
-        uri,
-        headers: {
-          'Content-Type': 'application/json',
-          if (token != null) 'Authorization': 'Bearer $token',
-        },
-      ).timeout(const Duration(seconds: 3));
-
-      if (response.statusCode == 200) {
+      final response = await _getAuthorizedWithRetry(uri, timeout: const Duration(seconds: 4));
+      if (response != null && response.statusCode == 200) {
         final body = jsonDecode(response.body);
-        if (body['success'] == true) {
-          return body['data'];
+        if (body['success'] == true && body['data'] is Map) {
+          return Map<String, dynamic>.from(body['data']);
         }
       }
     } catch (_) {}
     return null;
+  }
+
+  // ===========================================================================
+  // Shared Vietnamese Administrative Normalization & Line1 Extraction Helpers
+  // ===========================================================================
+
+  static String normalizeProvinceName(String raw) {
+    return raw
+        .toLowerCase()
+        .replaceAll(RegExp(r'\btp\.?\s*hcm\b|\bhcm\b|\bsài gòn\b'), 'hồ chí minh')
+        .replaceAll(RegExp(r'^(thành phố|tỉnh|tp\.?)\s+', caseSensitive: false), '')
+        .trim();
+  }
+
+  static String? matchProvinceCode(List<Map<String, dynamic>> provinces, String? rawName) {
+    if (rawName == null || rawName.trim().isEmpty || provinces.isEmpty) return null;
+    final target = normalizeProvinceName(rawName);
+    if (target.isEmpty) return null;
+
+    for (final p in provinces) {
+      final full = normalizeProvinceName((p['fullName'] ?? '').toString());
+      final name = normalizeProvinceName((p['name'] ?? '').toString());
+      if (full == target || name == target) {
+        return '${p['code']}';
+      }
+    }
+
+    final sorted = List<Map<String, dynamic>>.from(provinces)
+      ..sort((a, b) => (b['name'] ?? '').toString().length.compareTo((a['name'] ?? '').toString().length));
+    for (final p in sorted) {
+      final name = normalizeProvinceName((p['name'] ?? '').toString());
+      if (name.length >= 2 && (target.contains(name) || name.contains(target))) {
+        return '${p['code']}';
+      }
+    }
+    return null;
+  }
+
+  static String normalizeWardName(String raw) {
+    return raw
+        .toLowerCase()
+        .replaceAll(RegExp(r'^(phường|xã|thị trấn|p\.|x\.)\s+', caseSensitive: false), '')
+        .trim();
+  }
+
+  static String? matchWardCode(List<Map<String, dynamic>> wards, String? rawName) {
+    if (rawName == null || rawName.trim().isEmpty || wards.isEmpty) return null;
+    final rawTarget = normalizeWardName(rawName);
+    if (rawTarget.isEmpty) return null;
+    final noUnit = rawTarget.replaceAll(RegExp(r'\s+[a-z0-9]$', caseSensitive: false), '').trim();
+
+    for (final w in wards) {
+      final full = (w['fullName'] ?? '').toString().toLowerCase().trim();
+      final nameClean = normalizeWardName((w['name'] ?? '').toString());
+      if (full == rawName.toLowerCase().trim() || nameClean == rawTarget) {
+        return '${w['code']}';
+      }
+    }
+
+    if (noUnit.isNotEmpty && noUnit != rawTarget) {
+      for (final w in wards) {
+        if (normalizeWardName((w['name'] ?? '').toString()) == noUnit) {
+          return '${w['code']}';
+        }
+      }
+    }
+
+    final sorted = List<Map<String, dynamic>>.from(wards)
+      ..sort((a, b) => (b['name'] ?? '').toString().length.compareTo((a['name'] ?? '').toString().length));
+    for (final w in sorted) {
+      final wc = normalizeWardName((w['name'] ?? '').toString());
+      if (wc.length >= 3 && (rawTarget.contains(wc) || wc.contains(rawTarget))) {
+        return '${w['code']}';
+      }
+    }
+    return null;
+  }
+
+  /// Removes redundant ward/district/province/country fragments from an addressLine1 value.
+  static String stripAdminSuffixFromLine1(
+    String rawLine1, {
+    String? wardName,
+    String? provinceName,
+  }) {
+    final result = rawLine1.trim();
+    if (result.isEmpty) return '';
+
+    final parts = result.split(',').map((p) => p.trim()).where((p) => p.isNotEmpty).toList();
+    if (parts.length <= 1) return result;
+
+    final wardNorm = wardName != null && wardName.trim().isNotEmpty ? normalizeWardName(wardName) : '';
+    final wardNoUnit = wardNorm.replaceAll(RegExp(r'\s+[a-z0-9]$', caseSensitive: false), '').trim();
+    final provNorm = provinceName != null && provinceName.trim().isNotEmpty ? normalizeProvinceName(provinceName) : '';
+
+    final kept = <String>[parts.first];
+    for (int i = 1; i < parts.length; i++) {
+      final seg = parts[i];
+      final segLower = seg.toLowerCase();
+      final segWardNorm = normalizeWardName(seg);
+      final segProvNorm = normalizeProvinceName(seg);
+
+      final isCountry = segLower == 'vietnam' || segLower == 'việt nam' || RegExp(r'^\d{5,6}$').hasMatch(segLower);
+      final isProvince = provNorm.isNotEmpty && (segProvNorm == provNorm || segProvNorm.contains(provNorm));
+      final isWard = wardNorm.isNotEmpty &&
+          (segWardNorm == wardNorm ||
+              (wardNoUnit.isNotEmpty && segWardNorm == wardNoUnit) ||
+              segWardNorm.contains(wardNorm));
+      final isRedundantDistrict = RegExp(
+        r'^(quận|huyện|thị xã|tp\.?\s*thủ đức|thành phố thủ đức|q\.\s*\d+|q\d+)\b',
+        caseSensitive: false,
+      ).hasMatch(segLower);
+
+      if (!isCountry && !isProvince && !isWard && !isRedundantDistrict) {
+        kept.add(seg);
+      }
+    }
+
+    return kept.join(', ').trim();
+  }
+
+  /// Extracts clean street/house line1 from autocomplete/place-detail output without losing street numbers.
+  static String extractCleanAddressLine1({
+    String? formattedAddress,
+    String? mainText,
+    String? secondaryText,
+    String? wardName,
+    String? provinceName,
+  }) {
+    final full = (formattedAddress ?? '').trim();
+    if (full.isNotEmpty) {
+      final stripped = stripAdminSuffixFromLine1(
+        full,
+        wardName: wardName,
+        provinceName: provinceName,
+      );
+      if (stripped.isNotEmpty) {
+        return stripped;
+      }
+    }
+
+    final cleanMain = (mainText ?? '').trim();
+    final cleanSec = (secondaryText ?? '').trim();
+    if (cleanMain.isNotEmpty && cleanSec.isNotEmpty) {
+      final secFirst = cleanSec.split(',').first.trim();
+      final secFirstLower = secFirst.toLowerCase();
+      final secNorm = normalizeWardName(secFirst);
+      final isAdminSeg = secFirstLower.startsWith('phường') ||
+          secFirstLower.startsWith('xã') ||
+          secFirstLower.startsWith('quận') ||
+          secFirstLower.startsWith('huyện') ||
+          secFirstLower.startsWith('thị') ||
+          secFirstLower.startsWith('thành phố') ||
+          (wardName != null && wardName.isNotEmpty && secNorm == normalizeWardName(wardName));
+      if (!isAdminSeg && RegExp(r'\d').hasMatch(secFirst)) {
+        return '$cleanMain, $secFirst';
+      }
+    }
+
+    return cleanMain;
+  }
+
+  /// Builds order address JSON payload, omitting fallback/default coordinates unless real coords exist.
+  static Map<String, dynamic> buildOrderAddressPayload({
+    required String addressLine1,
+    required String province,
+    required String ward,
+    String? wardCode,
+    double? latitude,
+    double? longitude,
+    bool hasRealCoords = false,
+  }) {
+    final map = <String, dynamic>{
+      'addressLine1': addressLine1.trim(),
+      'province': province,
+      'ward': ward,
+    };
+    if (wardCode != null && wardCode.isNotEmpty) {
+      map['wardCode'] = wardCode;
+    }
+    if (hasRealCoords &&
+        latitude != null &&
+        longitude != null &&
+        (latitude != 0 || longitude != 0)) {
+      map['latitude'] = latitude;
+      map['longitude'] = longitude;
+    }
+    return map;
   }
 }
