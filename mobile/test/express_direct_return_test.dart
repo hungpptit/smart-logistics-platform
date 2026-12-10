@@ -248,5 +248,85 @@ void main() {
       expect(progress.returnedCount, 0);
       expect(progress.pendingOrderCodes, ['ORD-EXP-001']);
     });
+
+    test('Express Driver Handoff Stop 1 zeroes cash collection and stays active until DEPARTED', () {
+      final breakdown = resolveDriverStopPayment(
+        firstOrder: {
+          'orderCode': 'ORD-HND-001',
+          'codAmount': 350000,
+          'payment': {
+            'feePayer': 'SENDER',
+            'shippingPaymentTiming': 'ON_PICKUP',
+            'shippingPaymentStatus': 'UNPAID',
+            'shippingCollectionStatus': 'PENDING_COLLECTION',
+            'finalShippingFee': 50000,
+          },
+        },
+        stop: {
+          'id': 'stop-hnd-1',
+          'status': 'ARRIVED',
+          'stopType': 'PICKUP',
+          'addressSnapshot': '$kExpressHandoffStopPrefix Nhận từ Tài xế A (0909111222)',
+        },
+        stopType: 'PICKUP',
+        codAmount: 350000,
+        shippingFee: 50000,
+      );
+
+      expect(breakdown.isExpressDriverHandoffStop, isTrue);
+      expect(breakdown.totalToCollect, 0);
+      expect(breakdown.requiresPickupCashCollection, isFalse);
+
+      final mapped = mapRouteToStops(
+        firstRoute: {
+          'id': 'rt-hnd-1',
+          'routeCode': 'RT-HND-001',
+          'status': 'ASSIGNED',
+          'shipments': <dynamic>[],
+        },
+        stopsRaw: [
+          {
+            'id': 'stop-hnd-1',
+            'stopType': 'PICKUP',
+            'status': 'ARRIVED',
+            'orderId': 'ord-hnd-1',
+            'facilityId': null,
+            'addressSnapshot': '$kExpressHandoffStopPrefix Nhận từ Tài xế A (0909111222)',
+            'order': {
+              'id': 'ord-hnd-1',
+              'orderCode': 'ORD-HND-001',
+              'status': 'OUT_FOR_DELIVERY',
+              'codAmount': 350000,
+              'shippingFee': 50000,
+              'service': {'code': 'EXPRESS', 'name': 'Hỏa tốc 2h'},
+            },
+          },
+          {
+            'id': 'stop-hnd-2',
+            'stopType': 'DELIVERY',
+            'status': 'PENDING',
+            'orderId': 'ord-hnd-1',
+            'facilityId': null,
+            'addressSnapshot': '180 Đặng Văn Bi',
+            'order': {
+              'id': 'ord-hnd-1',
+              'orderCode': 'ORD-HND-001',
+              'status': 'OUT_FOR_DELIVERY',
+              'codAmount': 350000,
+              'shippingFee': 50000,
+              'service': {'code': 'EXPRESS', 'name': 'Hỏa tốc 2h'},
+            },
+          },
+        ],
+        isLinehaulDriverProfile: false,
+        isRouteStarted: true,
+        prevLoadedTotesCount: 0,
+      );
+
+      expect(mapped.mappedStops[0]['isExpressDriverHandoff'], isTrue);
+      expect(mapped.mappedStops[0]['isActive'], isTrue);
+      expect(mapped.mappedStops[0]['totalToCollect'], 0);
+      expect(mapped.mappedStops[0]['status'], isNot('ĐÃ NHẬN BÀN GIAO'));
+    });
   });
 }

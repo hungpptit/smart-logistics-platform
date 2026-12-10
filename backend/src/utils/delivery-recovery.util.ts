@@ -17,6 +17,7 @@ export const MAX_MANDATORY_DELIVERY_ATTEMPTS = 3;
 export const EXPRESS_SERVICE_CODE = 'EXPRESS';
 export const EXPRESS_RETURN_FEE_RATE = 0.7;
 export const EXPRESS_RETURN_STOP_PREFIX = '[HOÀN TRẢ NGƯỜI GỬI]';
+export const EXPRESS_HANDOFF_STOP_PREFIX = '[NHẬN BÀN GIAO TÀI XẾ]';
 
 export function isExpressServiceCode(serviceCode?: string | null): boolean {
   return String(serviceCode || '').trim().toUpperCase() === EXPRESS_SERVICE_CODE;
@@ -24,6 +25,10 @@ export function isExpressServiceCode(serviceCode?: string | null): boolean {
 
 export function isExpressReturnToSenderAddressSnapshot(addressSnapshot?: string | null): boolean {
   return String(addressSnapshot || '').trim().startsWith(EXPRESS_RETURN_STOP_PREFIX);
+}
+
+export function isExpressDriverHandoffAddressSnapshot(addressSnapshot?: string | null): boolean {
+  return String(addressSnapshot || '').trim().startsWith(EXPRESS_HANDOFF_STOP_PREFIX);
 }
 
 export const RETURN_ELIGIBLE_MANUAL_REFUND_STATUSES: ReadonlySet<OrderStatus> = new Set([

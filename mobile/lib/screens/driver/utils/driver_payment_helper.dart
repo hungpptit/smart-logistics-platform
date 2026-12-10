@@ -1,9 +1,14 @@
 import 'dart:math';
 
 const String kExpressReturnStopPrefix = '[HOÀN TRẢ NGƯỜI GỬI]';
+const String kExpressHandoffStopPrefix = '[NHẬN BÀN GIAO TÀI XẾ]';
 
 bool isExpressReturnAddressSnapshot(String? snapshot) {
   return (snapshot ?? '').trim().startsWith(kExpressReturnStopPrefix);
+}
+
+bool isExpressHandoffAddressSnapshot(String? snapshot) {
+  return (snapshot ?? '').trim().startsWith(kExpressHandoffStopPrefix);
 }
 
 class DriverStopPaymentBreakdown {
@@ -26,6 +31,7 @@ class DriverStopPaymentBreakdown {
   final bool requiresDeliveryCollection;
   final bool isDeliveryOnlineSettled;
   final bool isExpressReturnToSenderStop;
+  final bool isExpressDriverHandoffStop;
   final double expressReturnShippingFee;
   final double outboundUnpaidAtReturn;
   final double totalExpressReturnToCollect;
@@ -50,6 +56,7 @@ class DriverStopPaymentBreakdown {
     required this.requiresDeliveryCollection,
     required this.isDeliveryOnlineSettled,
     this.isExpressReturnToSenderStop = false,
+    this.isExpressDriverHandoffStop = false,
     this.expressReturnShippingFee = 0.0,
     this.outboundUnpaidAtReturn = 0.0,
     this.totalExpressReturnToCollect = 0.0,
@@ -148,6 +155,36 @@ DriverStopPaymentBreakdown resolveDriverStopPayment({
           .toString()
           .trim()
           .toUpperCase();
+  final bool isExpressDriverHandoffStop =
+      stopType.toUpperCase() == 'PICKUP' &&
+      stop?['facilityId'] == null &&
+      isExpressHandoffAddressSnapshot(addressSnap);
+
+  if (isExpressDriverHandoffStop) {
+    return DriverStopPaymentBreakdown(
+      feePayer: feePayer,
+      shippingPaymentTiming: shippingPaymentTiming,
+      shippingPaymentStatus: shippingPaymentStatus,
+      codCollectionStatus: codCollectionStatus,
+      shippingCollectionStatus: shippingCollectionStatus,
+      codAmount: 0.0,
+      shippingFee: shippingFee.toDouble(),
+      isReceiverPayFee: isReceiverPayFee,
+      pickupShippingToCollect: 0.0,
+      deliveryCodToCollect: 0.0,
+      deliveryShippingToCollect: 0.0,
+      totalDeliveryToCollect: 0.0,
+      totalToCollect: 0.0,
+      requiresPickupCashCollection: false,
+      isUnpaidPrepaidPlanA: false,
+      isPickupOnlineSettled: false,
+      requiresDeliveryCollection: false,
+      isDeliveryOnlineSettled: false,
+      isExpressReturnToSenderStop: false,
+      isExpressDriverHandoffStop: true,
+    );
+  }
+
   final bool isExpressReturnToSenderStop =
       stopType.toUpperCase() == 'DELIVERY' &&
       stop?['facilityId'] == null &&

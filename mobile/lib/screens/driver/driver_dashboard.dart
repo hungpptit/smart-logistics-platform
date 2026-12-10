@@ -1187,7 +1187,40 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
 
     // Luồng Shipper Chặng Cuối (Last-Mile)
     final orderCode = stop['orderCode'];
+    final bool isExpressHandoffStop = stop['isExpressDriverHandoff'] == true;
     final bool isExpressReturnStop = stop['isExpressReturnToSender'] == true;
+    if (isExpressHandoffStop) {
+      if (_activeRouteId == null || orderCode == null) return;
+      final handoffRes = await DriverService.confirmExpressHandoffScan(
+        routeId: _activeRouteId!,
+        orderCode: orderCode.toString(),
+        latitude: _currentLocation.latitude,
+        longitude: _currentLocation.longitude,
+      );
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).clearSnackBars();
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            handoffRes.message,
+            style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12.5),
+          ),
+          backgroundColor: handoffRes.success ? Colors.green.shade700 : AppColors.error,
+          behavior: SnackBarBehavior.floating,
+          duration: const Duration(seconds: 4),
+        ),
+      );
+      if (handoffRes.success) {
+        _advanceToNextStopInUi(
+          stop,
+          isPickupStop: true,
+          nextStatus: 'PICKED_UP',
+        );
+        unawaited(_initSocketAndFetchRoutes(force: true));
+      }
+      return;
+    }
+
     final bool isPickupStop = !isExpressReturnStop &&
         (stop['isPickup'] == true ||
             stop['stopType'] == 'PICKUP' ||

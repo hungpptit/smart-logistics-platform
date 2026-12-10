@@ -1,5 +1,8 @@
 import { OrderStatus, RouteStopStatus } from '@prisma/client';
-import { isExpressReturnToSenderAddressSnapshot } from './delivery-recovery.util';
+import {
+  isExpressDriverHandoffAddressSnapshot,
+  isExpressReturnToSenderAddressSnapshot,
+} from './delivery-recovery.util';
 
 /**
  * Shared constants and pure helpers for Last-Mile PICKUP & DELIVERY warehouse handover reconciliation.
@@ -140,6 +143,18 @@ export function isExpressReturnToSenderStop(stop: {
   );
 }
 
+export function isExpressDriverHandoffStop(stop: {
+  stopType: string;
+  facilityId?: string | null;
+  addressSnapshot?: string | null;
+}): boolean {
+  return (
+    stop.stopType === 'PICKUP' &&
+    !stop.facilityId &&
+    isExpressDriverHandoffAddressSnapshot(stop.addressSnapshot)
+  );
+}
+
 export function isOrderHandedOverToWarehouse(status?: OrderStatus | string | null): boolean {
   if (!status) return false;
   return (PICKUP_HANDED_OVER_STATUSES as readonly string[]).includes(status);
@@ -235,6 +250,9 @@ export function evaluatePickupRouteHandover(stops: PickupStopSnapshot[]) {
     const oid = resolveStopOrderId(s);
     if (!oid || !directExpressOrderIds.has(oid)) return false;
     const stopStatus = String(s.status || '').trim().toUpperCase();
+    if (isExpressDriverHandoffStop(s)) {
+      return stopStatus === 'COMPLETED' || stopStatus === 'DEPARTED';
+    }
     const ord = resolveStopOrderSnapshot(s);
     const orderStatus = String(ord?.status || '').trim().toUpperCase();
     return (
@@ -253,6 +271,9 @@ export function evaluatePickupRouteHandover(stops: PickupStopSnapshot[]) {
 
   const unfinishedStops = requiredStops.filter((s) => {
     const stopStatus = String(s.status || '').trim().toUpperCase();
+    if (isExpressDriverHandoffStop(s)) {
+      return stopStatus !== 'COMPLETED' && stopStatus !== 'DEPARTED';
+    }
     const ord = resolveStopOrderSnapshot(s);
     const orderStatus = String(ord?.status || '').trim().toUpperCase();
     const pickedOrHandedOver =
@@ -328,7 +349,8 @@ export function evaluateDeliveryReturnHandover(stops: PickupStopSnapshot[]) {
       const pOrderStatus = String(pOrd?.status || '').trim().toUpperCase();
       if (
         pStopStatus === 'FAILED' ||
-        (pStopStatus === 'SKIPPED' && DIRECT_EXPRESS_UNPICKED_STATUSES.has(pOrderStatus)) ||
+        (pStopStatus === 'SKIPPED' &&
+          (DIRECT_EXPRESS_UNPICKED_STATUSES.has(pOrderStatus) || isExpressDriverHandoffStop(s))) ||
         pOrderStatus === OrderStatus.PICK_FAILED
       ) {
         unpickedExpressPickupOrderIds.add(oid);

@@ -33,6 +33,8 @@ class ApiConstants {
   static String routeStart(String id) => '${AppConfig.baseUrl}/routes/$id/start';
   static String routeComplete(String id) => '${AppConfig.baseUrl}/routes/$id/complete';
   static String routeIncidentStop(String id) => '${AppConfig.baseUrl}/routes/$id/incident-stop';
+  static String routeExpressHandoffScan(String id) =>
+      '${AppConfig.baseUrl}/routes/$id/express-handoff-scan';
   static String routeReject(String id) => '${AppConfig.baseUrl}/routes/$id/reject';
   static String get dutyStatus => '${AppConfig.baseUrl}/drivers/duty-status';
 

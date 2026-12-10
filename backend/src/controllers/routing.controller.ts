@@ -218,6 +218,33 @@ export class RoutingController {
     }
   };
 
+  public expressHandoffScan = async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const { id } = req.params;
+      const { orderCode, latitude, longitude } = req.body || {};
+      const user = (req as any).user;
+
+      const result = await this.routingService.confirmExpressIncidentHandoffScan(
+        id,
+        orderCode,
+        user?.id,
+        Array.isArray(user?.roles) ? user.roles : [],
+        {
+          latitude: latitude !== undefined ? Number(latitude) : undefined,
+          longitude: longitude !== undefined ? Number(longitude) : undefined,
+        }
+      );
+
+      return res.status(200).json({
+        success: true,
+        message: result.message,
+        data: result,
+      });
+    } catch (error) {
+      next(error);
+    }
+  };
+
   public dispatchExpress = async (req: Request, res: Response, next: NextFunction) => {
     try {
       const { orderId } = req.params;

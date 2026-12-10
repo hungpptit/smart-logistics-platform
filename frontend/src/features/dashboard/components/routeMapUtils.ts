@@ -499,14 +499,19 @@ export function buildRoutePathPlan(
             const hasReturnToSender = g.stops.some((s) =>
               String(s?.addressSnapshot || '').trim().startsWith('[HOÀN TRẢ NGƯỜI GỬI]')
             );
+            const hasDriverHandoff = g.stops.some((s) =>
+              String(s?.addressSnapshot || '').trim().startsWith('[NHẬN BÀN GIAO TÀI XẾ]')
+            );
             const prefix =
-              hasReturnToSender && !hasPickupStop
-                ? 'Hoàn'
-                : hasPickupStop && !hasDeliveryStop
-                  ? 'Lấy'
-                  : !hasPickupStop && hasDeliveryStop
-                    ? 'Giao'
-                    : 'Điểm';
+              hasDriverHandoff && !hasReturnToSender
+                ? 'Nhận bàn giao'
+                : hasReturnToSender && !hasPickupStop
+                  ? 'Hoàn'
+                  : hasPickupStop && !hasDeliveryStop
+                    ? 'Lấy'
+                    : !hasPickupStop && hasDeliveryStop
+                      ? 'Giao'
+                      : 'Điểm';
             return {
               kind: 'STOP' as const,
               pointIndex: g.pointIndex,

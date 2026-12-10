@@ -21,12 +21,15 @@ import {
   evaluateDeliveryReturnHandover,
   evaluatePickupRouteHandover,
   extractDirectExpressOrderIds,
+  isDirectExpressRoute,
+  isExpressDriverHandoffStop,
   isExpressReturnToSenderStop,
   isIncidentSkippedStop,
   isLastMileDeliveryStop,
   isLastMilePickupStop,
 } from '../../utils/pickup-handover.util';
 import { expressDispatchService } from './express_dispatch.service';
+import { SettingService } from '../setting.service';
 
 /**
  * Xóa toàn bộ key GPS live trên Redis cho lộ trình đã kết thúc (dùng chung sau khi commit transaction).
@@ -1075,6 +1078,18 @@ export class RoutingService {
    * Populate real-time GPS coordinates only for active/assigned routes
    */
   public async getAllRoutes(filters: { status?: any; facilityId?: string; driverId?: string }) {
+    const expiredHandoffCount = await prisma.route.count({
+      where: {
+        status: RouteStatus.IN_PROGRESS,
+        incidentFallbackDeadlineAt: { lte: new Date() },
+      },
+    });
+    if (expiredHandoffCount > 0) {
+      await this.processExpiredExpressIncidentFallbacks().catch((err) => {
+        console.warn('[RoutingService] processExpiredExpressIncidentFallbacks error:', err);
+      });
+    }
+
     const facilitySelect = {
       id: true,
       facilityCode: true,
@@ -1952,7 +1967,13 @@ export class RoutingService {
             driverVehicleAssignment: {
               include: {
                 driver: {
-                  select: { id: true, userId: true, fullName: true },
+                  select: {
+                    id: true,
+                    userId: true,
+                    fullName: true,
+                    phone: true,
+                    location: { select: { latitude: true, longitude: true } },
+                  },
                 },
               },
             },
@@ -2298,10 +2319,43 @@ export class RoutingService {
           }
         }
 
+        const isDirectExpress = isDirectExpressRoute(route.stops as any);
+        const expressDeliveryTargets = isDirectExpress
+          ? classified.deliveryIncidentStops.filter((item) => Boolean(item.orderId))
+          : [];
+        const expressWaitMin = 5;
+        const fallbackDeadline =
+          expressDeliveryTargets.length > 0
+            ? new Date(Date.now() + expressWaitMin * 60_000)
+            : null;
+
+        if (fallbackDeadline) {
+          await tx.route.update({
+            where: { id: route.id },
+            data: { incidentFallbackDeadlineAt: fallbackDeadline },
+          });
+        }
+
+        const driverGpsLat = route.driverVehicleAssignment?.driver?.location?.latitude ?? null;
+        const driverGpsLng = route.driverVehicleAssignment?.driver?.location?.longitude ?? null;
+        const expressDeliveryHandoffs = expressDeliveryTargets.map((item) => {
+          const stopObj = route.stops.find((s) => s.id === item.stopId);
+          return {
+            orderId: item.orderId!,
+            isReturnLeg: item.orderStatus === OrderStatus.RETURNING,
+            lat: driverGpsLat ?? stopObj?.latitude ?? null,
+            lng: driverGpsLng ?? stopObj?.longitude ?? null,
+          };
+        });
+
         return {
           routeId: route.id,
           oldDriverId: route.driverVehicleAssignment?.driverId || null,
+          oldDriverName: route.driverVehicleAssignment?.driver?.fullName || 'Tài xế Hỏa tốc',
+          oldDriverPhone: route.driverVehicleAssignment?.driver?.phone || null,
           revertedPickupOrderIds: Array.from(revertedPickupOrderIdSet),
+          expressDeliveryHandoffs,
+          fallbackDeadline,
           shouldClearGps,
           shouldBroadcast: true,
           response: {
@@ -2314,9 +2368,12 @@ export class RoutingService {
             autoCompleted,
             requiredHandoverCount,
             handedOverCount,
+            incidentFallbackDeadlineAt: fallbackDeadline,
             message: autoCompleted
               ? `Đã ghi nhận dừng sự cố chuyến [${route.routeCode}]. Không có kiện nào trên xe nên chuyến đã được chốt hoàn thành và trả ${incidentTargets.length} đơn về kho điều phối lại.`
-              : `Đã ghi nhận dừng sự cố chuyến [${route.routeCode}] (${incidentTargets.length} điểm dừng lại). Vui lòng mở mã QR chuyến để kho quét đủ ${requiredHandoverCount} kiện trên xe.`,
+              : expressDeliveryHandoffs.length > 0
+                ? `Đã ghi nhận sự cố chuyến [${route.routeCode}]. Hệ thống đang tìm tài xế Hỏa tốc khác tới nhận bàn giao ngoài đường (tối đa ${expressWaitMin} phút).`
+                : `Đã ghi nhận dừng sự cố chuyến [${route.routeCode}] (${incidentTargets.length} điểm dừng lại). Vui lòng mở mã QR chuyến để kho quét đủ ${requiredHandoverCount} kiện trên xe.`,
           },
         };
       },
@@ -2328,6 +2385,39 @@ export class RoutingService {
     }
     if (txResult.shouldBroadcast) {
       getTrackingGateway()?.broadcastRoutesUpdated();
+    }
+
+    // Bắn sang tài xế Hỏa tốc B ngoài đường (chỉ cho EXPRESS đang đi giao hoặc đang hoàn)
+    let expressHandoffResults: Array<Record<string, any>> = [];
+    if (txResult.expressDeliveryHandoffs && txResult.expressDeliveryHandoffs.length > 0 && txResult.oldDriverId) {
+      const expressCfg = await new SettingService().getExpressIncidentConfig();
+      if (expressCfg.waitMinutes !== 5) {
+        await dbClient.route.update({
+          where: { id: txResult.routeId },
+          data: {
+            incidentFallbackDeadlineAt: new Date(Date.now() + expressCfg.waitMinutes * 60_000),
+          },
+        });
+      }
+      for (const h of txResult.expressDeliveryHandoffs) {
+        if (h.lat == null || h.lng == null) continue;
+        try {
+          const res = await expressDispatchService.dispatchExpressIncidentHandoff({
+            orderId: h.orderId,
+            fromRouteId: txResult.routeId,
+            fromDriverId: txResult.oldDriverId,
+            fromDriverName: txResult.oldDriverName,
+            fromDriverPhone: txResult.oldDriverPhone,
+            handoffCoords: { lat: h.lat, lng: h.lng },
+            isReturnLeg: h.isReturnLeg,
+            searchRadiusKm: expressCfg.searchRadiusKm,
+            actorUserId: userId,
+          });
+          expressHandoffResults.push({ orderId: h.orderId, ...res });
+        } catch (err) {
+          console.warn('[RoutingService] dispatchExpressIncidentHandoff error:', err);
+        }
+      }
     }
 
     // Tự động tái điều phối tức thời cho các đơn Hỏa tốc (EXPRESS) chưa lấy vừa quay lại READY_FOR_PICKUP
@@ -2351,7 +2441,10 @@ export class RoutingService {
       }
     }
 
-    return txResult.response;
+    return {
+      ...txResult.response,
+      ...(expressHandoffResults.length > 0 ? { expressHandoffs: expressHandoffResults } : {}),
+    };
   }
 
   /**
@@ -2519,6 +2612,355 @@ export class RoutingService {
       message: `Đã từ chối và giải phóng lộ trình ${route.routeCode || route.id} thành công!`,
       revertedOrdersCount: uniqueOrderIds.length,
     };
+  }
+
+  /**
+   * Tài xế B quét mã đơn/kiện để nhận bàn giao ngoài đường từ tài xế A bị sự cố (EXPRESS).
+   * - Trong 1 transaction có lock:
+   *   1. Chuyển ShipmentPackage (tôn trọng @unique(packageId)) sang Shipment mới của chuyến B.
+   *   2. Đóng Stop 1 [NHẬN BÀN GIAO TÀI XẾ] -> DEPARTED, kích hoạt Stop 2 -> ARRIVED, chuyến B -> IN_PROGRESS.
+   *   3. Đóng chuyến sự cố của A -> COMPLETED, xóa incidentFallbackDeadlineAt.
+   *   4. Ghi RouteAdjustmentLog (EXPRESS_HANDOFF kèm GPS) & TrackingEvent.
+   */
+  public async confirmExpressIncidentHandoffScan(
+    routeIdOrCode: string,
+    scannedCodeRaw: string,
+    userId: string,
+    userRoles: string[] = [],
+    coords?: { latitude?: number; longitude?: number }
+  ) {
+    const cleanCode = String(scannedCodeRaw || '').trim().toUpperCase();
+    if (!cleanCode) {
+      throw new BadRequestException('Vui lòng quét hoặc nhập mã đơn/kiện hàng cần nhận bàn giao.');
+    }
+
+    const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    const isUuid = uuidRegex.test(routeIdOrCode);
+    const routeMeta = await prisma.route.findFirst({
+      where: isUuid ? { OR: [{ id: routeIdOrCode }, { routeCode: routeIdOrCode }] } : { routeCode: routeIdOrCode },
+      select: { id: true, incidentHandoffFromRouteId: true },
+    });
+    if (!routeMeta) {
+      throw new NotFoundException('Không tìm thấy chuyến bàn giao này.');
+    }
+
+    const isAdminOrStaff = userRoles.includes('ADMIN') || userRoles.includes('STAFF');
+
+    const txResult = await prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${'route:' + routeMeta.id}))`;
+      if (routeMeta.incidentHandoffFromRouteId) {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${'route:' + routeMeta.incidentHandoffFromRouteId}))`;
+      }
+
+      const routeB = await tx.route.findUnique({
+        where: { id: routeMeta.id },
+        include: {
+          driverVehicleAssignment: {
+            include: { driver: { select: { id: true, userId: true, fullName: true } } },
+          },
+          stops: {
+            orderBy: { sequence: 'asc' },
+            include: {
+              order: {
+                include: {
+                  package: true,
+                  service: { select: { serviceCode: true } },
+                },
+              },
+            },
+          },
+        },
+      });
+      if (!routeB) {
+        throw new NotFoundException('Không tìm thấy chuyến bàn giao.');
+      }
+
+      if (
+        !isAdminOrStaff &&
+        routeB.driverVehicleAssignment?.driver?.userId !== userId
+      ) {
+        throw new ForbiddenException('Bạn không phải tài xế phụ trách chuyến bàn giao này.');
+      }
+
+      if (
+        routeB.status !== RouteStatus.ASSIGNED &&
+        routeB.status !== RouteStatus.IN_PROGRESS &&
+        routeB.status !== RouteStatus.PLANNED
+      ) {
+        throw new BadRequestException(`Chuyến [${routeB.routeCode}] không còn ở trạng thái hoạt động (${routeB.status}).`);
+      }
+
+      const handoffStop = routeB.stops.find((s) => {
+        if (!isExpressDriverHandoffStop(s)) return false;
+        const ordCode = String(s.order?.orderCode || '').trim().toUpperCase();
+        const pkgCode = String(s.order?.package?.packageCode || '').trim().toUpperCase();
+        return ordCode === cleanCode || pkgCode === cleanCode;
+      });
+
+      if (!handoffStop || !handoffStop.order) {
+        throw new BadRequestException(
+          `Mã [${cleanCode}] không khớp với đơn bàn giao trên chuyến [${routeB.routeCode}].`
+        );
+      }
+
+      const ord = handoffStop.order;
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${'order:' + ord.id}))`;
+
+      if (handoffStop.status === RouteStopStatus.DEPARTED) {
+        throw new BadRequestException(`Đơn [${ord.orderCode}] đã được quét nhận bàn giao trước đó.`);
+      }
+      if (
+        ord.status !== OrderStatus.OUT_FOR_DELIVERY &&
+        ord.status !== OrderStatus.RETURNING
+      ) {
+        throw new BadRequestException(
+          `Đơn [${ord.orderCode}] đang ở trạng thái ${ord.status}, không thể nhận bàn giao ngoài đường.`
+        );
+      }
+
+      const now = new Date();
+      let shipmentBId = handoffStop.shipmentId;
+
+      if (!shipmentBId) {
+        const shipmentB = await tx.shipment.create({
+          data: {
+            shipmentCode: `SH-HND-${Date.now().toString().slice(-5)}${Math.floor(100 + Math.random() * 900)}`,
+            status:
+              ord.status === OrderStatus.RETURNING
+                ? ShipmentStatus.RETURNING
+                : ShipmentStatus.OUT_FOR_DELIVERY,
+            routeId: routeB.id,
+            originFacilityId: ord.originFacilityId || routeB.startFacilityId,
+            destinationFacilityId: ord.destinationFacilityId || routeB.endFacilityId || routeB.startFacilityId,
+            createdBy: userId,
+          },
+        });
+        shipmentBId = shipmentB.id;
+      }
+
+      if (ord.package) {
+        await tx.shipmentPackage.deleteMany({
+          where: { packageId: ord.package.id },
+        });
+        await tx.shipmentPackage.create({
+          data: {
+            shipmentId: shipmentBId,
+            packageId: ord.package.id,
+          },
+        });
+      }
+
+      await tx.routeStop.update({
+        where: { id: handoffStop.id },
+        data: {
+          status: RouteStopStatus.DEPARTED,
+          departedAt: now,
+          shipmentId: shipmentBId,
+        },
+      });
+
+      const nextStop = routeB.stops.find(
+        (s) => s.orderId === ord.id && s.stopType === RouteStopType.DELIVERY && s.id !== handoffStop.id
+      );
+      if (nextStop) {
+        await tx.routeStop.update({
+          where: { id: nextStop.id },
+          data: {
+            status: RouteStopStatus.ARRIVED,
+            arrivedAt: now,
+            shipmentId: shipmentBId,
+          },
+        });
+      }
+
+      await tx.route.update({
+        where: { id: routeB.id },
+        data: {
+          status: RouteStatus.IN_PROGRESS,
+          actualStartAt: routeB.actualStartAt || now,
+        },
+      });
+
+      let driverAId: string | null = null;
+      let driverAName = 'Tài xế A';
+      let closedRouteAId: string | null = null;
+
+      if (routeB.incidentHandoffFromRouteId) {
+        const routeA = await tx.route.findUnique({
+          where: { id: routeB.incidentHandoffFromRouteId },
+          include: {
+            driverVehicleAssignment: {
+              include: { driver: { select: { id: true, fullName: true } } },
+            },
+            stops: true,
+          },
+        });
+
+        if (routeA) {
+          driverAId = routeA.driverVehicleAssignment?.driver?.id ?? null;
+          driverAName = routeA.driverVehicleAssignment?.driver?.fullName || driverAName;
+
+          const hasOtherOpenStopsOnA = routeA.stops.some(
+            (s) =>
+              s.status === RouteStopStatus.PENDING ||
+              s.status === RouteStopStatus.ARRIVED
+          );
+
+          if (!hasOtherOpenStopsOnA && routeA.status !== RouteStatus.COMPLETED) {
+            await tx.route.update({
+              where: { id: routeA.id },
+              data: {
+                status: RouteStatus.COMPLETED,
+                completedAt: now,
+                incidentFallbackDeadlineAt: null,
+              },
+            });
+            closedRouteAId = routeA.id;
+          } else {
+            await tx.route.update({
+              where: { id: routeA.id },
+              data: { incidentFallbackDeadlineAt: null },
+            });
+          }
+        }
+      }
+
+      const handoffLat = coords?.latitude ?? handoffStop.latitude;
+      const handoffLng = coords?.longitude ?? handoffStop.longitude;
+      const driverBName = routeB.driverVehicleAssignment?.driver?.fullName || 'Tài xế B';
+
+      await tx.routeAdjustmentLog.create({
+        data: {
+          routeId: routeB.incidentHandoffFromRouteId || routeB.id,
+          adjustedByUserId: userId,
+          oldDriverId: driverAId,
+          newDriverId: routeB.driverVehicleAssignment?.driver?.id || null,
+          adjustmentType: 'EXPRESS_HANDOFF',
+          reason: `Bàn giao thành công đơn ${ord.orderCode} từ ${driverAName} sang ${driverBName} ngoài đường.`,
+          latitude: handoffLat,
+          longitude: handoffLng,
+        },
+      });
+
+      await tx.trackingEvent.create({
+        data: {
+          shipmentId: shipmentBId,
+          routeStopId: handoffStop.id,
+          eventType: TrackingEventType.DRIVER_ASSIGNED,
+          description: `Tài xế ${driverBName} đã quét mã nhận bàn giao đơn ${ord.orderCode} từ ${driverAName} ngoài đường.`,
+          latitude: handoffLat,
+          longitude: handoffLng,
+          createdBy: userId,
+        },
+      });
+
+      return {
+        orderId: ord.id,
+        orderCode: ord.orderCode,
+        routeBId: routeB.id,
+        routeBCode: routeB.routeCode,
+        closedRouteAId,
+      };
+    });
+
+    if (txResult.closedRouteAId) {
+      await clearRouteLiveGpsById(txResult.closedRouteAId);
+    }
+    getTrackingGateway()?.broadcastRoutesUpdated();
+
+    return {
+      success: true,
+      ...txResult,
+      message: `Đã nhận bàn giao đơn ${txResult.orderCode} thành công! Bạn có thể tiếp tục chạy chặng kế tiếp.`,
+    };
+  }
+
+  /**
+   * Quét và hủy các chuyến chờ bàn giao A -> B đã quá hạn timeout (mặc định 5 phút),
+   * giữ nguyên trạng thái đơn (OUT_FOR_DELIVERY hoặc RETURNING) để A mang về bưu cục / Admin gán tay.
+   */
+  public async processExpiredExpressIncidentFallbacks(now: Date = new Date()) {
+    const expiredRoutes = await prisma.route.findMany({
+      where: {
+        status: RouteStatus.IN_PROGRESS,
+        incidentFallbackDeadlineAt: { lte: now },
+      },
+      select: { id: true, routeCode: true },
+    });
+
+    const timedOutRouteIds: string[] = [];
+
+    for (const routeMeta of expiredRoutes) {
+      await prisma.$transaction(async (tx) => {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${'route:' + routeMeta.id}))`;
+        const routeA = await tx.route.findUnique({
+          where: { id: routeMeta.id },
+          include: {
+            driverVehicleAssignment: { select: { driverId: true, driver: { select: { userId: true } } } },
+          },
+        });
+        if (!routeA || !routeA.incidentFallbackDeadlineAt || routeA.incidentFallbackDeadlineAt > now) {
+          return;
+        }
+
+        const pendingHandoffRoutes = await tx.route.findMany({
+          where: {
+            incidentHandoffFromRouteId: routeA.id,
+            status: { in: [RouteStatus.PLANNED, RouteStatus.ASSIGNED] },
+          },
+          include: { stops: true },
+        });
+
+        let cancelledAny = false;
+        for (const rb of pendingHandoffRoutes) {
+          const alreadyScanned = rb.stops.some(
+            (s) => isExpressDriverHandoffStop(s) && s.status === RouteStopStatus.DEPARTED
+          );
+          if (alreadyScanned) continue;
+
+          await tx.route.update({
+            where: { id: rb.id },
+            data: { status: RouteStatus.CANCELLED, completedAt: now },
+          });
+          await tx.dispatchTask.updateMany({
+            where: { routeId: rb.id, status: DispatchTaskStatus.PENDING },
+            data: { status: DispatchTaskStatus.CANCELLED },
+          });
+          cancelledAny = true;
+        }
+
+        await tx.route.update({
+          where: { id: routeA.id },
+          data: { incidentFallbackDeadlineAt: null },
+        });
+
+        const actorId =
+          routeA.driverVehicleAssignment?.driver?.userId ||
+          (await tx.user.findFirst({ select: { id: true } }))?.id ||
+          routeA.id;
+
+        await tx.routeAdjustmentLog.create({
+          data: {
+            routeId: routeA.id,
+            adjustedByUserId: actorId,
+            oldDriverId: routeA.driverVehicleAssignment?.driverId || null,
+            newDriverId: null,
+            adjustmentType: 'EXPRESS_HANDOFF_TIMEOUT',
+            reason: cancelledAny
+              ? 'Hết thời gian chờ bàn giao ngoài đường; đã hủy chuyến chờ và chuyển về luồng mang hàng về bưu cục / Admin gán tay.'
+              : 'Hết thời gian chờ tìm tài xế Hỏa tốc hỗ trợ; tài xế A mang hàng về bưu cục hoặc chờ Admin gán tay.',
+          },
+        });
+
+        timedOutRouteIds.push(routeA.id);
+      });
+    }
+
+    if (timedOutRouteIds.length > 0) {
+      getTrackingGateway()?.broadcastRoutesUpdated();
+    }
+
+    return { processedCount: timedOutRouteIds.length, timedOutRouteIds };
   }
 }
 

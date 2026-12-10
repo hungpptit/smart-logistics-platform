@@ -1163,6 +1163,8 @@ model Route {
   status                     RouteStatus    @default(PLANNED)
   actualStartAt              DateTime?      @map("actual_start_at") @db.Timestamptz
   completedAt                DateTime?      @map("completed_at") @db.Timestamptz
+  incidentFallbackDeadlineAt DateTime?      @map("incident_fallback_deadline_at") @db.Timestamptz
+  incidentHandoffFromRouteId String?      @map("incident_handoff_from_route_id") @db.Uuid
   createdAt                  DateTime       @default(now()) @map("created_at") @db.Timestamptz
   updatedAt                  DateTime       @updatedAt @map("updated_at") @db.Timestamptz
 
@@ -1252,6 +1254,8 @@ model RouteAdjustmentLog {
   newDriverId      String?  @map("new_driver_id") @db.Uuid
   adjustmentType   String   @map("adjustment_type") @db.VarChar(50)
   reason           String   @db.Text
+  latitude         Float?   @db.DoublePrecision
+  longitude        Float?   @db.DoublePrecision
   adjustedAt       DateTime @default(now()) @map("adjusted_at") @db.Timestamptz
 
   route            Route    @relation(fields: [routeId], references: [id], onDelete: Cascade)

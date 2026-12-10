@@ -7,16 +7,20 @@ import {
   RouteStopStatus,
 } from '@prisma/client';
 import {
+  EXPRESS_HANDOFF_STOP_PREFIX,
   EXPRESS_RETURN_FEE_RATE,
   EXPRESS_RETURN_STOP_PREFIX,
   canReturnOrderFromDeliveryFailed,
   canStaffManualRefundOrder,
   computeExpressReturnFeeBreakdown,
+  isExpressDriverHandoffAddressSnapshot,
   isExpressReturnToSenderAddressSnapshot,
   isExpressServiceCode,
 } from '../../src/utils/delivery-recovery.util';
 import {
   evaluateDeliveryReturnHandover,
+  evaluatePickupRouteHandover,
+  isExpressDriverHandoffStop,
   isExpressReturnToSenderStop,
   type PickupStopSnapshot,
 } from '../../src/utils/pickup-handover.util';
@@ -354,5 +358,60 @@ describe('Express Direct Return — COD & Remittance Item Breakdown Isolation', 
     assert.equal(summary.shippingAmount.toNumber(), 55000);
     assert.equal(summary.expressReturnAmount.toNumber(), 35000);
     assert.equal(summary.totalAmount.toNumber(), 290000);
+  });
+});
+
+describe('Express Driver Handoff (Pha 1) — Prefix & Handover Isolation', () => {
+  it('recognizes [NHẬN BÀN GIAO TÀI XẾ] stop and keeps un-scanned handoff Stop 1 open even when Order is OUT_FOR_DELIVERY/RETURNING', () => {
+    assert.equal(
+      isExpressDriverHandoffAddressSnapshot(`${EXPRESS_HANDOFF_STOP_PREFIX} Nhận từ Tài xế A`),
+      true
+    );
+    assert.equal(
+      isExpressDriverHandoffStop({
+        stopType: 'PICKUP',
+        facilityId: null,
+        addressSnapshot: `${EXPRESS_HANDOFF_STOP_PREFIX} Nhận từ Tài xế A`,
+      }),
+      true
+    );
+
+    const ord = {
+      id: 'ord-hnd-1',
+      orderCode: 'ORD-HND-001',
+      status: OrderStatus.OUT_FOR_DELIVERY,
+    };
+    const beforeScan: PickupStopSnapshot[] = [
+      {
+        id: 'hnd-s1',
+        stopType: 'PICKUP',
+        status: RouteStopStatus.ARRIVED,
+        orderId: ord.id,
+        facilityId: null,
+        addressSnapshot: `${EXPRESS_HANDOFF_STOP_PREFIX} Nhận từ Tài xế A`,
+        order: ord,
+      },
+      {
+        id: 'hnd-s2',
+        stopType: 'DELIVERY',
+        status: RouteStopStatus.PENDING,
+        orderId: ord.id,
+        facilityId: null,
+        addressSnapshot: '180 Đặng Văn Bi',
+        order: ord,
+      },
+    ];
+
+    const pickupBefore = evaluatePickupRouteHandover(beforeScan);
+    assert.equal(pickupBefore.unfinishedStops.length, 1, 'Chưa quét bàn giao thì Stop 1 chưa được coi là đã lấy');
+    assert.equal(pickupBefore.allHandedOver, false);
+
+    const afterScan: PickupStopSnapshot[] = [
+      { ...beforeScan[0], status: RouteStopStatus.DEPARTED },
+      beforeScan[1],
+    ];
+    const pickupAfter = evaluatePickupRouteHandover(afterScan);
+    assert.equal(pickupAfter.unfinishedStops.length, 0);
+    assert.equal(pickupAfter.allHandedOver, true);
   });
 });

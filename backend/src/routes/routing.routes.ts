@@ -135,6 +135,12 @@ router.post(
 );
 
 router.post(
+  '/:id/express-handoff-scan',
+  requireRoles(['ADMIN', 'STAFF', 'SHIPPER', 'DRIVER']),
+  routingController.expressHandoffScan
+);
+
+router.post(
   '/:id/reject',
   requireRoles(['ADMIN', 'STAFF', 'SHIPPER', 'DRIVER', 'LINEHAUL_TRANSFER']),
   routingController.rejectRoute

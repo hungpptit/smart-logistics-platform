@@ -583,6 +583,52 @@ class DriverService {
     }
   }
 
+  /// Tài xế B quét mã đơn/kiện để nhận bàn giao ngoài đường từ tài xế A (EXPRESS)
+  static Future<({bool success, String message})> confirmExpressHandoffScan({
+    required String routeId,
+    required String orderCode,
+    double? latitude,
+    double? longitude,
+  }) async {
+    try {
+      final token = await AuthService.getToken();
+      if (token == null || token.isEmpty) {
+        return (success: false, message: 'Phiên đăng nhập đã hết hạn');
+      }
+      final url = Uri.parse(ApiConstants.routeExpressHandoffScan(routeId));
+      final response = await http
+          .post(
+            url,
+            headers: {
+              'Content-Type': 'application/json',
+              'Authorization': 'Bearer $token',
+              'ngrok-skip-browser-warning': 'true',
+            },
+            body: jsonEncode({
+              'orderCode': orderCode,
+              'latitude': ?latitude,
+              'longitude': ?longitude,
+            }),
+          )
+          .timeout(const Duration(seconds: 20));
+      Map<String, dynamic>? body;
+      try {
+        final decoded = jsonDecode(response.body);
+        if (decoded is Map) body = Map<String, dynamic>.from(decoded);
+      } catch (_) {}
+
+      final ok = response.statusCode >= 200 && response.statusCode < 300;
+      return (
+        success: ok,
+        message: body?['message']?.toString() ??
+            (ok ? 'Đã nhận bàn giao đơn thành công!' : 'Không thể xác nhận nhận bàn giao (${response.statusCode})'),
+      );
+    } catch (e) {
+      debugPrint('💥 [DriverService] Lỗi confirmExpressHandoffScan: $e');
+      return (success: false, message: 'Không thể kết nối máy chủ để xác nhận bàn giao');
+    }
+  }
+
   /// Reject Assigned Route with reason (POST /routes/:id/reject)
   static Future<bool> rejectRoute(String routeId, String reason) async {
     try {

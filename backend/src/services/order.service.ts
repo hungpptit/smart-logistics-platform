@@ -1820,6 +1820,16 @@ export class OrderService {
         );
       }
 
+      if (
+        dto.status === OrderStatus.PICK_FAILED &&
+        isExpressServiceCode(order.service?.serviceCode) &&
+        (order.status === OrderStatus.OUT_FOR_DELIVERY || order.status === OrderStatus.RETURNING)
+      ) {
+        throw new BadRequestException(
+          'Đơn đang ở điểm nhận bàn giao từ tài xế khác, không được báo Lấy thất bại (PICK_FAILED) về Người gửi.'
+        );
+      }
+
       if (dto.status === OrderStatus.RETURNED) {
         if (!isExpressServiceCode(order.service?.serviceCode) || order.status !== OrderStatus.RETURNING) {
           throw new ForbiddenException(
@@ -4775,12 +4785,23 @@ export class OrderService {
 
             if (validationRes.isDeliveryReturn) {
               if (validationRes.isIncidentReturn) {
-                // Hoàn kho kiện sự cố phương tiện/tài xế (OUT_FOR_DELIVERY trên stop SKIPPED):
-                // 1. Chuyển đơn về AT_HUB (không tăng deliveryFailedCount) & shipment về AT_HUB
+                const keepReturningExpress =
+                  freshOrder.status === OrderStatus.RETURNING &&
+                  isExpressServiceCode(freshOrder.service?.serviceCode);
+                const nextOrderStatus = keepReturningExpress
+                  ? OrderStatus.RETURNING
+                  : OrderStatus.AT_HUB;
+                const nextShipmentStatus = keepReturningExpress
+                  ? ShipmentStatus.RETURNING
+                  : ShipmentStatus.AT_HUB;
+
+                // Hoàn kho kiện sự cố phương tiện/tài xế:
+                // - Nếu là chặng đi giao -> chuyển về AT_HUB (không tăng deliveryFailedCount)
+                // - Nếu là chặng hoàn Người gửi Hỏa tốc -> giữ nguyên RETURNING để không bị HUB_DELIVERY bốc nhầm đi giao lại Người nhận
                 await tx.order.update({
                   where: { id: freshOrder.id },
                   data: {
-                    status: OrderStatus.AT_HUB,
+                    status: nextOrderStatus,
                     updatedBy: userId || undefined,
                   },
                 });
@@ -4789,7 +4810,7 @@ export class OrderService {
                   await tx.shipment.update({
                     where: { id: validationRes.incidentShipmentId },
                     data: {
-                      status: ShipmentStatus.AT_HUB,
+                      status: nextShipmentStatus,
                       updatedBy: userId || undefined,
                     },
                   });
@@ -4798,9 +4819,11 @@ export class OrderService {
                 await tx.orderStatusHistory.create({
                   data: {
                     orderId: freshOrder.id,
-                    status: OrderStatus.AT_HUB,
+                    status: nextOrderStatus,
                     changedByUserId: userId,
-                    reason: `Kho đã quét nhận lại bưu kiện từ chuyến giao dừng sự cố vào ${resolvedZone.zoneName} (${resolvedZone.zoneCode}) — Sọt ${packOut.shortCode} tại ${currentFacility.facilityName} — sẵn sàng điều phối giao lại (không tính lượt giao thất bại).`,
+                    reason: keepReturningExpress
+                      ? `Kho đã quét nhận lại kiện hoàn Hỏa tốc từ chuyến gặp sự cố vào ${resolvedZone.zoneName} (${resolvedZone.zoneCode}) — Sọt ${packOut.shortCode} tại ${currentFacility.facilityName} (giữ nguyên RETURNING chờ trả Người gửi).`
+                      : `Kho đã quét nhận lại bưu kiện từ chuyến giao dừng sự cố vào ${resolvedZone.zoneName} (${resolvedZone.zoneCode}) — Sọt ${packOut.shortCode} tại ${currentFacility.facilityName} — sẵn sàng điều phối giao lại (không tính lượt giao thất bại).`,
                   },
                 });
 

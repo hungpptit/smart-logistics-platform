@@ -23,6 +23,11 @@ import {
   RejectReason,
 } from './express_insertion';
 import { isDirectExpressRoute, isExpressReturnToSenderStop } from '../../utils/pickup-handover.util';
+import {
+  EXPRESS_HANDOFF_STOP_PREFIX,
+  EXPRESS_RETURN_STOP_PREFIX,
+  isExpressServiceCode,
+} from '../../utils/delivery-recovery.util';
 
 const URBAN_BIKE_ROAD_FACTOR = 1.32;
 const URBAN_BIKE_SPEED_MPS = (28 * 1000) / 3600; // ~28 km/h trong đô thị
@@ -1247,6 +1252,304 @@ export class ExpressDispatchService {
       pickupEtaSec: insertion.pickupEtaSec,
       dropoffEtaSec: insertion.dropoffEtaSec,
       message: `Đã phân công tài xế Hỏa tốc ${chosenDriver.fullName} trên chuyến [${txOutcome.routeCode}]!`,
+    };
+  }
+
+  /**
+   * Điều phối bàn giao ngoài đường khi tài xế Hỏa tốc A gặp sự cố ở chặng giao (OUT_FOR_DELIVERY)
+   * hoặc chặng hoàn Người gửi (RETURNING).
+   * - Chỉ tìm tài xế ON_DEMAND (loại trừ A và tránh hoàn toàn HUB_DELIVERY).
+   * - Tạo Route B với Stop 1 = [NHẬN BÀN GIAO TÀI XẾ] tại GPS của A, Stop 2 = điểm giao/hoàn tiếp theo.
+   * - Chưa đụng vào ShipmentPackage (@unique) cho tới khi B quét QR nhận hàng từ A.
+   */
+  public async dispatchExpressIncidentHandoff(params: {
+    orderId: string;
+    fromRouteId: string;
+    fromDriverId: string;
+    fromDriverName: string;
+    fromDriverPhone?: string | null;
+    handoffCoords: Coords;
+    isReturnLeg: boolean;
+    searchRadiusKm?: number;
+    actorUserId?: string | null;
+  }): Promise<{
+    dispatched: boolean;
+    alreadyAssigned?: boolean;
+    routeId?: string;
+    routeCode?: string;
+    driverId?: string;
+    driverName?: string;
+    message: string;
+  }> {
+    const order = await prisma.order.findUnique({
+      where: { id: params.orderId },
+      include: {
+        service: { select: { serviceCode: true } },
+        originFacility: { select: { id: true } },
+        destinationFacility: { select: { id: true } },
+      },
+    });
+
+    if (!order || !isExpressServiceCode(order.service?.serviceCode)) {
+      return {
+        dispatched: false,
+        message: 'Chỉ hỗ trợ điều phối bàn giao ngoài đường cho đơn Hỏa tốc (EXPRESS).',
+      };
+    }
+
+    if (order.status !== OrderStatus.OUT_FOR_DELIVERY && order.status !== OrderStatus.RETURNING) {
+      return {
+        dispatched: false,
+        message: `Đơn [${order.orderCode}] đang ở trạng thái ${order.status}, không thuộc diện bàn giao ngoài đường.`,
+      };
+    }
+
+    const existingHandoffRoute = await prisma.route.findFirst({
+      where: {
+        incidentHandoffFromRouteId: params.fromRouteId,
+        status: { in: [RouteStatus.PLANNED, RouteStatus.ASSIGNED, RouteStatus.IN_PROGRESS] },
+        stops: { some: { orderId: order.id } },
+      },
+      include: {
+        driverVehicleAssignment: {
+          include: { driver: { select: { id: true, fullName: true } } },
+        },
+      },
+    });
+
+    if (existingHandoffRoute) {
+      return {
+        dispatched: true,
+        alreadyAssigned: true,
+        routeId: existingHandoffRoute.id,
+        routeCode: existingHandoffRoute.routeCode,
+        driverId: existingHandoffRoute.driverVehicleAssignment?.driver?.id,
+        driverName: existingHandoffRoute.driverVehicleAssignment?.driver?.fullName,
+        message: `Đơn [${order.orderCode}] đã có chuyến bàn giao [${existingHandoffRoute.routeCode}].`,
+      };
+    }
+
+    const deliveryCoords: Coords | null = params.isReturnLeg
+      ? order.pickupLatitude != null && order.pickupLongitude != null
+        ? { lat: order.pickupLatitude, lng: order.pickupLongitude }
+        : null
+      : order.deliveryLatitude != null && order.deliveryLongitude != null
+        ? { lat: order.deliveryLatitude, lng: order.deliveryLongitude }
+        : null;
+
+    if (!deliveryCoords) {
+      return {
+        dispatched: false,
+        message: `Đơn [${order.orderCode}] thiếu tọa độ điểm đến tiếp theo để bàn giao.`,
+      };
+    }
+
+    const radiusMeters = Math.max(1000, Math.round((params.searchRadiusKm ?? 8) * 1000));
+    const onDemandDrivers = await prisma.staff.findMany({
+      where: {
+        position: 'DRIVER',
+        employmentStatus: DriverEmploymentStatus.ACTIVE,
+        driverTypes: { some: { driverType: 'ON_DEMAND' } },
+        user: { status: 'ACTIVE' },
+        id: { not: params.fromDriverId },
+      },
+      include: {
+        user: { select: { id: true } },
+        driverTypes: true,
+        location: true,
+        assignedFacility: { include: { address: true } },
+        assignments: {
+          where: { isActive: true },
+          include: {
+            vehicle: { include: { vehicleType: true } },
+            routes: {
+              where: { status: { in: [RouteStatus.PLANNED, RouteStatus.ASSIGNED, RouteStatus.IN_PROGRESS] } },
+              select: { id: true },
+            },
+          },
+        },
+      },
+    });
+
+    const toRad = (d: number) => (d * Math.PI) / 180;
+    const haversineM = (a: Coords, b: Coords): number => {
+      const R = 6371000;
+      const dLat = toRad(b.lat - a.lat);
+      const dLng = toRad(b.lng - a.lng);
+      const x =
+        Math.sin(dLat / 2) ** 2 +
+        Math.cos(toRad(a.lat)) * Math.cos(toRad(b.lat)) * Math.sin(dLng / 2) ** 2;
+      return 2 * R * Math.atan2(Math.sqrt(x), Math.sqrt(1 - x));
+    };
+
+    const candidates: Array<{
+      staffId: string;
+      userId: string;
+      fullName: string;
+      assignmentId: string;
+      facilityId: string | null;
+      coords: Coords;
+      distM: number;
+    }> = [];
+
+    for (const drv of onDemandDrivers) {
+      const activeAssignment = drv.assignments.find((a) => a.isActive) || drv.assignments[0];
+      if (!activeAssignment) continue;
+      // Chỉ chọn tài xế ON_DEMAND đang rảnh (0 chuyến active) để nhận bàn giao ngoài đường sạch sẽ
+      const activeRoutesCount = drv.assignments.reduce((sum, a) => sum + a.routes.length, 0);
+      if (activeRoutesCount > 0) continue;
+
+      const coords: Coords | null =
+        drv.location?.latitude != null && drv.location?.longitude != null
+          ? { lat: drv.location.latitude, lng: drv.location.longitude }
+          : drv.assignedFacility?.address?.latitude != null &&
+              drv.assignedFacility?.address?.longitude != null
+            ? {
+                lat: drv.assignedFacility.address.latitude,
+                lng: drv.assignedFacility.address.longitude,
+              }
+            : null;
+      if (!coords) continue;
+
+      const distM = haversineM(coords, params.handoffCoords);
+      if (distM <= radiusMeters) {
+        candidates.push({
+          staffId: drv.id,
+          userId: drv.userId,
+          fullName: drv.fullName,
+          assignmentId: activeAssignment.id,
+          facilityId: drv.assignedFacilityId,
+          coords,
+          distM,
+        });
+      }
+    }
+
+    candidates.sort((a, b) => a.distM - b.distM);
+    const chosen = candidates[0];
+    if (!chosen) {
+      return {
+        dispatched: false,
+        message: `Chưa tìm thấy tài xế Hỏa tốc rảnh trong bán kính ${Math.round(radiusMeters / 1000)} km.`,
+      };
+    }
+
+    const startFacilityId =
+      order.originFacilityId || chosen.facilityId || order.destinationFacilityId;
+    if (!startFacilityId) {
+      return {
+        dispatched: false,
+        message: `Thiếu bưu cục quản lý gốc để khởi tạo chuyến bàn giao cho đơn [${order.orderCode}].`,
+      };
+    }
+
+    const legDistM = haversineM(params.handoffCoords, deliveryCoords);
+    const totalDistKm = Number(((chosen.distM + legDistM) / 1000).toFixed(2));
+    const totalDurMin = Math.max(5, Math.round((chosen.distM + legDistM) / URBAN_BIKE_SPEED_MPS / 60));
+
+    const stop1Snapshot = `${EXPRESS_HANDOFF_STOP_PREFIX} Nhận từ ${params.fromDriverName}${
+      params.fromDriverPhone ? ` (${params.fromDriverPhone})` : ''
+    }`;
+    const stop2Snapshot = params.isReturnLeg
+      ? `${EXPRESS_RETURN_STOP_PREFIX} ${order.pickupAddressText || 'Địa chỉ Người gửi'}`
+      : order.deliveryAddressText || 'Điểm giao hàng Hỏa tốc';
+
+    const createdRoute = await prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${'driver:' + chosen.staffId}))`;
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${'order:' + order.id}))`;
+
+      const concurrent = await tx.route.findFirst({
+        where: {
+          status: { in: [RouteStatus.PLANNED, RouteStatus.ASSIGNED, RouteStatus.IN_PROGRESS] },
+          driverVehicleAssignment: { driverId: chosen.staffId },
+        },
+        select: { id: true },
+      });
+      if (concurrent) return null;
+
+      const routeCode = `RTE-HND-${Date.now().toString().slice(-5)}${Math.floor(10 + Math.random() * 90)}`;
+      const routeB = await tx.route.create({
+        data: {
+          routeCode,
+          driverVehicleAssignmentId: chosen.assignmentId,
+          startFacilityId,
+          endFacilityId: order.destinationFacilityId || startFacilityId,
+          status: RouteStatus.ASSIGNED,
+          incidentHandoffFromRouteId: params.fromRouteId,
+          plannedDistanceKm: totalDistKm,
+          plannedDurationMin: totalDurMin,
+          totalStops: 2,
+          stops: {
+            create: [
+              {
+                orderId: order.id,
+                shipmentId: null,
+                stopType: RouteStopType.PICKUP,
+                sequence: 1,
+                addressSnapshot: stop1Snapshot,
+                latitude: params.handoffCoords.lat,
+                longitude: params.handoffCoords.lng,
+                status: RouteStopStatus.ARRIVED,
+              },
+              {
+                orderId: order.id,
+                shipmentId: null,
+                stopType: RouteStopType.DELIVERY,
+                sequence: 2,
+                addressSnapshot: stop2Snapshot,
+                latitude: deliveryCoords.lat,
+                longitude: deliveryCoords.lng,
+                status: RouteStopStatus.PENDING,
+              },
+            ],
+          },
+        },
+      });
+
+      await tx.dispatchTask.create({
+        data: {
+          taskCode: `TSK-HND-${Date.now().toString().slice(-5)}${Math.floor(10 + Math.random() * 90)}`,
+          routeId: routeB.id,
+          assignedTo: chosen.staffId,
+          assignedBy: params.actorUserId || chosen.userId,
+          taskType: 'ASSIGN_ROUTE',
+          priority: 1,
+          status: DispatchTaskStatus.PENDING,
+        },
+      });
+
+      await tx.routeAdjustmentLog.create({
+        data: {
+          routeId: params.fromRouteId,
+          adjustedByUserId: params.actorUserId || chosen.userId,
+          oldDriverId: params.fromDriverId,
+          newDriverId: chosen.staffId,
+          adjustmentType: 'EXPRESS_HANDOFF_ASSIGNED',
+          reason: `Đã bắn đơn ${order.orderCode} sang tài xế Hỏa tốc ${chosen.fullName} (chuyến ${routeCode}) chờ quét bàn giao ngoài đường.`,
+          latitude: params.handoffCoords.lat,
+          longitude: params.handoffCoords.lng,
+        },
+      });
+
+      return routeB;
+    });
+
+    if (!createdRoute) {
+      return {
+        dispatched: false,
+        message: 'Tài xế hỗ trợ vừa nhận chuyến khác, vui lòng thử lại.',
+      };
+    }
+
+    getTrackingGateway()?.broadcastRoutesUpdated();
+
+    return {
+      dispatched: true,
+      routeId: createdRoute.id,
+      routeCode: createdRoute.routeCode,
+      driverId: chosen.staffId,
+      driverName: chosen.fullName,
+      message: `Đã điều phối tài xế ${chosen.fullName} (${createdRoute.routeCode}) tới vị trí của bạn nhận bàn giao đơn ${order.orderCode}!`,
     };
   }
 }
