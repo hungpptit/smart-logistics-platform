@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 import 'package:latlong2/latlong.dart';
 import '../../../core/config/feature_flags.dart';
 import '../../../core/constants/app_constants.dart';
+import '../../../services/phone_call_service.dart';
 import '../utils/driver_payment_helper.dart';
 
 const Set<String> kPickupHandedOverOrderStatuses = {
@@ -718,6 +719,30 @@ class _LastMileStatus {
   });
 }
 
+enum StopCallDisabledReason {
+  notActive,
+  missingPhone,
+  linehaulHidden,
+}
+
+class StopCallTarget {
+  final String displayName;
+  final String? normalizedPhone;
+  final String? formattedPhone;
+  final bool isVisible;
+  final bool canCall;
+  final StopCallDisabledReason? disabledReason;
+
+  const StopCallTarget({
+    required this.displayName,
+    this.normalizedPhone,
+    this.formattedPhone,
+    required this.isVisible,
+    required this.canCall,
+    this.disabledReason,
+  });
+}
+
 String? _firstNonEmptyString(List<dynamic> candidates) {
   for (final candidate in candidates) {
     final String trimmed = candidate?.toString().trim() ?? '';
@@ -726,6 +751,15 @@ String? _firstNonEmptyString(List<dynamic> candidates) {
     }
   }
   return null;
+}
+
+String? _stripTrailingPhoneInParens(String? raw) {
+  if (raw == null) return null;
+  final String trimmed = raw.trim();
+  if (trimmed.isEmpty) return null;
+  final String stripped =
+      trimmed.replaceFirst(RegExp(r'\s*\([+\d\s\-().]+\)\s*$'), '').trim();
+  return stripped.isNotEmpty ? stripped : trimmed;
 }
 
 /// Single source of truth for whether a Last-Mile stop is in a terminal state,
@@ -911,6 +945,98 @@ void syncActiveStopInList(
       stop['status'] = 'TIẾP THEO';
     }
   }
+}
+
+/// Resolves whether the call button is visible and enabled for a stop card,
+/// along with the target contact name and normalized/formatted Vietnam phone.
+StopCallTarget resolveStopCallTarget(Map<String, dynamic> stop) {
+  final String stopType = (stop['stopType']?.toString() ??
+          (stop['isPickup'] == true ? 'PICKUP' : 'DELIVERY'))
+      .trim()
+      .toUpperCase();
+  final bool isLinehaul = stop['isLinehaul'] == true ||
+      stopType == 'HUB' ||
+      stop['facilityId'] != null;
+
+  if (isLinehaul) {
+    return const StopCallTarget(
+      displayName: '',
+      isVisible: false,
+      canCall: false,
+      disabledReason: StopCallDisabledReason.linehaulHidden,
+    );
+  }
+
+  final bool isPickup = stopType == 'PICKUP' || stop['isPickup'] == true;
+  final bool isExpressReturn = isExpressReturnToSenderStop(stop);
+  final bool isExpressHandoff = stop['isExpressDriverHandoff'] == true ||
+      (isPickup &&
+          stop['facilityId'] == null &&
+          isExpressHandoffAddressSnapshot(
+            (stop['addressSnapshot'] ?? stop['address'] ?? '').toString(),
+          ));
+
+  String? rawPhone;
+  String displayName;
+  if (isExpressHandoff) {
+    rawPhone = _firstNonEmptyString([stop['contactPhone']]);
+    displayName =
+        _firstNonEmptyString([stop['contactName']]) ?? 'Tài xế bàn giao';
+  } else if (isPickup || isExpressReturn) {
+    rawPhone = _firstNonEmptyString([stop['contactPhone'], stop['senderPhone']]);
+    displayName =
+        _firstNonEmptyString([stop['contactName'], stop['senderName']]) ??
+            'Người gửi';
+  } else {
+    rawPhone =
+        _firstNonEmptyString([stop['contactPhone'], stop['receiverPhone']]);
+    displayName = _firstNonEmptyString([
+          stop['contactName'],
+          stop['receiverNameRaw'],
+          _stripTrailingPhoneInParens(stop['receiverName']?.toString()),
+        ]) ??
+        'Người nhận';
+  }
+
+  final String? normalizedPhone =
+      PhoneCallService.normalizeVietnamPhone(rawPhone);
+  final String? formattedPhone = normalizedPhone != null
+      ? PhoneCallService.formatVietnamPhone(normalizedPhone)
+      : null;
+
+  final bool isCurrentlyActive =
+      stop['isActive'] == true && !isTerminalStop(stop);
+
+  if (!isCurrentlyActive) {
+    return StopCallTarget(
+      displayName: displayName,
+      normalizedPhone: normalizedPhone,
+      formattedPhone: formattedPhone,
+      isVisible: true,
+      canCall: false,
+      disabledReason: StopCallDisabledReason.notActive,
+    );
+  }
+
+  if (normalizedPhone == null) {
+    return StopCallTarget(
+      displayName: displayName,
+      normalizedPhone: null,
+      formattedPhone: null,
+      isVisible: true,
+      canCall: false,
+      disabledReason: StopCallDisabledReason.missingPhone,
+    );
+  }
+
+  return StopCallTarget(
+    displayName: displayName,
+    normalizedPhone: normalizedPhone,
+    formattedPhone: formattedPhone,
+    isVisible: true,
+    canCall: true,
+    disabledReason: null,
+  );
 }
 
 _LastMileStatus _resolveLastMileStatus({

@@ -3,6 +3,7 @@ import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_typography.dart';
 import '../../../core/theme/app_styles.dart';
 import '../../../services/external_map_service.dart';
+import '../../../services/phone_call_service.dart';
 import '../mappers/driver_route_mapper.dart';
 
 class StopCard extends StatelessWidget {
@@ -10,6 +11,9 @@ class StopCard extends StatelessWidget {
   final VoidCallback? onTap;
   final VoidCallback? onShowToteDetails;
   final VoidCallback? onOpenGoogleMaps;
+  final VoidCallback? onCallContact;
+  final PhoneCanLaunchChecker? phoneCanLaunchChecker;
+  final PhoneUrlLauncher? phoneUrlLauncher;
 
   const StopCard({
     super.key,
@@ -17,7 +21,42 @@ class StopCard extends StatelessWidget {
     this.onTap,
     this.onShowToteDetails,
     this.onOpenGoogleMaps,
+    this.onCallContact,
+    this.phoneCanLaunchChecker,
+    this.phoneUrlLauncher,
   });
+
+  void _handleCallTap(BuildContext context, StopCallTarget callTarget) {
+    if (callTarget.canCall && callTarget.normalizedPhone != null) {
+      if (onCallContact != null) {
+        onCallContact!();
+        return;
+      }
+      PhoneCallService.confirmAndDial(
+        context,
+        contactName: callTarget.displayName,
+        phone: callTarget.normalizedPhone!,
+        customCanLaunch: phoneCanLaunchChecker,
+        customLauncher: phoneUrlLauncher,
+      );
+      return;
+    }
+
+    final String message =
+        callTarget.disabledReason == StopCallDisabledReason.missingPhone
+            ? 'Chưa có số điện thoại'
+            : 'Chỉ gọi được cho điểm đang thực hiện';
+
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(message),
+          behavior: SnackBarBehavior.floating,
+          duration: const Duration(seconds: 2),
+        ),
+      );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -47,6 +86,8 @@ class StopCard extends StatelessWidget {
                 double.tryParse(stop['longitude']?.toString() ?? '') != null) ||
             address.trim().isNotEmpty;
     final bool canOpenDirections = isActive && !isDone && !isIncidentStopped && hasLocationForMap;
+    final bool isActiveLastMile = !isLinehaul && isActive && !isDone && !isIncidentStopped;
+    final StopCallTarget callTarget = resolveStopCallTarget(stop);
 
     return GestureDetector(
       onTap: (!isIncidentStopped &&
@@ -62,8 +103,12 @@ class StopCard extends StatelessWidget {
           color: AppColors.pureWhite,
           borderRadius: AppStyles.roundedXl,
           border: Border.all(
-            color: isLinehaul ? const Color(0xFFFCA5A5) : AppColors.surfaceContainer,
-            width: isLinehaul ? 1.5 : 1.0,
+            color: isLinehaul
+                ? const Color(0xFFFCA5A5)
+                : (isActiveLastMile
+                    ? AppColors.logisticsRed
+                    : AppColors.surfaceContainer),
+            width: (isLinehaul || isActiveLastMile) ? 1.5 : 1.0,
           ),
           boxShadow: AppStyles.ambientShadow,
         ),
@@ -222,6 +267,56 @@ class StopCard extends StatelessWidget {
                                             Icons.directions_rounded,
                                             size: 17.0,
                                             color: Color(0xFF1A73E8),
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                                if (callTarget.isVisible) ...[
+                                  const SizedBox(width: 8.0),
+                                  Semantics(
+                                    button: true,
+                                    enabled: callTarget.canCall,
+                                    label: callTarget.canCall
+                                        ? 'Gọi điện cho ${callTarget.displayName}'
+                                        : (callTarget.disabledReason ==
+                                                StopCallDisabledReason.missingPhone
+                                            ? 'Chưa có số điện thoại'
+                                            : 'Chỉ gọi được cho điểm đang thực hiện'),
+                                    child: Tooltip(
+                                      message: callTarget.canCall
+                                          ? 'Gọi điện cho ${callTarget.displayName}'
+                                          : (callTarget.disabledReason ==
+                                                  StopCallDisabledReason.missingPhone
+                                              ? 'Chưa có số điện thoại'
+                                              : 'Chỉ gọi được cho điểm đang thực hiện'),
+                                      child: Material(
+                                        key: const Key('stop_card_call_button'),
+                                        color: callTarget.canCall
+                                            ? AppColors.emeraldSuccess
+                                            : AppColors.surfaceContainer,
+                                        shape: CircleBorder(
+                                          side: BorderSide(
+                                            color: callTarget.canCall
+                                                ? const Color(0xFF047857)
+                                                : const Color(0xFFCBD5E1),
+                                          ),
+                                        ),
+                                        child: InkWell(
+                                          customBorder: const CircleBorder(),
+                                          onTap: () =>
+                                              _handleCallTap(context, callTarget),
+                                          child: SizedBox(
+                                            width: 44.0,
+                                            height: 44.0,
+                                            child: Icon(
+                                              Icons.phone_rounded,
+                                              size: 20.0,
+                                              color: callTarget.canCall
+                                                  ? AppColors.pureWhite
+                                                  : const Color(0xFF9CA3AF),
+                                            ),
                                           ),
                                         ),
                                       ),
