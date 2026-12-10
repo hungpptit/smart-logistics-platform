@@ -2,6 +2,7 @@ import { Request, Response, NextFunction } from 'express';
 import { RoutingService } from '../services/routing/routing.service';
 import { expressDispatchService } from '../services/routing/express_dispatch.service';
 import { prisma } from '../config/prisma';
+import { shouldReturnEmptyRoutesForDriver } from '../utils/route-stop-contact.util';
 
 export class RoutingController {
   private routingService = new RoutingService();
@@ -75,13 +76,19 @@ export class RoutingController {
         if (staffProfile?.assignedFacilityId) {
           filterFacilityId = staffProfile.assignedFacilityId; // Khóa chặt phạm vi kho quản lý của Staff
         }
-      } else if (isDriver && !isAdmin && user?.id) {
-        const driverProfile = await prisma.staff.findFirst({
-          where: { userId: user.id },
-        });
-        if (driverProfile) {
-          filterDriverId = driverProfile.id;
+      } else if (isDriver && !isAdmin && !isStaff) {
+        const driverProfile = user?.id
+          ? await prisma.staff.findFirst({
+              where: { userId: user.id },
+            })
+          : null;
+        if (shouldReturnEmptyRoutesForDriver(user, driverProfile)) {
+          return res.status(200).json({
+            success: true,
+            data: [],
+          });
         }
+        filterDriverId = driverProfile!.id;
       }
 
       const routes = await this.routingService.getAllRoutes({
@@ -102,7 +109,14 @@ export class RoutingController {
   public getRouteById = async (req: Request, res: Response, next: NextFunction) => {
     try {
       const { id } = req.params;
-      const routeDetail = await this.routingService.getRouteDetail(id);
+      const user = (req as any).user;
+      const requester = user
+        ? {
+            userId: user.id,
+            roles: Array.isArray(user.roles) ? user.roles : [],
+          }
+        : undefined;
+      const routeDetail = await this.routingService.getRouteDetail(id, requester);
 
       return res.status(200).json({
         success: true,

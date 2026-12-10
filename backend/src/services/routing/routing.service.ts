@@ -28,6 +28,10 @@ import {
   isLastMileDeliveryStop,
   isLastMilePickupStop,
 } from '../../utils/pickup-handover.util';
+import {
+  isRouteOwnerOrPrivileged,
+  RouteRequester,
+} from '../../utils/route-stop-contact.util';
 import { expressDispatchService } from './express_dispatch.service';
 import { SettingService } from '../setting.service';
 
@@ -1248,7 +1252,7 @@ export class RoutingService {
   /**
    * Fetch a route by ID, including its stops, driver info, and current real-time location from Redis.
    */
-  public async getRouteDetail(routeId: string) {
+  public async getRouteDetail(routeId: string, requester?: RouteRequester) {
     const facilitySelect = {
       id: true,
       facilityCode: true,
@@ -1317,6 +1321,7 @@ export class RoutingService {
             driver: {
               select: {
                 id: true,
+                userId: true,
                 employeeCode: true,
                 fullName: true,
                 phone: true,
@@ -1371,6 +1376,10 @@ export class RoutingService {
 
     if (!route) {
       throw new NotFoundException('Không tìm thấy thông tin lộ trình');
+    }
+
+    if (requester && !isRouteOwnerOrPrivileged(route, requester)) {
+      throw new ForbiddenException('Bạn không có quyền xem lộ trình của tài xế khác');
     }
 
     const currentGpsLocation = await this.readRouteLiveGps(routeId, route.status);
