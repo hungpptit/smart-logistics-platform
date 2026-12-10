@@ -691,6 +691,15 @@ async function runCleanup(batchTagFilter?: string) {
     }
   }
 
+  // 8. Delete empty legacy OPEN totes (`TOTE-*`) that have zero warehouse scans (never touch totes with items)
+  const deletedEmptyLegacyTotes = await prisma.toteBag.deleteMany({
+    where: {
+      toteCode: { startsWith: 'TOTE-' },
+      status: 'OPEN',
+      warehouseScans: { none: {} },
+    },
+  });
+
   console.log('✅ Dọn dẹp hoàn tất:');
   console.log(`   - Đơn hàng (Order + Package + Payment + History): ${deletedOrders.count}`);
   console.log(`   - Lượt quét kho (WarehouseScan): ${deletedScans.count}`);
@@ -700,6 +709,7 @@ async function runCleanup(batchTagFilter?: string) {
   if (recalculatedTotesCount > 0) {
     console.log(`   - Sọt dùng chung với đơn khác (đã tính lại tải): ${recalculatedTotesCount}`);
   }
+  console.log(`   - Sọt legacy rỗng (TOTE-*, OPEN, 0 kiện) đã xóa: ${deletedEmptyLegacyTotes.count}`);
   console.log(`   - Bộ đếm mã sọt đặt lại (khi hết sọt): ${resetCountersCount}`);
   console.log(`   - Địa chỉ test đã xóa (Address): ${deletedAddressesCount}`);
 }
