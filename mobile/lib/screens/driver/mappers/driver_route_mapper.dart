@@ -66,6 +66,7 @@ bool isStopCompletedOrStopped(Map<String, dynamic> stop) {
     'THẤT BẠI',
     'THAT BAI',
     'ĐÃ HỦY',
+    'ĐÃ BỎ QUA (LẤY THẤT BẠI)',
     'DỪNG DO SỰ CỐ',
     'ĐÃ HOÀN KHO',
     'ĐÃ XUẤT BƯU CỤC',
@@ -73,6 +74,66 @@ bool isStopCompletedOrStopped(Map<String, dynamic> stop) {
     'COMPLETED',
   };
   return doneDisplay.contains(status);
+}
+
+const Set<String> kDirectExpressPostPickupStatuses = {
+  'PICKED_UP',
+  'ARRIVED_ORIGIN_FACILITY',
+  'AT_HUB',
+  'READY_FOR_DISPATCH',
+  'IN_TRANSIT',
+  'OUT_FOR_DELIVERY',
+  'DELIVERED',
+  'COMPLETED',
+  'DELIVERY_FAILED',
+  'RETURNING',
+  'RETURNED',
+};
+
+const Set<String> kDirectExpressUnpickedStatuses = {
+  'CREATED',
+  'READY_FOR_PICKUP',
+  'PICKUP_ASSIGNED',
+  'PICKING',
+  'PICK_FAILED',
+  'CANCELLED',
+};
+
+String _resolveMappedStopOrderKey(Map<String, dynamic> stop) {
+  final oid = (stop['orderId']?.toString() ?? '').trim();
+  if (oid.isNotEmpty) return oid;
+  return (stop['orderCode']?.toString() ?? '').trim();
+}
+
+/// Trả về tập khóa đơn hàng xuất hiện ở cả điểm PICKUP lẫn điểm DELIVERY trên cùng chuyến (tuyến Hỏa tốc trực tiếp).
+/// Với mọi tuyến gom ca / giao kho / trung chuyển, tập này LUÔN RỖNG (isEmpty == true).
+Set<String> extractDirectExpressOrderKeys(List<Map<String, dynamic>> stops) {
+  final Set<String> pickupKeys = {};
+  final Set<String> directKeys = {};
+  for (final s in stops) {
+    if (s['isLinehaul'] == true) continue;
+    final bool isPickup = s['stopType'] == 'PICKUP' || s['isPickup'] == true;
+    if (isPickup) {
+      final k = _resolveMappedStopOrderKey(s);
+      if (k.isNotEmpty) pickupKeys.add(k);
+    }
+  }
+  if (pickupKeys.isEmpty) return directKeys;
+  for (final s in stops) {
+    if (s['isLinehaul'] == true) continue;
+    final bool isPickup = s['stopType'] == 'PICKUP' || s['isPickup'] == true;
+    if (!isPickup) {
+      final k = _resolveMappedStopOrderKey(s);
+      if (k.isNotEmpty && pickupKeys.contains(k)) {
+        directKeys.add(k);
+      }
+    }
+  }
+  return directKeys;
+}
+
+bool isDirectExpressMappedStops(List<Map<String, dynamic>> stops) {
+  return extractDirectExpressOrderKeys(stops).isNotEmpty;
 }
 
 bool isPickupOrderHandedOver(String? orderStatus) {
@@ -100,6 +161,7 @@ PickupHandoverProgress computePickupHandoverProgress(
   int handedOver = 0;
   int required = 0;
   final List<String> pendingCodes = [];
+  final Set<String> directExpressKeys = extractDirectExpressOrderKeys(stops);
 
   for (final stop in stops) {
     final bool isPickupStop =
@@ -112,6 +174,7 @@ PickupHandoverProgress computePickupHandoverProgress(
         (stop['stopStatus']?.toString() ?? '').trim().toUpperCase();
     final String displayStatus =
         (stop['status']?.toString() ?? '').trim().toUpperCase();
+    final String orderKey = _resolveMappedStopOrderKey(stop);
 
     if (stopStatus == 'FAILED' ||
         isIncidentSkippedStop(stopStatus, rawStatus) ||
@@ -119,6 +182,15 @@ PickupHandoverProgress computePickupHandoverProgress(
         displayStatus == 'LẤY THẤT BẠI' ||
         displayStatus == 'ĐÃ HỦY' ||
         kPickupExemptOrderStatuses.contains(rawStatus)) {
+      continue;
+    }
+
+    // Cô lập Hỏa tốc: khi đã lấy xong ở Stop 1, trách nhiệm chuyển sang Stop 2 (không bắt nhập kho gốc)
+    if (directExpressKeys.contains(orderKey) &&
+        (stopStatus == 'COMPLETED' ||
+            stopStatus == 'DEPARTED' ||
+            displayStatus == 'ĐÃ LẤY HÀNG' ||
+            kDirectExpressPostPickupStatuses.contains(rawStatus))) {
       continue;
     }
 
@@ -163,6 +235,26 @@ DeliveryReturnProgress computeDeliveryReturnProgress(
   int returned = 0;
   int required = 0;
   final List<String> pendingCodes = [];
+  final Set<String> directExpressKeys = extractDirectExpressOrderKeys(stops);
+  final Set<String> unpickedExpressKeys = {};
+
+  if (directExpressKeys.isNotEmpty) {
+    for (final s in stops) {
+      final bool isPickup = s['stopType'] == 'PICKUP' || s['isPickup'] == true;
+      if (!isPickup) continue;
+      final String k = _resolveMappedStopOrderKey(s);
+      if (!directExpressKeys.contains(k)) continue;
+      final String pStopStatus = (s['stopStatus']?.toString() ?? '').trim().toUpperCase();
+      final String pOrderStatus = (s['orderStatus']?.toString() ?? '').trim().toUpperCase();
+      final String pDisplay = (s['status']?.toString() ?? '').trim().toUpperCase();
+      if (pStopStatus == 'FAILED' ||
+          pDisplay == 'LẤY THẤT BẠI' ||
+          pOrderStatus == 'PICK_FAILED' ||
+          (pStopStatus == 'SKIPPED' && kDirectExpressUnpickedStatuses.contains(pOrderStatus))) {
+        unpickedExpressKeys.add(k);
+      }
+    }
+  }
 
   for (final stop in stops) {
     final bool isPickupStop =
@@ -175,6 +267,16 @@ DeliveryReturnProgress computeDeliveryReturnProgress(
         (stop['stopStatus']?.toString() ?? '').trim().toUpperCase();
     final String displayStatus =
         (stop['status']?.toString() ?? '').trim().toUpperCase();
+    final String orderKey = _resolveMappedStopOrderKey(stop);
+
+    // Miễn hoàn kho với đơn Hỏa tốc chưa từng lấy ở Stop 1
+    if (directExpressKeys.contains(orderKey) &&
+        (unpickedExpressKeys.contains(orderKey) ||
+            rawOrderStatus == 'PICK_FAILED' ||
+            (stopStatus == 'SKIPPED' &&
+                kDirectExpressUnpickedStatuses.contains(rawOrderStatus)))) {
+      continue;
+    }
 
     final bool isAlreadyReturned =
         isDeliveryStopReturnedOrderStatus(stopStatus, rawOrderStatus);
@@ -318,6 +420,7 @@ DriverFacilityInfo? resolveManagingFacilityForRoute({
 class DriverRouteMapResult {
   final List<Map<String, dynamic>> mappedStops;
   final bool isLinehaul;
+  final bool isDirectExpress;
   final int loadedTotesCount;
   final List<String> loadedToteCodes;
   final int totalPkgCount;
@@ -326,6 +429,7 @@ class DriverRouteMapResult {
   const DriverRouteMapResult({
     required this.mappedStops,
     required this.isLinehaul,
+    this.isDirectExpress = false,
     required this.loadedTotesCount,
     required this.loadedToteCodes,
     required this.totalPkgCount,
@@ -620,6 +724,10 @@ _LastMileStatus _resolveLastMileStatus({
       isCompleted = true;
       displayStatus = 'GIAO THẤT BẠI';
       isActive = false;
+    } else if (rawStopStatus == 'SKIPPED' && rawOrderStatus == 'PICK_FAILED') {
+      isCompleted = true;
+      displayStatus = 'ĐÃ BỎ QUA (LẤY THẤT BẠI)';
+      isActive = false;
     } else if (isIncidentSkippedStop(rawStopStatus, rawOrderStatus)) {
       isCompleted = true;
       displayStatus = kIncidentStopDisplayStatus;
@@ -840,6 +948,8 @@ DriverRouteMapResult mapRouteToStops({
     }
   }
 
+  final bool isDirectExpress =
+      !isLinehaul && isDirectExpressMappedStops(mappedStops);
   final bool isPickupRoute = mappedStops.isNotEmpty &&
       mappedStops.every((s) => s['stopType'] == 'PICKUP' || s['isPickup'] == true);
   final managingFacility = resolveManagingFacilityForRoute(
@@ -851,6 +961,7 @@ DriverRouteMapResult mapRouteToStops({
   return DriverRouteMapResult(
     mappedStops: mappedStops,
     isLinehaul: isLinehaul,
+    isDirectExpress: isDirectExpress,
     loadedTotesCount: loadedTotesCount,
     loadedToteCodes: loadedToteCodes,
     totalPkgCount: totalPkgCount,
@@ -895,6 +1006,7 @@ bool isStopTerminalForLocalDraft(Map<String, dynamic> stop) {
     'THẤT BẠI',
     'THAT BAI',
     'ĐÃ HỦY',
+    'ĐÃ BỎ QUA (LẤY THẤT BẠI)',
     'DỪNG DO SỰ CỐ',
     'ĐÃ HOÀN KHO',
     'COMPLETED',

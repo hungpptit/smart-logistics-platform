@@ -8,6 +8,7 @@ class PickupAssignmentDialog extends StatefulWidget {
   final VoidCallback onAccept;
   final VoidCallback onReject;
   final bool isDeliveryRoute;
+  final bool isDirectExpress;
 
   const PickupAssignmentDialog({
     super.key,
@@ -16,6 +17,7 @@ class PickupAssignmentDialog extends StatefulWidget {
     required this.onAccept,
     required this.onReject,
     this.isDeliveryRoute = false,
+    this.isDirectExpress = false,
   });
 
   static Future<void> show(
@@ -25,6 +27,7 @@ class PickupAssignmentDialog extends StatefulWidget {
     required VoidCallback onAccept,
     required VoidCallback onReject,
     bool isDeliveryRoute = false,
+    bool isDirectExpress = false,
   }) async {
     return showDialog(
       context: context,
@@ -35,6 +38,7 @@ class PickupAssignmentDialog extends StatefulWidget {
         onAccept: onAccept,
         onReject: onReject,
         isDeliveryRoute: isDeliveryRoute,
+        isDirectExpress: isDirectExpress,
       ),
     );
   }
@@ -59,10 +63,13 @@ class _PickupAssignmentDialogState extends State<PickupAssignmentDialog> {
   @override
   Widget build(BuildContext context) {
     final bool isDelivery = widget.isDeliveryRoute;
+    final bool isExpress = widget.isDirectExpress;
     final int matchedCount = widget.stops
-        .where((s) => isDelivery
-            ? (s['stopType'] == 'DELIVERY' || s['isPickup'] == false)
-            : (s['isPickup'] == true || s['stopType'] == 'PICKUP'))
+        .where((s) => isExpress
+            ? true
+            : isDelivery
+                ? (s['stopType'] == 'DELIVERY' || s['isPickup'] == false)
+                : (s['isPickup'] == true || s['stopType'] == 'PICKUP'))
         .length;
     final int totalCount = widget.stops.length;
     final int displayStopCount = matchedCount > 0 ? matchedCount : totalCount;
@@ -95,17 +102,25 @@ class _PickupAssignmentDialogState extends State<PickupAssignmentDialog> {
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       Icon(
-                        isDelivery ? Icons.local_shipping_outlined : Icons.electric_moped,
-                        color: isDelivery ? const Color(0xFFD97706) : const Color(0xFF2563EB),
+                        isExpress
+                            ? Icons.bolt
+                            : (isDelivery ? Icons.local_shipping_outlined : Icons.electric_moped),
+                        color: isExpress
+                            ? const Color(0xFF059669)
+                            : (isDelivery ? const Color(0xFFD97706) : const Color(0xFF2563EB)),
                         size: 16,
                       ),
                       const SizedBox(width: 6),
                       Text(
-                        isDelivery ? 'ĐIỀU PHỐI GIAO HÀNG' : 'ĐIỀU PHỐI LẤY HÀNG',
+                        isExpress
+                            ? 'HỎA TỐC 2H TRỰC TIẾP'
+                            : (isDelivery ? 'ĐIỀU PHỐI GIAO HÀNG' : 'ĐIỀU PHỐI LẤY HÀNG'),
                         style: TextStyle(
                           fontSize: 11,
                           fontWeight: FontWeight.bold,
-                          color: isDelivery ? const Color(0xFFB45309) : const Color(0xFF1E40AF),
+                          color: isExpress
+                              ? const Color(0xFF065F46)
+                              : (isDelivery ? const Color(0xFFB45309) : const Color(0xFF1E40AF)),
                           letterSpacing: 0.5,
                         ),
                       ),
@@ -134,7 +149,9 @@ class _PickupAssignmentDialogState extends State<PickupAssignmentDialog> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        isDelivery ? 'Có Lộ Trình Giao Hàng Mới!' : 'Có Lộ Trình Gom Hàng Mới!',
+                        isExpress
+                            ? 'Có Chuyến Giao Hỏa Tốc Mới!'
+                            : (isDelivery ? 'Có Lộ Trình Giao Hàng Mới!' : 'Có Lộ Trình Gom Hàng Mới!'),
                         style: const TextStyle(
                           fontSize: 18,
                           fontWeight: FontWeight.w900,

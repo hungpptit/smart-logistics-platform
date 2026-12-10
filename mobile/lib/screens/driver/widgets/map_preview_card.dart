@@ -21,6 +21,7 @@ class MapPreviewCard extends StatelessWidget {
   final bool needsReturnToHub;
   final bool isDeliveryReturn;
   final bool isPickupRoute;
+  final bool isDirectExpress;
   final DriverFacilityInfo? facility;
 
   const MapPreviewCard({
@@ -35,6 +36,7 @@ class MapPreviewCard extends StatelessWidget {
     this.needsReturnToHub = true,
     this.isDeliveryReturn = false,
     this.isPickupRoute = false,
+    this.isDirectExpress = false,
     this.facility,
   });
 
@@ -87,17 +89,23 @@ class MapPreviewCard extends StatelessWidget {
         ? facility!.name
         : 'Bưu cục quản lý';
 
-    final List<LatLng> fallbackWaypoints = isPickupRoute && !isLinehaulMode
+    final List<LatLng> fallbackWaypoints = isDirectExpress
         ? [
             currentLocation,
             ...groupedStops.map((g) => g.point),
-            ?hubLoc,
-          ]
-        : [
-            hubLoc ?? currentLocation,
-            ...groupedStops.map((g) => g.point),
             if (needsReturnToHub) ?hubLoc,
-          ];
+          ]
+        : isPickupRoute && !isLinehaulMode
+            ? [
+                currentLocation,
+                ...groupedStops.map((g) => g.point),
+                ?hubLoc,
+              ]
+            : [
+                hubLoc ?? currentLocation,
+                ...groupedStops.map((g) => g.point),
+                if (needsReturnToHub) ?hubLoc,
+              ];
 
     double distanceKm = 0.0;
     int estimatedMinutes = 0;
@@ -105,7 +113,7 @@ class MapPreviewCard extends StatelessWidget {
     if (stops.isEmpty) {
       distanceKm = 0.0;
       estimatedMinutes = 0;
-    } else if (allCompleted && hubLoc != null) {
+    } else if (allCompleted && hubLoc != null && needsReturnToHub) {
       final double distanceMeters = Geolocator.distanceBetween(
         currentLocation.latitude, currentLocation.longitude,
         hubLoc.latitude, hubLoc.longitude,
@@ -168,7 +176,7 @@ class MapPreviewCard extends StatelessWidget {
                     ),
                     MarkerLayer(
                       markers: [
-                        if (hubLoc != null)
+                        if (hubLoc != null && (!isDirectExpress || needsReturnToHub))
                           Marker(
                             point: hubLoc,
                             width: 205.0,

@@ -1103,13 +1103,46 @@ class _CreateOrderTabState extends State<CreateOrderTab> {
     final height = double.tryParse(_heightController.text) ?? 10.0;
     final declaredVal = double.tryParse(_declaredValueController.text) ?? 0.0;
     final codVal = double.tryParse(_codController.text) ?? 0.0;
+    final bool isExpressOrder = _serviceLevel.toUpperCase() == 'EXPRESS';
+    final double expressDistanceKm = _calculateDistance(
+      _senderLat,
+      _senderLng,
+      _receiverLat,
+      _receiverLng,
+    );
 
+    if (isExpressOrder) {
+      String? expressConstraintErr;
+      if (expressDistanceKm > 20.0) {
+        expressConstraintErr =
+            'Dịch vụ Hỏa tốc 2h chỉ hỗ trợ khoảng cách tối đa 20 km (hiện tại ${expressDistanceKm.toStringAsFixed(1)} km).';
+      } else if (weight > 30.0) {
+        expressConstraintErr =
+            'Dịch vụ Hỏa tốc 2h bằng xe máy chỉ hỗ trợ tối đa 30 kg (hiện tại ${weight.toStringAsFixed(1)} kg).';
+      } else if (_tempController.text.trim().isNotEmpty) {
+        expressConstraintErr =
+            'Hàng cần bảo quản nhiệt độ/Đông lạnh không áp dụng cho Hỏa tốc 2h xe máy.';
+      }
+      if (expressConstraintErr != null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(expressConstraintErr),
+            backgroundColor: AppColors.error,
+          ),
+        );
+        return;
+      }
+    }
+
+    final String effectivePickupType = isExpressOrder ? 'PICKUP' : _pickupType;
     final now = DateTime.now();
     final pickupDate = _pickupDateOption == 'TOMORROW' ? now.add(const Duration(days: 1)) : now;
     final pickupHour = _pickupShiftOption == 'AFTERNOON' ? 17 : 11;
-    final String? scheduledPickupAt = _pickupType == 'DROP_OFF'
+    final String? scheduledPickupAt = effectivePickupType == 'DROP_OFF'
         ? null
-        : DateTime(pickupDate.year, pickupDate.month, pickupDate.day, pickupHour, 0).toIso8601String();
+        : isExpressOrder
+            ? now.toIso8601String()
+            : DateTime(pickupDate.year, pickupDate.month, pickupDate.day, pickupHour, 0).toIso8601String();
 
     final Map<String, dynamic> payload = _isPaymentLockedForEdit
         ? {
@@ -1138,7 +1171,7 @@ class _CreateOrderTabState extends State<CreateOrderTab> {
             'serviceCode': _serviceLevel.toUpperCase(),
             'feePayer': _feePayer,
             'paymentMethod': _paymentMethodCode,
-            'pickupType': _pickupType,
+            'pickupType': effectivePickupType,
             'scheduledPickupAt': scheduledPickupAt,
             'codAmount': _paymentMethodCode == 'COD' ? codVal : 0,
             'senderContact': {
@@ -2209,11 +2242,64 @@ class _CreateOrderTabState extends State<CreateOrderTab> {
                           ServiceOptionCard(
                             code: 'EXPRESS',
                             title: 'Velocity Express (Hoa Toc 2h)',
-                            subtitle: 'Giao hang hoa toc trong vong 2h noi tinh.',
+                            subtitle: 'Giao hang hoa toc trong vong 2h noi tinh (<= 20km, <= 30kg).',
                             priceText: '35.000d',
                             isSelected: _serviceLevel == 'EXPRESS',
-                            onTap: () => setState(() { _serviceLevel = 'EXPRESS'; _calculatePrice(); }),
+                            onTap: () => setState(() {
+                              _serviceLevel = 'EXPRESS';
+                              _pickupType = 'PICKUP';
+                              _calculatePrice();
+                            }),
                           ),
+                          if (_serviceLevel == 'EXPRESS') ...[
+                            Builder(
+                              builder: (context) {
+                                final double dKm = _calculateDistance(
+                                  _senderLat,
+                                  _senderLng,
+                                  _receiverLat,
+                                  _receiverLng,
+                                );
+                                final double wt = double.tryParse(_weightController.text) ?? 1.0;
+                                final bool overDist = _hasSenderCoords && _hasReceiverCoords && dKm > 20.0;
+                                final bool overWeight = wt > 30.0;
+                                final bool hasColdTemp = _tempController.text.trim().isNotEmpty;
+                                if (!overDist && !overWeight && !hasColdTemp) {
+                                  return const SizedBox.shrink();
+                                }
+                                final String warningText = overDist
+                                    ? 'Khoảng cách hiện tại ${dKm.toStringAsFixed(1)} km vượt quá giới hạn 20 km của Hỏa tốc 2h.'
+                                    : overWeight
+                                        ? 'Khối lượng ${wt.toStringAsFixed(1)} kg vượt quá giới hạn 30 kg của xe máy Hỏa tốc 2h.'
+                                        : 'Hàng cần kiểm soát nhiệt độ / Đông lạnh không hỗ trợ Hỏa tốc 2h.';
+                                return Container(
+                                  margin: const EdgeInsets.only(top: 10.0),
+                                  padding: const EdgeInsets.all(10.0),
+                                  decoration: BoxDecoration(
+                                    color: Colors.red.shade50,
+                                    borderRadius: BorderRadius.circular(8.0),
+                                    border: Border.all(color: Colors.red.shade200),
+                                  ),
+                                  child: Row(
+                                    children: [
+                                      Icon(Icons.warning_amber_rounded, color: Colors.red.shade700, size: 18),
+                                      const SizedBox(width: 8),
+                                      Expanded(
+                                        child: Text(
+                                          warningText,
+                                          style: TextStyle(
+                                            fontSize: 11.5,
+                                            fontWeight: FontWeight.w600,
+                                            color: Colors.red.shade800,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                );
+                              },
+                            ),
+                          ],
                           const SizedBox(height: 10.0),
                           ServiceOptionCard(
                             code: 'STANDARD',
@@ -2289,73 +2375,104 @@ class _CreateOrderTabState extends State<CreateOrderTab> {
                           // Hinh thuc gui hang
                           Text('Hinh thuc gui hang', style: AppTypography.labelLg.copyWith(fontWeight: FontWeight.bold)),
                           const SizedBox(height: 8.0),
-                          SegmentedToggle<String>(
-                            selectedValue: _pickupType,
-                            options: const {
-                              'PICKUP': 'Shipper lay tan noi',
-                              'DROP_OFF': 'Tu gui buu cuc',
-                            },
-                            onChanged: (val) { setState(() => _pickupType = val); },
-                          ),
-                          const SizedBox(height: 20.0),
+                          if (_serviceLevel.toUpperCase() == 'EXPRESS') ...[
+                            Container(
+                              width: double.infinity,
+                              padding: const EdgeInsets.all(12.0),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFFECFDF5),
+                                borderRadius: BorderRadius.circular(10.0),
+                                border: Border.all(color: const Color(0xFF6EE7B7)),
+                              ),
+                              child: const Row(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Icon(Icons.bolt, color: Color(0xFF059669), size: 20),
+                                  SizedBox(width: 8),
+                                  Expanded(
+                                    child: Text(
+                                      'Hỏa tốc 2h: Shipper lấy tận nơi và giao thẳng tới người nhận (không qua ca kho). Tài xế sẽ được điều phối ngay khi bạn bấm Sẵn sàng lấy hàng.',
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w600,
+                                        color: Color(0xFF065F46),
+                                        height: 1.35,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(height: 20.0),
+                          ] else ...[
+                            SegmentedToggle<String>(
+                              selectedValue: _pickupType,
+                              options: const {
+                                'PICKUP': 'Shipper lay tan noi',
+                                'DROP_OFF': 'Tu gui buu cuc',
+                              },
+                              onChanged: (val) { setState(() => _pickupType = val); },
+                            ),
+                            const SizedBox(height: 20.0),
 
-                          // Lịch hẹn lấy hàng (Ngày & Ca lấy)
-                          Text('Lịch hẹn Shipper lấy hàng', style: AppTypography.labelLg.copyWith(fontWeight: FontWeight.bold)),
-                          const SizedBox(height: 8.0),
-                          Row(
-                            children: [
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text('Ngày lấy:', style: AppTypography.labelMd.copyWith(color: AppColors.secondary)),
-                                    const SizedBox(height: 4),
-                                    DropdownButtonFormField<String>(
-                                      isExpanded: true,
-                                      value: _pickupDateOption,
-                                      decoration: InputDecoration(
-                                        contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+                            // Lịch hẹn lấy hàng (Ngày & Ca lấy)
+                            Text('Lịch hẹn Shipper lấy hàng', style: AppTypography.labelLg.copyWith(fontWeight: FontWeight.bold)),
+                            const SizedBox(height: 8.0),
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Text('Ngày lấy:', style: AppTypography.labelMd.copyWith(color: AppColors.secondary)),
+                                      const SizedBox(height: 4),
+                                      DropdownButtonFormField<String>(
+                                        isExpanded: true,
+                                        value: _pickupDateOption,
+                                        decoration: InputDecoration(
+                                          contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                          border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+                                        ),
+                                        items: const [
+                                          DropdownMenuItem(value: 'TODAY', child: Text('Hôm nay', style: TextStyle(fontSize: 12))),
+                                          DropdownMenuItem(value: 'TOMORROW', child: Text('Ngày mai', style: TextStyle(fontSize: 12))),
+                                        ],
+                                        onChanged: (val) {
+                                          if (val != null) setState(() => _pickupDateOption = val);
+                                        },
                                       ),
-                                      items: const [
-                                        DropdownMenuItem(value: 'TODAY', child: Text('Hôm nay', style: TextStyle(fontSize: 12))),
-                                        DropdownMenuItem(value: 'TOMORROW', child: Text('Ngày mai', style: TextStyle(fontSize: 12))),
-                                      ],
-                                      onChanged: (val) {
-                                        if (val != null) setState(() => _pickupDateOption = val);
-                                      },
-                                    ),
-                                  ],
+                                    ],
+                                  ),
                                 ),
-                              ),
-                              const SizedBox(width: 10),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text('Ca lấy hàng:', style: AppTypography.labelMd.copyWith(color: AppColors.secondary)),
-                                    const SizedBox(height: 4),
-                                    DropdownButtonFormField<String>(
-                                      isExpanded: true,
-                                      value: _pickupShiftOption,
-                                      decoration: InputDecoration(
-                                        contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Text('Ca lấy hàng:', style: AppTypography.labelMd.copyWith(color: AppColors.secondary)),
+                                      const SizedBox(height: 4),
+                                      DropdownButtonFormField<String>(
+                                        isExpanded: true,
+                                        value: _pickupShiftOption,
+                                        decoration: InputDecoration(
+                                          contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                          border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+                                        ),
+                                        items: const [
+                                          DropdownMenuItem(value: 'MORNING', child: Text('Ca Sáng (10:30 - 12:00)', style: TextStyle(fontSize: 11))),
+                                          DropdownMenuItem(value: 'AFTERNOON', child: Text('Ca Chiều (16:00 - 18:00)', style: TextStyle(fontSize: 11))),
+                                        ],
+                                        onChanged: (val) {
+                                          if (val != null) setState(() => _pickupShiftOption = val);
+                                        },
                                       ),
-                                      items: const [
-                                        DropdownMenuItem(value: 'MORNING', child: Text('Ca Sáng (10:30 - 12:00)', style: TextStyle(fontSize: 11))),
-                                        DropdownMenuItem(value: 'AFTERNOON', child: Text('Ca Chiều (16:00 - 18:00)', style: TextStyle(fontSize: 11))),
-                                      ],
-                                      onChanged: (val) {
-                                        if (val != null) setState(() => _pickupShiftOption = val);
-                                      },
-                                    ),
-                                  ],
+                                    ],
+                                  ),
                                 ),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 20.0),
+                              ],
+                            ),
+                            const SizedBox(height: 20.0),
+                          ],
 
                           // Nguoi chiu phi (SENDER / RECEIVER)
                           Text('Nguoi chiu phi ship', style: AppTypography.labelLg.copyWith(fontWeight: FontWeight.bold)),
