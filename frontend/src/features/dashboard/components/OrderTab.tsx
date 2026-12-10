@@ -28,7 +28,8 @@ import {
   RotateCcw,
   Banknote,
   Clock,
-  Pencil
+  Pencil,
+  Zap
 } from 'lucide-react';
 
 interface PackageItem {
@@ -679,6 +680,44 @@ export const OrderTab: React.FC = () => {
         }
       }
     });
+  };
+
+  const handleDispatchExpressOrder = async (order: Order) => {
+    if (!token) return;
+    setActionLoading(true);
+    try {
+      const response = await fetch(`${CONFIG.API_BASE_URL}/routes/dispatch-express/${order.id}`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ forceExtendRadius: true }),
+      });
+      const data = await response.json();
+      if (response.ok && data.success) {
+        showAlert(
+          'ĐIỀU PHỐI HỎA TỐC THÀNH CÔNG',
+          data.message || `Đã gán tài xế Hỏa tốc cho đơn ${order.orderCode}.`,
+          'success'
+        );
+        if (selectedOrder?.id === order.id) {
+          fetchOrderDetail(order.id);
+        }
+        fetchOrders(currentPage);
+      } else {
+        showAlert(
+          'CHƯA THỂ ĐIỀU PHỐI',
+          data.message || 'Hiện chưa tìm thấy tài xế Hỏa tốc (ON_DEMAND) khả dụng.',
+          'error'
+        );
+      }
+    } catch (err) {
+      console.error(err);
+      showAlert('LỖI KẾT NỐI', 'Không thể kết nối máy chủ khi điều phối Hỏa tốc.', 'error');
+    } finally {
+      setActionLoading(false);
+    }
   };
 
   const handleTransitionRecoveryStatus = (
@@ -1544,7 +1583,25 @@ export const OrderTab: React.FC = () => {
                 </div>
 
                 {/* Pickup Schedule / Actual Pickup Time */}
-                {(selectedOrder.pickupType === 'PICKUP' || selectedOrder.scheduledPickupAt) && (() => {
+                {selectedOrder.service?.serviceCode === 'EXPRESS' ? (
+                  <div className="rounded-lg px-3.5 py-2.5 border bg-emerald-50/80 border-emerald-200 flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Zap size={14} className="shrink-0 text-emerald-600" />
+                      <div>
+                        <span className="text-[10px] font-bold uppercase tracking-wider block text-emerald-800">
+                          HỎA TỐC 2H — ĐIỀU PHỐI TỨC THỜI (POINT-TO-POINT)
+                        </span>
+                        <span className="font-bold text-[#161D25] text-xs">
+                          {selectedOrder.status === 'READY_FOR_PICKUP'
+                            ? 'Đang tìm tài xế Hỏa tốc gần nhất để lấy & giao thẳng'
+                            : selectedOrder.status === 'CREATED'
+                              ? 'Bấm Sẵn sàng lấy hàng để hệ thống điều phối tài xế ngay'
+                              : 'Lấy tận nơi và giao thẳng tới người nhận (không qua ca kho)'}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                ) : (selectedOrder.pickupType === 'PICKUP' || selectedOrder.scheduledPickupAt) && (() => {
                   const histories = selectedOrder.statusHistory || [];
                   const pickedUpEvent = histories.find((h) => h.status === 'PICKED_UP');
                   const hasPickFailedHistory = histories.some((h) => h.status === 'PICK_FAILED');
@@ -1891,6 +1948,22 @@ export const OrderTab: React.FC = () => {
                         <span>Hoàn cước thủ công ({formatPrice(selectedOrder.refundableShippingAmount ?? 0)})</span>
                       </button>
                     )}
+                  </div>
+                )}
+
+              {/* Express On-Demand Re-Dispatch Button for Staff/Admin */}
+              {isAdminOrStaff &&
+                selectedOrder.service?.serviceCode === 'EXPRESS' &&
+                selectedOrder.status === 'READY_FOR_PICKUP' && (
+                  <div className="p-4 border-t border-emerald-200 bg-emerald-50/80 flex flex-wrap gap-2 shrink-0">
+                    <button
+                      onClick={() => handleDispatchExpressOrder(selectedOrder)}
+                      disabled={actionLoading}
+                      className="flex-1 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs py-2.5 px-4 rounded-lg flex items-center justify-center gap-2 shadow-sm transition-all cursor-pointer uppercase tracking-wider disabled:opacity-50"
+                    >
+                      <Zap size={16} />
+                      <span>Điều phối tài xế Hỏa tốc ngay</span>
+                    </button>
                   </div>
                 )}
             </>

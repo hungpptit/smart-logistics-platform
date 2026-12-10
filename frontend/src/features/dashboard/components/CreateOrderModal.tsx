@@ -42,9 +42,9 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
   const isEditMode = Boolean(editingOrder?.id);
   const isPaymentLockedForEdit = Boolean(
     isEditMode &&
-      (editingOrder?.isPaymentLockedForEdit ||
-        editingOrder?.payment?.shippingPaymentStatus === 'PAID' ||
-        editingOrder?.payment?.paymentStatus === 'PAID')
+    (editingOrder?.isPaymentLockedForEdit ||
+      editingOrder?.payment?.shippingPaymentStatus === 'PAID' ||
+      editingOrder?.payment?.paymentStatus === 'PAID')
   );
   // Step Wizard State (1: Sender, 2: Receiver, 3: Package, 4: Service & Payment)
   const [activeStep, setActiveStep] = useState<1 | 2 | 3 | 4>(1);
@@ -537,12 +537,12 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
                   : Promise.resolve(),
                 needsReceiverLookup
                   ? resolveSide(
-                      parsedDelivery,
-                      setReceiverProvince,
-                      setReceiverProvinceCode,
-                      setReceiverWard,
-                      setReceiverWardCode
-                    )
+                    parsedDelivery,
+                    setReceiverProvince,
+                    setReceiverProvinceCode,
+                    setReceiverWard,
+                    setReceiverWardCode
+                  )
                   : Promise.resolve(),
               ]);
             } catch (err) {
@@ -757,6 +757,13 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
     }
   }, [serviceCode, temperatureRequirement, isFragile, storageTypeManual, suggestedStorageType]);
 
+  // Cô lập quy tắc Hỏa tốc 2h: luôn dùng hình thức Shipper lấy tận nơi (PICKUP)
+  useEffect(() => {
+    if (serviceCode.toUpperCase() === 'EXPRESS' && pickupType !== 'PICKUP') {
+      setPickupType('PICKUP');
+    }
+  }, [serviceCode, pickupType]);
+
   // Express Real-time Goong Matrix ETA States
   const [expressEta, setExpressEta] = useState<string>('');
   const [loadingEta, setLoadingEta] = useState<boolean>(false);
@@ -951,6 +958,9 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
       if (!weight || weight <= 0 || isNaN(weight)) {
         errs.weight = true;
         msgs.weight = 'Trọng lượng phải lớn hơn 0 kg!';
+      } else if (serviceCode.toUpperCase() === 'EXPRESS' && weight > 30) {
+        errs.weight = true;
+        msgs.weight = 'Dịch vụ Hỏa tốc 2h bằng xe máy chỉ hỗ trợ tối đa 30 kg!';
       }
       if (!length || length <= 0 || isNaN(length)) {
         errs.length = true;
@@ -967,6 +977,9 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
       if (!['NORMAL', 'FRAGILE', 'FROZEN'].includes(storageType)) {
         errs.storageType = true;
         msgs.storageType = 'Vui lòng chọn loại bảo quản hàng hóa!';
+      } else if (serviceCode.toUpperCase() === 'EXPRESS' && storageType === 'FROZEN') {
+        errs.storageType = true;
+        msgs.storageType = 'Hàng Đông lạnh (FROZEN) bắt buộc đi xe tải lạnh, không hỗ trợ Hỏa tốc 2h!';
       }
     }
 
@@ -1061,78 +1074,78 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
 
     const payload = isPaymentLockedForEdit
       ? {
-          senderContact: {
-            fullName: sanitizedSenderName,
-            phone: normalizePhone(senderPhone),
+        senderContact: {
+          fullName: sanitizedSenderName,
+          phone: normalizePhone(senderPhone),
+        },
+        receiverContact: {
+          fullName: sanitizedReceiverName,
+          phone: normalizePhone(receiverPhone),
+        },
+        packages: [
+          {
+            weight: Number(weight),
+            length: Number(length),
+            width: Number(width),
+            height: Number(height),
+            isFragile,
+            storageType,
+            keepUpright,
+            temperatureRequirement: sanitizedTempReq || undefined,
+            description: sanitizedDescription || undefined,
+            declaredValue: declaredValue !== '' ? Number(declaredValue) : undefined,
           },
-          receiverContact: {
-            fullName: sanitizedReceiverName,
-            phone: normalizePhone(receiverPhone),
-          },
-          packages: [
-            {
-              weight: Number(weight),
-              length: Number(length),
-              width: Number(width),
-              height: Number(height),
-              isFragile,
-              storageType,
-              keepUpright,
-              temperatureRequirement: sanitizedTempReq || undefined,
-              description: sanitizedDescription || undefined,
-              declaredValue: declaredValue !== '' ? Number(declaredValue) : undefined,
-            },
-          ],
-        }
+        ],
+      }
       : {
-          customerId: isAdminOrStaff && !isEditMode ? customerId : undefined,
-          serviceCode,
-          feePayer,
-          paymentMethod,
-          codAmount: Number(codAmount),
-          pickupType,
-          scheduledPickupAt: pickupType === 'DROP_OFF' ? null : scheduledPickupAt,
-          senderContact: {
-            fullName: sanitizedSenderName,
-            phone: normalizePhone(senderPhone),
+        customerId: isAdminOrStaff && !isEditMode ? customerId : undefined,
+        serviceCode,
+        feePayer,
+        paymentMethod,
+        codAmount: Number(codAmount),
+        pickupType,
+        scheduledPickupAt: pickupType === 'DROP_OFF' ? null : scheduledPickupAt,
+        senderContact: {
+          fullName: sanitizedSenderName,
+          phone: normalizePhone(senderPhone),
+        },
+        pickupAddress: {
+          addressLine1: sanitizedSenderAddress,
+          ward: senderWard,
+          province: senderProvince,
+          country: 'Vietnam',
+          latitude: senderLatitude !== 0 ? senderLatitude : undefined,
+          longitude: senderLongitude !== 0 ? senderLongitude : undefined,
+          wardCode: senderWardCode || undefined,
+        },
+        receiverContact: {
+          fullName: sanitizedReceiverName,
+          phone: normalizePhone(receiverPhone),
+        },
+        deliveryAddress: {
+          addressLine1: sanitizedReceiverAddress,
+          ward: receiverWard,
+          province: receiverProvince,
+          country: 'Vietnam',
+          wardCode: receiverWardCode || undefined,
+          latitude: receiverLatitude !== 0 ? receiverLatitude : undefined,
+          longitude: receiverLongitude !== 0 ? receiverLongitude : undefined,
+        },
+        packages: [
+          {
+            weight: Number(weight),
+            length: Number(length),
+            width: Number(width),
+            height: Number(height),
+            isFragile,
+            storageType,
+            keepUpright,
+            temperatureRequirement: sanitizedTempReq || undefined,
+            description: sanitizedDescription || undefined,
+            declaredValue: declaredValue !== '' ? Number(declaredValue) : undefined,
           },
-          pickupAddress: {
-            addressLine1: sanitizedSenderAddress,
-            ward: senderWard,
-            province: senderProvince,
-            country: 'Vietnam',
-            latitude: senderLatitude !== 0 ? senderLatitude : undefined,
-            longitude: senderLongitude !== 0 ? senderLongitude : undefined,
-            wardCode: senderWardCode || undefined,
-          },
-          receiverContact: {
-            fullName: sanitizedReceiverName,
-            phone: normalizePhone(receiverPhone),
-          },
-          deliveryAddress: {
-            addressLine1: sanitizedReceiverAddress,
-            ward: receiverWard,
-            province: receiverProvince,
-            country: 'Vietnam',
-            wardCode: receiverWardCode || undefined,
-            latitude: receiverLatitude !== 0 ? receiverLatitude : undefined,
-            longitude: receiverLongitude !== 0 ? receiverLongitude : undefined,
-          },
-          packages: [
-            {
-              weight: Number(weight),
-              length: Number(length),
-              width: Number(width),
-              height: Number(height),
-              isFragile,
-              storageType,
-              keepUpright,
-              temperatureRequirement: sanitizedTempReq || undefined,
-              description: sanitizedDescription || undefined,
-              declaredValue: declaredValue !== '' ? Number(declaredValue) : undefined,
-            },
-          ],
-        };
+        ],
+      };
 
     try {
       const targetUrl = isEditMode
@@ -1423,15 +1436,15 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
                             key={item.id || item.addressId}
                             onClick={() => applySavedAddressToSender(item)}
                             className={`p-3 rounded-xl border text-left cursor-pointer transition-all duration-200 flex items-center gap-3 relative ${isSelected
-                                ? 'border-[#bc0100] bg-white ring-2 ring-[#bc0100]/20 shadow-xs'
-                                : 'border-[#e2e8f0] bg-white hover:border-[#bc0100]/50 hover:bg-gray-50'
+                              ? 'border-[#bc0100] bg-white ring-2 ring-[#bc0100]/20 shadow-xs'
+                              : 'border-[#e2e8f0] bg-white hover:border-[#bc0100]/50 hover:bg-gray-50'
                               }`}
                           >
                             {/* Radio/Check Indicator on Left (Centered Vertically) */}
                             <div className="shrink-0 flex items-center justify-center">
                               <div className={`w-4 h-4 rounded-full border flex items-center justify-center transition-all ${isSelected
-                                  ? 'border-[#bc0100] bg-[#bc0100] text-white shadow-xs'
-                                  : 'border-gray-300 bg-white'
+                                ? 'border-[#bc0100] bg-[#bc0100] text-white shadow-xs'
+                                : 'border-gray-300 bg-white'
                                 }`}>
                                 {isSelected && <CheckCircle2 size={12} strokeWidth={3} className="text-white" />}
                               </div>
@@ -1974,11 +1987,10 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
                             }
                             if (errors.storageType) setErrors((prev) => ({ ...prev, storageType: false }));
                           }}
-                          className={`p-2.5 rounded-lg border text-left transition cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed ${
-                            active
+                          className={`p-2.5 rounded-lg border text-left transition cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed ${active
                               ? opt.activeCls
                               : 'border-[#e2e8f0] bg-white hover:bg-gray-50 text-gray-700'
-                          }`}
+                            }`}
                         >
                           <div className="font-extrabold text-[11px]">{opt.label}</div>
                           <div className="text-[9px] text-gray-500 mt-0.5 leading-tight">{opt.sub}</div>
@@ -2072,6 +2084,16 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
                           Dịch vụ Hỏa tốc 2h chỉ hỗ trợ giao hàng trong phạm vi bán kính tối đa 20 km. Vui lòng chọn gói dịch vụ khác.
                         </div>
                       )}
+                      {serviceCode === 'EXPRESS' && weight > 30 && (
+                        <div className="mt-1.5 p-2.5 bg-red-50 border border-red-200 rounded text-red-700 text-[10px] font-semibold leading-relaxed">
+                          Dịch vụ Hỏa tốc 2h bằng xe máy chỉ hỗ trợ hàng hóa tối đa 30 kg (hiện tại: {weight} kg). Vui lòng điều chỉnh khối lượng hoặc chọn gói khác.
+                        </div>
+                      )}
+                      {serviceCode === 'EXPRESS' && storageType === 'FROZEN' && (
+                        <div className="mt-1.5 p-2.5 bg-red-50 border border-red-200 rounded text-red-700 text-[10px] font-semibold leading-relaxed">
+                          Hàng Đông lạnh (FROZEN) bắt buộc vận chuyển bằng xe tải lạnh chuyên dụng, không khả dụng cho Hỏa tốc 2h xe máy. Vui lòng chọn gói Chuỗi Cung Ứng Lạnh (COLD_CHAIN).
+                        </div>
+                      )}
                     </>
                   )}
                 </div>
@@ -2079,8 +2101,8 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
                 <div className="flex flex-col gap-1">
                   <label className="font-bold text-gray-500 uppercase text-[9px] tracking-wider">Hình thức gửi hàng</label>
                   <select
-                    value={pickupType}
-                    disabled={isPaymentLockedForEdit}
+                    value={serviceCode === 'EXPRESS' ? 'PICKUP' : pickupType}
+                    disabled={isPaymentLockedForEdit || serviceCode === 'EXPRESS'}
                     onChange={(e) => setPickupType(e.target.value as any)}
                     className="w-full px-3 py-2 border border-[#e2e8f0] rounded bg-white font-medium outline-none focus:border-[#bc0100] disabled:bg-gray-100 disabled:cursor-not-allowed"
                   >
@@ -2089,7 +2111,19 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
                   </select>
                 </div>
 
-                {pickupType === 'PICKUP' && (
+                {serviceCode === 'EXPRESS' ? (
+                  <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-lg flex items-center gap-2.5">
+                    <Clock size={16} className="text-emerald-700 shrink-0" />
+                    <div className="text-[11px] text-emerald-900 leading-snug">
+                      <span className="font-extrabold uppercase tracking-wider block text-[9.5px] text-emerald-800">
+                        LẤY & GIAO HỎA TỐC TỨC THỜI (POINT-TO-POINT)
+                      </span>
+                      <span>
+                        Hệ thống sẽ tự động điều phối tài xế gần nhất đến lấy hàng ngay khi bạn bấm <strong>Sẵn sàng lấy hàng</strong> và giao thẳng tới người nhận (không qua ca thu hàng).
+                      </span>
+                    </div>
+                  </div>
+                ) : pickupType === 'PICKUP' && (
                   <div className="p-3 bg-amber-50/70 border border-amber-200 rounded-lg flex flex-col gap-2">
                     <label className="font-bold text-amber-900 uppercase text-[9px] tracking-wider flex items-center gap-1">
                       <span>⏰ Lịch hẹn shipper lấy hàng cố định</span>
@@ -2295,7 +2329,10 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
                 <button
                   type="button"
                   onClick={handleOpenConfirmModal}
-                  disabled={actionLoading || (serviceCode === 'EXPRESS' && distanceKm > 20)}
+                  disabled={
+                    actionLoading ||
+                    (serviceCode === 'EXPRESS' && (distanceKm > 20 || weight > 30 || storageType === 'FROZEN'))
+                  }
                   className="px-6 py-2.5 bg-[#bc0100] hover:bg-[#a00100] text-white rounded-lg font-bold uppercase tracking-wider text-[10px] disabled:opacity-50 cursor-pointer flex items-center gap-1.5 shadow-md transition-all"
                 >
                   {actionLoading ? 'Đang xử lý...' : isEditMode ? 'Lưu thay đổi đơn hàng' : 'Xác nhận tạo đơn'}

@@ -43,6 +43,7 @@ export interface RoutePathPlan {
   endDepotCode: string | null;
   endDepotAddressLine: string | null;
   isPurePickup: boolean;
+  isDirectExpress: boolean;
   outboundWaypoints: [number, number][];
   returnWaypoints: [number, number][];
   legNodes: RouteLegNode[];
@@ -288,13 +289,40 @@ function resolveManagingFacility(
   return withCoords || candidates[0] || null;
 }
 
+export function isDirectExpressWebRoute(rawStops: any[] = []): boolean {
+  const pickupOrderIds = new Set<string>();
+  for (const s of rawStops) {
+    if (s?.stopType === 'PICKUP' && !s?.facilityId) {
+      const oid =
+        s?.orderId ||
+        s?.order?.id ||
+        s?.shipment?.shipmentPackages?.[0]?.package?.order?.id;
+      if (oid) pickupOrderIds.add(String(oid));
+    }
+  }
+  if (pickupOrderIds.size === 0) return false;
+  for (const s of rawStops) {
+    if (s?.stopType === 'DELIVERY' && !s?.facilityId) {
+      const oid =
+        s?.orderId ||
+        s?.order?.id ||
+        s?.shipment?.shipmentPackages?.[0]?.package?.order?.id;
+      if (oid && pickupOrderIds.has(String(oid))) return true;
+    }
+  }
+  return false;
+}
+
 export function buildRoutePathPlan(
   route: any,
   groupedStops: StopLocationGroup[]
 ): RoutePathPlan {
   const rawStops = Array.isArray(route?.stops) ? route.stops : [];
+  const isDirectExpress = isDirectExpressWebRoute(rawStops);
   const isPurePickup =
-    rawStops.length > 0 && rawStops.every((s: any) => s?.stopType === 'PICKUP');
+    !isDirectExpress &&
+    rawStops.length > 0 &&
+    rawStops.every((s: any) => s?.stopType === 'PICKUP');
   const hasFailedDeliveryReturn =
     !isPurePickup &&
     rawStops.some(
@@ -316,7 +344,8 @@ export function buildRoutePathPlan(
   const endFacility = route?.endFacility;
   const endCoords = resolveFacilityAddressCoords(endFacility);
   const hasDistinctEndFacility = Boolean(
-    endFacility &&
+    !isDirectExpress &&
+      endFacility &&
       endCoords &&
       primaryFacility?.id &&
       endFacility.id &&
@@ -352,6 +381,22 @@ export function buildRoutePathPlan(
     if (depotCoords && stopWaypoints.length > 0) {
       endDepotCoords = depotCoords;
       endDepotName = depotName;
+      endDepotCode = depotCode || null;
+      endDepotAddressLine = depotAddressLine || null;
+      const lastStop = stopWaypoints[stopWaypoints.length - 1];
+      if (!isSameCoordinate(lastStop, depotCoords)) {
+        returnWaypoints = [lastStop, depotCoords];
+      }
+    }
+  } else if (isDirectExpress) {
+    // Tuyến HỎA TỐC TRỰC TIẾP: Tài xế -> Điểm lấy (#1) -> Điểm giao (#2), không vòng về kho trừ khi có kiện giao thất bại hoàn kho
+    outboundWaypoints = dedupeConsecutiveCoords([
+      ...(driverAnchor ? [driverAnchor] : []),
+      ...stopWaypoints,
+    ]);
+    if (hasFailedDeliveryReturn && depotCoords && stopWaypoints.length > 0) {
+      endDepotCoords = depotCoords;
+      endDepotName = `Hoàn hàng về ${depotName}`;
       endDepotCode = depotCode || null;
       endDepotAddressLine = depotAddressLine || null;
       const lastStop = stopWaypoints[stopWaypoints.length - 1];
@@ -422,7 +467,53 @@ export function buildRoutePathPlan(
           isActive: allStopsCompleted && String(route?.status || '').toUpperCase() !== 'COMPLETED',
         },
       ]
-    : [
+    : isDirectExpress
+      ? [
+          {
+            kind: 'DRIVER',
+            label: 'Tài xế Hỏa tốc',
+            sublabel: driverAnchor ? 'Di chuyển tới điểm lấy' : 'Xuất phát trực tiếp',
+            coords: driverAnchor || stopWaypoints[0] || null,
+            isCompleted: groupedStops.some((g) => g.completedCount > 0),
+            isActive: false,
+          },
+          ...groupedStops.map((g) => {
+            const hasPickupStop = g.stops.some((s) => s.stopType === 'PICKUP');
+            const hasDeliveryStop = g.stops.some((s) => s.stopType === 'DELIVERY');
+            const prefix =
+              hasPickupStop && !hasDeliveryStop
+                ? 'Lấy'
+                : !hasPickupStop && hasDeliveryStop
+                  ? 'Giao'
+                  : 'Điểm';
+            return {
+              kind: 'STOP' as const,
+              pointIndex: g.pointIndex,
+              orderCount: g.stops.length,
+              isCompleted: g.clusterStatus === 'COMPLETED',
+              isActive: g.isActive,
+              label:
+                g.stops.length > 1
+                  ? `${prefix} #${g.pointIndex} (${g.stops.length} đơn)`
+                  : `${prefix} #${g.pointIndex}`,
+              sublabel: g.shortAddress,
+              coords: [g.longitude, g.latitude] as [number, number],
+            };
+          }),
+          ...(endDepotName
+            ? [
+                {
+                  kind: 'RETURN' as const,
+                  label: endDepotName,
+                  sublabel: endDepotAddressLine || undefined,
+                  coords: endDepotCoords,
+                  isCompleted: String(route?.status || '').toUpperCase() === 'COMPLETED',
+                  isActive: allStopsCompleted && String(route?.status || '').toUpperCase() !== 'COMPLETED',
+                },
+              ]
+            : []),
+        ]
+      : [
         {
           kind: 'DEPOT',
           label: depotCode ? `Kho ${depotCode}` : depotName,
@@ -459,7 +550,7 @@ export function buildRoutePathPlan(
       ];
 
   return {
-    depotCoords,
+    depotCoords: isDirectExpress ? null : depotCoords,
     depotName,
     depotCode,
     depotAddressLine,
@@ -468,6 +559,7 @@ export function buildRoutePathPlan(
     endDepotCode,
     endDepotAddressLine,
     isPurePickup,
+    isDirectExpress,
     outboundWaypoints,
     returnWaypoints,
     legNodes,
