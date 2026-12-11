@@ -81,12 +81,28 @@ void main() {
         );
 
         final callBtn = find.byKey(const Key('stop_card_call_button'));
+        final callCircle = find.byKey(const Key('stop_card_call_button_circle'));
+        final directionsBtn = find.byKey(const Key('stop_card_directions_button'));
         expect(callBtn, findsOneWidget);
+        expect(callCircle, findsOneWidget);
+        expect(directionsBtn, findsOneWidget);
 
-        // Touch target must be >= 44x44
-        final Size btnSize = tester.getSize(callBtn);
-        expect(btnSize.width, greaterThanOrEqualTo(44.0));
-        expect(btnSize.height, greaterThanOrEqualTo(44.0));
+        // Touch target must be >= 44x44 and not overlap the directions button
+        final Rect callTapRect = tester.getRect(callBtn);
+        final Rect directionsRect = tester.getRect(directionsBtn);
+        expect(callTapRect.width, greaterThanOrEqualTo(44.0));
+        expect(callTapRect.height, greaterThanOrEqualTo(44.0));
+        expect(callTapRect.overlaps(directionsRect), false);
+
+        // Visible call circle & icon must match the directions button size and vertical alignment
+        final Rect callCircleRect = tester.getRect(callCircle);
+        expect(callCircleRect.size, directionsRect.size);
+        expect(callCircleRect.center.dy, closeTo(directionsRect.center.dy, 0.01));
+
+        final Icon callIcon = tester.widget<Icon>(find.byIcon(Icons.phone_rounded));
+        final Icon directionsIcon =
+            tester.widget<Icon>(find.byIcon(Icons.directions_rounded));
+        expect(callIcon.size, directionsIcon.size);
 
         // Active card border should be highlighted with AppColors.logisticsRed
         final Container cardContainer = tester.widget<Container>(
@@ -145,7 +161,18 @@ void main() {
         );
 
         final callBtn = find.byKey(const Key('stop_card_call_button'));
+        final callCircle = find.byKey(const Key('stop_card_call_button_circle'));
         expect(callBtn, findsOneWidget);
+        expect(callCircle, findsOneWidget);
+        expect(find.byKey(const Key('stop_card_directions_button')), findsNothing);
+
+        // Disabled call button without directions button keeps the same 32x32 visible size & >=44x44 tap target
+        final Size tapSize = tester.getSize(callBtn);
+        expect(tapSize.width, greaterThanOrEqualTo(44.0));
+        expect(tapSize.height, greaterThanOrEqualTo(44.0));
+        expect(tester.getSize(callCircle), const Size(32.0, 32.0));
+        final Icon callIcon = tester.widget<Icon>(find.byIcon(Icons.phone_rounded));
+        expect(callIcon.size, 17.0);
 
         await tester.tap(callBtn);
         await tester.pump();
@@ -175,7 +202,18 @@ void main() {
         );
 
         final callBtn = find.byKey(const Key('stop_card_call_button'));
+        final callCircle = find.byKey(const Key('stop_card_call_button_circle'));
         expect(callBtn, findsOneWidget);
+        expect(callCircle, findsOneWidget);
+        expect(find.byKey(const Key('stop_card_directions_button')), findsNothing);
+
+        // Disabled call button without directions button keeps the same 32x32 visible size & >=44x44 tap target
+        final Size tapSize = tester.getSize(callBtn);
+        expect(tapSize.width, greaterThanOrEqualTo(44.0));
+        expect(tapSize.height, greaterThanOrEqualTo(44.0));
+        expect(tester.getSize(callCircle), const Size(32.0, 32.0));
+        final Icon callIcon = tester.widget<Icon>(find.byIcon(Icons.phone_rounded));
+        expect(callIcon.size, 17.0);
 
         await tester.tap(callBtn);
         await tester.pump();
@@ -206,7 +244,21 @@ void main() {
         );
 
         final callBtn = find.byKey(const Key('stop_card_call_button'));
+        final callCircle = find.byKey(const Key('stop_card_call_button_circle'));
+        final directionsBtn = find.byKey(const Key('stop_card_directions_button'));
         expect(callBtn, findsOneWidget);
+        expect(callCircle, findsOneWidget);
+        expect(directionsBtn, findsOneWidget);
+
+        // Disabled call button beside directions button keeps matching 32x32 visible size & non-overlapping >=44x44 tap target
+        final Rect callTapRect = tester.getRect(callBtn);
+        final Rect directionsRect = tester.getRect(directionsBtn);
+        expect(callTapRect.width, greaterThanOrEqualTo(44.0));
+        expect(callTapRect.height, greaterThanOrEqualTo(44.0));
+        expect(callTapRect.overlaps(directionsRect), false);
+        expect(tester.getSize(callCircle), directionsRect.size);
+        final Icon callIcon = tester.widget<Icon>(find.byIcon(Icons.phone_rounded));
+        expect(callIcon.size, 17.0);
 
         await tester.tap(callBtn);
         await tester.pump();

@@ -7,6 +7,10 @@ import '../../../services/phone_call_service.dart';
 import '../mappers/driver_route_mapper.dart';
 
 class StopCard extends StatelessWidget {
+  static const double _actionButtonVisualSize = 32.0;
+  static const double _actionButtonIconSize = 17.0;
+  static const double _callButtonTapTargetSize = 44.0;
+
   final Map<String, dynamic> stop;
   final VoidCallback? onTap;
   final VoidCallback? onShowToteDetails;
@@ -249,6 +253,7 @@ class StopCard extends StatelessWidget {
                                   Tooltip(
                                     message: 'Chỉ đường Google Maps',
                                     child: Material(
+                                      key: const Key('stop_card_directions_button'),
                                       color: const Color(0xFFF0F7FF),
                                       shape: const CircleBorder(
                                         side: BorderSide(color: Color(0xFFBFDBFE)),
@@ -261,11 +266,11 @@ class StopCard extends StatelessWidget {
                                                   stop,
                                                 ),
                                         child: const SizedBox(
-                                          width: 32.0,
-                                          height: 32.0,
+                                          width: _actionButtonVisualSize,
+                                          height: _actionButtonVisualSize,
                                           child: Icon(
                                             Icons.directions_rounded,
-                                            size: 17.0,
+                                            size: _actionButtonIconSize,
                                             color: Color(0xFF1A73E8),
                                           ),
                                         ),
@@ -274,7 +279,7 @@ class StopCard extends StatelessWidget {
                                   ),
                                 ],
                                 if (callTarget.isVisible) ...[
-                                  const SizedBox(width: 8.0),
+                                  const SizedBox(width: 2.0),
                                   Semantics(
                                     button: true,
                                     enabled: callTarget.canCall,
@@ -293,29 +298,39 @@ class StopCard extends StatelessWidget {
                                               : 'Chỉ gọi được cho điểm đang thực hiện'),
                                       child: Material(
                                         key: const Key('stop_card_call_button'),
-                                        color: callTarget.canCall
-                                            ? AppColors.emeraldSuccess
-                                            : AppColors.surfaceContainer,
-                                        shape: CircleBorder(
-                                          side: BorderSide(
-                                            color: callTarget.canCall
-                                                ? const Color(0xFF047857)
-                                                : const Color(0xFFCBD5E1),
-                                          ),
-                                        ),
+                                        type: MaterialType.transparency,
                                         child: InkWell(
                                           customBorder: const CircleBorder(),
                                           onTap: () =>
                                               _handleCallTap(context, callTarget),
                                           child: SizedBox(
-                                            width: 44.0,
-                                            height: 44.0,
-                                            child: Icon(
-                                              Icons.phone_rounded,
-                                              size: 20.0,
-                                              color: callTarget.canCall
-                                                  ? AppColors.pureWhite
-                                                  : const Color(0xFF9CA3AF),
+                                            width: _callButtonTapTargetSize,
+                                            height: _callButtonTapTargetSize,
+                                            child: Center(
+                                              child: Material(
+                                                key: const Key('stop_card_call_button_circle'),
+                                                color: callTarget.canCall
+                                                    ? AppColors.emeraldSuccess
+                                                    : AppColors.surfaceContainer,
+                                                shape: CircleBorder(
+                                                  side: BorderSide(
+                                                    color: callTarget.canCall
+                                                        ? const Color(0xFF047857)
+                                                        : const Color(0xFFCBD5E1),
+                                                  ),
+                                                ),
+                                                child: SizedBox(
+                                                  width: _actionButtonVisualSize,
+                                                  height: _actionButtonVisualSize,
+                                                  child: Icon(
+                                                    Icons.phone_rounded,
+                                                    size: _actionButtonIconSize,
+                                                    color: callTarget.canCall
+                                                        ? AppColors.pureWhite
+                                                        : const Color(0xFF9CA3AF),
+                                                  ),
+                                                ),
+                                              ),
                                             ),
                                           ),
                                         ),
