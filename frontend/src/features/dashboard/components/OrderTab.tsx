@@ -331,11 +331,29 @@ export const OrderTab: React.FC = () => {
   const isManualRefundEligibleOrder = (order?: Order | null) => {
     if (!order || (order.refundableShippingAmount ?? 0) <= 0) return false;
     if (order.hasSuccessfulRefund || order.hasPendingRefund) return false;
-    if (order.status === 'DELIVERY_FAILED') {
-      return (order.deliveryFailedCount ?? 0) >= 3;
-    }
-    return ['PICK_FAILED', 'CANCELLED', 'RETURNING', 'RETURNED'].includes(order.status);
+    // Không hoàn cước chiều đi khi đơn đã chạy giao thất bại / chuyển hoàn / hoàn trả
+    return ['PICK_FAILED', 'CANCELLED'].includes(order.status);
   };
+  const isStandardOrder = (order?: Order | null) =>
+    Boolean(order && order.service?.serviceCode !== 'EXPRESS');
+  const getStandardReturnFee = (order?: Order | null) => {
+    const baseFee = Number(order?.payment?.finalShippingFee ?? order?.estimatedShippingFee ?? 0);
+    if (!Number.isFinite(baseFee) || baseFee <= 0) return 0;
+    return Math.round(baseFee * 0.7);
+  };
+  const isPackageBackAtOrigin = (order?: Order | null) =>
+    Boolean(
+      order?.originFacilityId &&
+        getPhysicalFacilityId(order) === order.originFacilityId
+    );
+  const canConfirmStandardReturnAtOrigin = (order?: Order | null) =>
+    Boolean(
+      isStandardOrder(order) &&
+        order?.status === 'RETURNING' &&
+        (order.deliveryFailedCount ?? 0) >= 3 &&
+        isPackageBackAtOrigin(order) &&
+        canOperateOriginFacility(order?.originFacilityId)
+    );
   const isPickFailedPaidOrder = (order: Order) =>
     order.status === 'PICK_FAILED' && order.payment?.shippingPaymentStatus === 'PAID';
 
@@ -1607,7 +1625,14 @@ export const OrderTab: React.FC = () => {
                                 : 'Đơn hàng đã hoàn trả người gửi'}
                         </span>
                       </span>
-                      {(selectedOrder.collectedShippingAmount ?? 0) > 0 && (
+                      {!selectedOrder.hasSuccessfulRefund &&
+                      ((selectedOrder.status === 'DELIVERY_FAILED' && (selectedOrder.deliveryFailedCount ?? 1) >= 3) ||
+                        selectedOrder.status === 'RETURNING' ||
+                        selectedOrder.status === 'RETURNED') ? (
+                        <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-white/80 border border-current/20">
+                          Phí hoàn 70%: {formatPrice(getStandardReturnFee(selectedOrder))}
+                        </span>
+                      ) : (selectedOrder.collectedShippingAmount ?? 0) > 0 && (
                         <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-white/80 border border-current/20">
                           Cước khả hoàn: {formatPrice(selectedOrder.refundableShippingAmount ?? 0)}
                         </span>
@@ -1617,8 +1642,12 @@ export const OrderTab: React.FC = () => {
                       {selectedOrder.hasSuccessfulRefund
                         ? 'Khoản cước trả trước của đơn hàng này đã được hoàn thủ công. Hệ thống đã khóa không cho đi giao lại.'
                         : selectedOrder.status === 'DELIVERY_FAILED' && (selectedOrder.deliveryFailedCount ?? 1) < 3
-                          ? 'Theo quy định bắt buộc giao lại tối thiểu 2 lần (tổng 3 lần thất bại), hiện chưa được phép chuyển hoàn hay hoàn tiền. Chỉ kho đang giữ hàng được bấm Cho đi giao lại.'
-                          : 'Đơn đã đủ điều kiện chuyển hoàn. Lưu ý: hoàn tiền thủ công chỉ tính tiền cước trả trước đã thu, tuyệt đối không cộng COD vì chưa thu từ người nhận.'}
+                          ? 'Theo quy định bắt buộc giao lại tối thiểu 2 lần (tổng 3 lần thất bại), hiện chưa được phép chuyển hoàn. Chỉ kho đang giữ hàng được bấm Cho đi giao lại.'
+                          : selectedOrder.status === 'RETURNING' && !isPackageBackAtOrigin(selectedOrder)
+                            ? `Đơn đang luân chuyển ngược chiều về bưu cục gốc (chưa về tới kho gốc nên chưa thể chốt hoàn trả). Không hoàn cước chiều đi; phí hoàn 70% cần thu người gửi: ${formatPrice(getStandardReturnFee(selectedOrder))}.`
+                            : selectedOrder.status === 'RETURNING' && isPackageBackAtOrigin(selectedOrder)
+                              ? `Kiện hàng đã về tới bưu cục gốc, sẵn sàng bàn giao trả lại người gửi. Không hoàn cước chiều đi; phí hoàn 70% cần thu người gửi: ${formatPrice(getStandardReturnFee(selectedOrder))}.`
+                              : `Không hoàn cước chiều đi; phí hoàn chiều về (70% cước gốc) thu từ người gửi: ${formatPrice(getStandardReturnFee(selectedOrder))}.`}
                     </p>
                   </div>
                 )}
@@ -2021,24 +2050,31 @@ export const OrderTab: React.FC = () => {
                       </button>
                     )}
 
-                    {selectedOrder.status === 'RETURNING' && (
-                      <button
-                        onClick={() =>
-                          handleTransitionRecoveryStatus(
-                            selectedOrder,
-                            'RETURNED',
-                            'XÁC NHẬN ĐÃ HOÀN TRẢ NGƯỜI GỬI',
-                            `Xác nhận đã bàn giao trả lại kiện hàng ${selectedOrder.orderCode} cho người gửi thành công?`,
-                            'Đã hoàn trả kiện hàng thành công cho người gửi'
-                          )
-                        }
-                        disabled={actionLoading}
-                        className="flex-1 bg-slate-800 hover:bg-slate-900 text-white font-bold text-xs py-2.5 px-4 rounded-lg flex items-center justify-center gap-2 shadow-sm transition-all cursor-pointer uppercase tracking-wider disabled:opacity-50"
-                      >
-                        <CheckCircle size={15} />
-                        <span>Xác nhận đã hoàn trả (RETURNED)</span>
-                      </button>
-                    )}
+                    {selectedOrder.status === 'RETURNING' &&
+                      (canConfirmStandardReturnAtOrigin(selectedOrder) ? (
+                        <button
+                          onClick={() => {
+                            const returnFee = getStandardReturnFee(selectedOrder);
+                            handleTransitionRecoveryStatus(
+                              selectedOrder,
+                              'RETURNED',
+                              'XÁC NHẬN ĐÃ HOÀN TRẢ NGƯỜI GỬI',
+                              `Xác nhận đã bàn giao trả lại kiện hàng ${selectedOrder.orderCode} cho người gửi tại bưu cục gốc? Không hoàn cước chiều đi; phí hoàn 70% cần thu người gửi: ${formatPrice(returnFee)}.`,
+                              `Đã hoàn trả hàng cho người gửi tại bưu cục gốc. Không hoàn cước chiều đi; phí hoàn chiều về (70% cước gốc) cần thu người gửi: ${returnFee.toLocaleString('vi-VN')} đ.`
+                            );
+                          }}
+                          disabled={actionLoading}
+                          className="flex-1 bg-slate-800 hover:bg-slate-900 text-white font-bold text-xs py-2.5 px-4 rounded-lg flex items-center justify-center gap-2 shadow-sm transition-all cursor-pointer uppercase tracking-wider disabled:opacity-50"
+                        >
+                          <CheckCircle size={15} />
+                          <span>Xác nhận đã hoàn trả người gửi</span>
+                        </button>
+                      ) : (
+                        <div className="flex-1 bg-slate-200/80 text-slate-600 font-semibold text-xs py-2.5 px-4 rounded-lg flex items-center justify-center gap-2 border border-slate-300">
+                          <Package size={15} />
+                          <span>Chờ hàng về đúng bưu cục gốc để chốt hoàn trả</span>
+                        </div>
+                      ))}
 
                     {isManualRefundEligibleOrder(selectedOrder) && (
                       <button
