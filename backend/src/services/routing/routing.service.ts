@@ -28,6 +28,11 @@ import {
   isLastMileDeliveryStop,
   isLastMilePickupStop,
 } from '../../utils/pickup-handover.util';
+import {
+  enrichRouteStopsWithContact,
+  isRouteOwnerOrPrivileged,
+  RouteRequester,
+} from '../../utils/route-stop-contact.util';
 import { expressDispatchService } from './express_dispatch.service';
 import { SettingService } from '../setting.service';
 
@@ -1104,6 +1109,7 @@ export class RoutingService {
     } as const;
     const stopOrderSelect = {
       id: true,
+      customerId: true,
       orderCode: true,
       status: true,
       receiverName: true,
@@ -1112,7 +1118,18 @@ export class RoutingService {
       estimatedShippingFee: true,
       estimatedInsuranceFee: true,
       service: { select: { serviceCode: true } },
-      customer: { select: { fullName: true, phone: true } },
+      customer: { select: { fullName: true, phone: true, companyName: true } },
+      pickupAddress: {
+        select: {
+          customerAddresses: {
+            select: {
+              customerId: true,
+              contactName: true,
+              contactPhone: true,
+            },
+          },
+        },
+      },
       originFacility: { select: facilitySelect },
       destinationFacility: { select: facilitySelect },
       payment: {
@@ -1237,10 +1254,10 @@ export class RoutingService {
     return await Promise.all(
       routes.map(async (route) => {
         const currentGpsLocation = await this.readRouteLiveGps(route.id, route.status);
-        return {
+        return enrichRouteStopsWithContact({
           ...route,
           currentGpsLocation,
-        };
+        });
       })
     );
   }
@@ -1248,7 +1265,7 @@ export class RoutingService {
   /**
    * Fetch a route by ID, including its stops, driver info, and current real-time location from Redis.
    */
-  public async getRouteDetail(routeId: string) {
+  public async getRouteDetail(routeId: string, requester?: RouteRequester) {
     const facilitySelect = {
       id: true,
       facilityCode: true,
@@ -1263,6 +1280,7 @@ export class RoutingService {
     } as const;
     const stopOrderSelect = {
       id: true,
+      customerId: true,
       orderCode: true,
       status: true,
       receiverName: true,
@@ -1273,7 +1291,18 @@ export class RoutingService {
       estimatedShippingFee: true,
       estimatedInsuranceFee: true,
       service: { select: { serviceCode: true } },
-      customer: { select: { fullName: true, phone: true } },
+      customer: { select: { fullName: true, phone: true, companyName: true } },
+      pickupAddress: {
+        select: {
+          customerAddresses: {
+            select: {
+              customerId: true,
+              contactName: true,
+              contactPhone: true,
+            },
+          },
+        },
+      },
       originFacility: { select: facilitySelect },
       destinationFacility: { select: facilitySelect },
       payment: {
@@ -1317,6 +1346,7 @@ export class RoutingService {
             driver: {
               select: {
                 id: true,
+                userId: true,
                 employeeCode: true,
                 fullName: true,
                 phone: true,
@@ -1373,12 +1403,16 @@ export class RoutingService {
       throw new NotFoundException('Không tìm thấy thông tin lộ trình');
     }
 
+    if (requester && !isRouteOwnerOrPrivileged(route, requester)) {
+      throw new ForbiddenException('Bạn không có quyền xem lộ trình của tài xế khác');
+    }
+
     const currentGpsLocation = await this.readRouteLiveGps(routeId, route.status);
 
-    return {
+    return enrichRouteStopsWithContact({
       ...route,
       currentGpsLocation,
-    };
+    });
   }
 
   /**

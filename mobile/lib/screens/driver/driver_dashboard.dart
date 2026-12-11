@@ -966,15 +966,7 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
             }
           }
           stop['isActive'] = false;
-          final currentIndex = stop['index'] as int;
-          final nextStop = _driverStops.firstWhere(
-            (s) => s['index'] == currentIndex + 1,
-            orElse: () => <String, dynamic>{},
-          );
-          if (nextStop.isNotEmpty) {
-            nextStop['isActive'] = true;
-            nextStop['status'] = 'DANG THUC HIEN';
-          }
+          syncActiveStopInList(_driverStops, isRouteStarted: true);
         });
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
@@ -1121,15 +1113,7 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
           _activeRouteId != null) {
         _awaitingHandoverRouteId = _activeRouteId;
       }
-      final currentIndex = stop['index'] as int;
-      final nextStop = _driverStops.firstWhere(
-        (s) => s['index'] == currentIndex + 1,
-        orElse: () => <String, dynamic>{},
-      );
-      if (nextStop.isNotEmpty) {
-        nextStop['isActive'] = true;
-        nextStop['status'] = 'ĐANG THỰC HIỆN';
-      }
+      syncActiveStopInList(_driverStops, isRouteStarted: true);
     });
   }
 

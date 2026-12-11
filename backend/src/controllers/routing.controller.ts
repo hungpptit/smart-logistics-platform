@@ -2,9 +2,21 @@ import { Request, Response, NextFunction } from 'express';
 import { RoutingService } from '../services/routing/routing.service';
 import { expressDispatchService } from '../services/routing/express_dispatch.service';
 import { prisma } from '../config/prisma';
+import { shouldReturnEmptyRoutesForDriver, toRouteRequester } from '../utils/route-stop-contact.util';
 
 export class RoutingController {
-  private routingService = new RoutingService();
+  private routingService: RoutingService;
+  private findDriverStaffByUserId: (userId: string) => Promise<{ id: string } | null>;
+
+  constructor(deps?: {
+    routingService?: RoutingService;
+    findDriverStaffByUserId?: (userId: string) => Promise<{ id: string } | null>;
+  }) {
+    this.routingService = deps?.routingService ?? new RoutingService();
+    this.findDriverStaffByUserId =
+      deps?.findDriverStaffByUserId ??
+      ((userId: string) => prisma.staff.findFirst({ where: { userId } }));
+  }
 
   public optimize = async (req: Request, res: Response, next: NextFunction) => {
     try {
@@ -75,13 +87,18 @@ export class RoutingController {
         if (staffProfile?.assignedFacilityId) {
           filterFacilityId = staffProfile.assignedFacilityId; // Khóa chặt phạm vi kho quản lý của Staff
         }
-      } else if (isDriver && !isAdmin && user?.id) {
-        const driverProfile = await prisma.staff.findFirst({
-          where: { userId: user.id },
-        });
-        if (driverProfile) {
-          filterDriverId = driverProfile.id;
+      } else if (isDriver && !isAdmin && !isStaff) {
+        const requester = toRouteRequester(user);
+        const driverProfile = user?.id
+          ? await this.findDriverStaffByUserId(user.id)
+          : null;
+        if (shouldReturnEmptyRoutesForDriver(requester, driverProfile)) {
+          return res.status(200).json({
+            success: true,
+            data: [],
+          });
         }
+        filterDriverId = driverProfile!.id;
       }
 
       const routes = await this.routingService.getAllRoutes({
@@ -102,7 +119,9 @@ export class RoutingController {
   public getRouteById = async (req: Request, res: Response, next: NextFunction) => {
     try {
       const { id } = req.params;
-      const routeDetail = await this.routingService.getRouteDetail(id);
+      const user = (req as any).user;
+      const requester = toRouteRequester(user);
+      const routeDetail = await this.routingService.getRouteDetail(id, requester);
 
       return res.status(200).json({
         success: true,
