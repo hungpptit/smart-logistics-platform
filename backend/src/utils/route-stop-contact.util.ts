@@ -5,7 +5,25 @@ import {
 
 export interface RouteRequester {
   userId?: string | null;
+  id?: string | null;
   roles?: string[] | null;
+}
+
+function resolveRequesterUserId(requester?: RouteRequester | null): string | null {
+  const raw = requester?.userId ?? requester?.id;
+  if (raw == null) return null;
+  const trimmed = String(raw).trim();
+  return trimmed || null;
+}
+
+export function toRouteRequester(
+  user?: { id?: string | null; userId?: string | null; roles?: string[] | null } | null
+): RouteRequester | undefined {
+  if (!user) return undefined;
+  return {
+    userId: resolveRequesterUserId(user),
+    roles: Array.isArray(user.roles) ? user.roles : [],
+  };
 }
 
 export interface StopContactInfo {
@@ -58,7 +76,7 @@ export function shouldReturnEmptyRoutesForDriver(
   if (!isDriverOnlyRouteViewer(requester)) {
     return false;
   }
-  return !requester?.userId || !driverProfile?.id;
+  return !resolveRequesterUserId(requester) || !driverProfile?.id;
 }
 
 /**
@@ -76,7 +94,7 @@ export function isRouteOwnerOrPrivileged(
 ): boolean {
   if (!requester) return true;
   if (isPrivilegedRouteViewer(requester)) return true;
-  const requesterUserId = requester.userId?.trim();
+  const requesterUserId = resolveRequesterUserId(requester);
   const assignedUserId = route?.driverVehicleAssignment?.driver?.userId?.trim();
   return Boolean(requesterUserId && assignedUserId && requesterUserId === assignedUserId);
 }

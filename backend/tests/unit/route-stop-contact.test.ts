@@ -6,7 +6,9 @@ import {
   normalizeVietnamPhone,
   resolveStopContactInfo,
   shouldReturnEmptyRoutesForDriver,
+  toRouteRequester,
 } from '../../src/utils/route-stop-contact.util';
+import { RoutingController } from '../../src/controllers/routing.controller';
 import { EXPRESS_HANDOFF_STOP_PREFIX, EXPRESS_RETURN_STOP_PREFIX } from '../../src/utils/delivery-recovery.util';
 
 test('normalizeVietnamPhone accepts 0xxxxxxxxx and +84xxxxxxxxx with separators and rejects invalid values', () => {
@@ -265,6 +267,108 @@ test('shouldReturnEmptyRoutesForDriver returns true only for driver without staf
   assert.equal(shouldReturnEmptyRoutesForDriver({ userId: 'u-drv', roles: ['SHIPPER'] }, null), true);
   assert.equal(shouldReturnEmptyRoutesForDriver({ userId: '', roles: ['DRIVER'] }, { id: 'stf-1' }), true);
   assert.equal(shouldReturnEmptyRoutesForDriver({ userId: 'u-drv', roles: ['SHIPPER'] }, { id: 'stf-1' }), false);
+  // authMiddleware attaches req.user with `id` (not `userId`)
+  assert.equal(shouldReturnEmptyRoutesForDriver({ id: 'u-drv', roles: ['SHIPPER'] }, { id: 'stf-1' }), false);
+  assert.equal(shouldReturnEmptyRoutesForDriver({ id: 'u-drv', roles: ['SHIPPER'] }, null), true);
+  assert.equal(
+    shouldReturnEmptyRoutesForDriver(
+      toRouteRequester({ id: 'u-drv', roles: ['SHIPPER'] }),
+      { id: 'stf-1' }
+    ),
+    false
+  );
   assert.equal(shouldReturnEmptyRoutesForDriver({ userId: 'u-admin', roles: ['ADMIN'] }, null), false);
   assert.equal(shouldReturnEmptyRoutesForDriver({ userId: 'u-staff', roles: ['STAFF'] }, null), false);
+});
+
+test('RoutingController.getRoutes returns assigned routes for SHIPPER with authMiddleware req.user ({ id, roles })', async () => {
+  const fakeRoutes = [{ id: 'rt-1', routeCode: 'RT-CALL-TEST-01', status: 'IN_PROGRESS' }];
+  const capturedFilters: any[] = [];
+  const controller = new RoutingController({
+    findDriverStaffByUserId: async (userId) =>
+      userId === 'user-shipper-1' ? { id: 'staff-shipper-1' } : null,
+    routingService: {
+      getAllRoutes: async (filters: any) => {
+        capturedFilters.push(filters);
+        return fakeRoutes;
+      },
+    } as any,
+  });
+
+  let statusCode = 0;
+  let body: any = null;
+  const req: any = {
+    query: {},
+    user: {
+      id: 'user-shipper-1',
+      username: 'shipper',
+      email: 'driver@velocity.vn',
+      roles: ['SHIPPER'],
+      permissions: [],
+    },
+  };
+  const res: any = {
+    status(code: number) {
+      statusCode = code;
+      return this;
+    },
+    json(payload: any) {
+      body = payload;
+      return this;
+    },
+  };
+  let nextErr: unknown;
+
+  await controller.getRoutes(req, res, (err?: unknown) => {
+    nextErr = err;
+  });
+
+  assert.equal(nextErr, undefined);
+  assert.equal(statusCode, 200);
+  assert.deepEqual(capturedFilters, [
+    { status: undefined, facilityId: undefined, driverId: 'staff-shipper-1' },
+  ]);
+  assert.deepEqual(body, { success: true, data: fakeRoutes });
+});
+
+test('RoutingController.getRoutes returns empty array without querying routes when driver has no Staff profile', async () => {
+  let getAllCalled = false;
+  const controller = new RoutingController({
+    findDriverStaffByUserId: async () => null,
+    routingService: {
+      getAllRoutes: async () => {
+        getAllCalled = true;
+        return [{ id: 'should-not-leak' }];
+      },
+    } as any,
+  });
+
+  let statusCode = 0;
+  let body: any = null;
+  const req: any = {
+    query: {},
+    user: {
+      id: 'user-orphan-driver',
+      username: 'orphan_driver',
+      email: '',
+      roles: ['SHIPPER'],
+      permissions: [],
+    },
+  };
+  const res: any = {
+    status(code: number) {
+      statusCode = code;
+      return this;
+    },
+    json(payload: any) {
+      body = payload;
+      return this;
+    },
+  };
+
+  await controller.getRoutes(req, res, () => {});
+
+  assert.equal(getAllCalled, false);
+  assert.equal(statusCode, 200);
+  assert.deepEqual(body, { success: true, data: [] });
 });
