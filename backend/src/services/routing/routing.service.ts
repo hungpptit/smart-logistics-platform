@@ -30,6 +30,7 @@ import {
 } from '../../utils/pickup-handover.util';
 import {
   enrichRouteStopsWithContact,
+  HandoffDriverContact,
   isRouteOwnerOrPrivileged,
   RouteRequester,
 } from '../../utils/route-stop-contact.util';
@@ -1250,16 +1251,65 @@ export class RoutingService {
       },
     });
 
+    // Load Driver A contact for Express street incident handoff routes (no extra query for normal routes)
+    const handoffContacts = await this.loadHandoffDriverContactsByRouteIds(
+      routes.map((r) => r.incidentHandoffFromRouteId)
+    );
+
     // Populate real-time GPS coordinates from Redis only for active/assigned routes
     return await Promise.all(
       routes.map(async (route) => {
         const currentGpsLocation = await this.readRouteLiveGps(route.id, route.status);
-        return enrichRouteStopsWithContact({
-          ...route,
-          currentGpsLocation,
-        });
+        const handoffContact = route.incidentHandoffFromRouteId
+          ? handoffContacts.get(route.incidentHandoffFromRouteId) ?? null
+          : null;
+        return enrichRouteStopsWithContact(
+          {
+            ...route,
+            currentGpsLocation,
+          },
+          handoffContact
+        );
       })
     );
+  }
+
+  private async loadHandoffDriverContactsByRouteIds(
+    sourceRouteIds: Array<string | null | undefined>
+  ): Promise<Map<string, HandoffDriverContact>> {
+    const uniqueIds = Array.from(
+      new Set(sourceRouteIds.filter((id): id is string => typeof id === 'string' && id.trim().length > 0))
+    );
+    const result = new Map<string, HandoffDriverContact>();
+    if (uniqueIds.length === 0) return result;
+
+    const sourceRoutes = await prisma.route.findMany({
+      where: { id: { in: uniqueIds } },
+      select: {
+        id: true,
+        driverVehicleAssignment: {
+          select: {
+            driver: {
+              select: {
+                fullName: true,
+                phone: true,
+              },
+            },
+          },
+        },
+      },
+    });
+
+    for (const sr of sourceRoutes) {
+      const driver = sr.driverVehicleAssignment?.driver;
+      if (driver) {
+        result.set(sr.id, {
+          name: driver.fullName,
+          phone: driver.phone,
+        });
+      }
+    }
+    return result;
   }
 
   /**
@@ -1408,11 +1458,20 @@ export class RoutingService {
     }
 
     const currentGpsLocation = await this.readRouteLiveGps(routeId, route.status);
+    const handoffContacts = await this.loadHandoffDriverContactsByRouteIds([
+      route.incidentHandoffFromRouteId,
+    ]);
+    const handoffContact = route.incidentHandoffFromRouteId
+      ? handoffContacts.get(route.incidentHandoffFromRouteId) ?? null
+      : null;
 
-    return enrichRouteStopsWithContact({
-      ...route,
-      currentGpsLocation,
-    });
+    return enrichRouteStopsWithContact(
+      {
+        ...route,
+        currentGpsLocation,
+      },
+      handoffContact
+    );
   }
 
   /**

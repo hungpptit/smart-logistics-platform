@@ -312,14 +312,12 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
                 (s) => s['stopType'] == 'PICKUP' || s['isPickup'] == true,
               );
               final bool isLastMilePickupStarted =
-                  !_isLinehaulDriverProfile &&
                   !isLinehaul &&
                   !isDirectExpress &&
                   hasPickupStop &&
                   _isRouteStarted;
 
               final bool isLastMileDeliveryStarted =
-                  !_isLinehaulDriverProfile &&
                   !isLinehaul &&
                   (!hasPickupStop || isDirectExpress) &&
                   _isRouteStarted;
@@ -373,14 +371,13 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
               Future.microtask(() => _updateGoongPolyline(force: true));
 
               // Tự động bật Popup + phát chuông thông báo khi có lộ trình Last-Mile mới (cả LẤY HÀNG và GIAO HÀNG)
-              if (!_isLinehaulDriverProfile &&
-                  !isLinehaul &&
+              if (!isLinehaul &&
                   !_isRouteStarted &&
                   _activeRouteId != null &&
                   _lastShownPickupDialogRouteId != _activeRouteId) {
                 _lastShownPickupDialogRouteId = _activeRouteId;
                 WidgetsBinding.instance.addPostFrameCallback((_) {
-                  if (mounted && !_isRouteStarted && _activeRouteId != null && !_isLinehaulDriverProfile && !_isLinehaulRoute) {
+                  if (mounted && !_isRouteStarted && _activeRouteId != null && !_isLinehaulRoute) {
                     _showPickupAssignmentDialog();
                   }
                 });
@@ -397,6 +394,7 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
           _plannedDurationMin = null;
           _driverStops.clear();
           _roadPolylinePoints.clear();
+          _isLinehaulRoute = false;
           _isDirectExpressRoute = false;
           _lastShownPickupDialogRouteId = null;
         });
@@ -417,6 +415,18 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
         _isLinehaulDriverProfile = isLinehaul;
       });
     }
+    // Đồng bộ nền loại tài xế từ GET /api/v1/auth/me (fail-safe: giữ cache nếu lỗi mạng)
+    unawaited(
+      AuthService.refreshProfileFromServer().then((freshIsLinehaul) {
+        if (freshIsLinehaul != null &&
+            mounted &&
+            freshIsLinehaul != _isLinehaulDriverProfile) {
+          setState(() {
+            _isLinehaulDriverProfile = freshIsLinehaul;
+          });
+        }
+      }),
+    );
   }
 
   // ------ Location Service ------
@@ -643,8 +653,7 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
       if (startDistance < 300) return;
     }
     final bool isDirectExpress = _isDirectExpressRoute;
-    final bool isPickupRoute = !_isLinehaulDriverProfile &&
-        !_isLinehaulRoute &&
+    final bool isPickupRoute = !_isLinehaulRoute &&
         !isDirectExpress &&
         _driverStops.any((s) => s['stopType'] == 'PICKUP' || s['isPickup'] == true);
     final LatLng? hubLoc = _managingFacility?.location;
@@ -716,7 +725,6 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
 
     final bool effectiveRouteStarted = _isRouteStarted ||
         allCompleted ||
-        _isLinehaulDriverProfile ||
         _isLinehaulRoute ||
         _driverStops.any((s) => s['isCheckedIn'] == true);
 
@@ -783,7 +791,7 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
     } else {
       // Đồng bộ đoạn đầu của đường tổng quan (màu tím) trùng khít với đường dẫn active (màu đỏ)
       // rồi nối phần đường thật của các điểm dừng kế tiếp + Kho đích để không bị tách đôi hay nối chim bay.
-      final bool isNavPickup = !_isLinehaulDriverProfile &&
+      final bool isNavPickup = !_isLinehaulRoute &&
           !_isLinehaulRoute &&
           !_isDirectExpressRoute &&
           _driverStops.any((s) => s['stopType'] == 'PICKUP' || s['isPickup'] == true);
@@ -824,7 +832,7 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
     _navigationEngine = NavigationEngine(
       initialRoute: routeModel,
       destination: dest,
-      vehicleType: (_isLinehaulDriverProfile || _isLinehaulRoute) ? 'TRUCK' : 'MOTORCYCLE',
+      vehicleType: _isLinehaulRoute ? 'TRUCK' : 'MOTORCYCLE',
       onRerouteRequested: (orig, target) async {
         return await DriverService.fetchGoongRouteModel(origin: orig, destination: target);
       },
@@ -888,8 +896,8 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
 
   // ------ Stop Actions ------
   void _showStopDetailsDialog(Map<String, dynamic> stop) {
-    if (_isLinehaulDriverProfile) {
-      // Đối với tài xế trung chuyển: Bấm vào stop là mở trực tiếp Mã QR Chuyến xe cho kho quét
+    if (_isLinehaulRoute) {
+      // Đối với tuyến trung chuyển: Bấm vào stop là mở trực tiếp Mã QR Chuyến xe cho kho quét
       _showShipmentQRModal();
       return;
     }
@@ -942,8 +950,7 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
                 _awaitingHandoverRouteId =
                     progress.allReturned ? null : _activeRouteId;
               }
-            } else if (!_isLinehaulDriverProfile &&
-                !_isLinehaulRoute &&
+            } else if (!_isLinehaulRoute &&
                 _activeRouteId != null) {
               final progress = computePickupHandoverProgress(_driverStops);
               _awaitingHandoverRouteId =
@@ -959,8 +966,7 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
                     progress.allReturned ? null : _activeRouteId;
               }
               unawaited(_initSocketAndFetchRoutes(force: true));
-            } else if (!_isLinehaulDriverProfile &&
-                !_isLinehaulRoute &&
+            } else if (!_isLinehaulRoute &&
                 _activeRouteId != null) {
               _awaitingHandoverRouteId = _activeRouteId;
             }
@@ -982,8 +988,8 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
   }
 
   void _showQRScanner([Map<String, dynamic>? stop, String scanMode = 'ROUTE']) {
-    final isLinehaul = _isLinehaulDriverProfile || _isLinehaulRoute || scanMode == 'TOTE';
-    if (scanMode == 'TOTE' && !isLinehaul) {
+    final bool canScanTote = _isLinehaulDriverProfile || _isLinehaulRoute;
+    if (scanMode == 'TOTE' && !canScanTote) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text('Chỉ Tài xế trung chuyển (Linehaul) mới có quyền quét nhận Thùng hàng!'),
@@ -993,6 +999,7 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
       );
       return;
     }
+    final bool isLinehaul = scanMode == 'TOTE' ? true : _isLinehaulRoute;
 
     QrScannerDialog.show(
       context,
@@ -1039,7 +1046,7 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
   }
 
   void _showToteDetailDialog() {
-    if (!_isLinehaulDriverProfile) {
+    if (!_isLinehaulDriverProfile && !_isLinehaulRoute) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text('Chức năng này chỉ dành cho Tài xế trung chuyển thùng hàng!'),
@@ -1108,7 +1115,6 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
       stop['isActive'] = false;
       if (isPickupStop &&
           !_isDirectExpressRoute &&
-          !_isLinehaulDriverProfile &&
           !_isLinehaulRoute &&
           _activeRouteId != null) {
         _awaitingHandoverRouteId = _activeRouteId;
@@ -1162,7 +1168,7 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
   }
 
   Future<void> _completeStop(Map<String, dynamic> stop) async {
-    final bool isLinehaul = _isLinehaulDriverProfile;
+    final bool isLinehaul = _isLinehaulRoute;
     if (isLinehaul) {
       // Tài xế trung chuyển: Bật Mã QR chuyến xe để nhân viên kho quét duyệt trên Web
       _showShipmentQRModal();
@@ -1588,7 +1594,7 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
   // ------ Last-Mile Route Assignment Handlers (Pickup & Delivery) ------
   void _showPickupAssignmentDialog() {
     // CHẶN BẢO VỆ: Chỉ áp dụng cho tài xế giao hàng chặng cuối (Last-Mile Shipper), tuyệt đối không hiển thị cho Linehaul
-    if (_isLinehaulDriverProfile || _isLinehaulRoute) return;
+    if (_isLinehaulRoute) return;
     if (_activeRouteCode == null && _activeRouteId == null) return;
     if (_driverStops.isEmpty) return;
 
@@ -1759,8 +1765,7 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
   Widget build(BuildContext context) {
     // If navigating: show full-screen GPS navigation
     if (_isNavigating && _navigationEngine != null) {
-      final bool isNavPickupRoute = !_isLinehaulDriverProfile &&
-          !_isLinehaulRoute &&
+      final bool isNavPickupRoute = !_isLinehaulRoute &&
           _driverStops.any((s) => s['stopType'] == 'PICKUP' || s['isPickup'] == true);
       return NavigationScreen(
         navMapController: _navMapController,
@@ -1801,11 +1806,10 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
         _driverStops.any((s) => s['stopType'] == 'PICKUP' || s['isPickup'] == true);
 
     final bool isLastMilePickupRoute =
-        isPickupRoute && !_isDirectExpressRoute && !_isLinehaulRoute && !_isLinehaulDriverProfile;
+        isPickupRoute && !_isDirectExpressRoute && !_isLinehaulRoute;
 
     final bool isLastMileDeliveryRoute = (!isPickupRoute || _isDirectExpressRoute) &&
         !_isLinehaulRoute &&
-        !_isLinehaulDriverProfile &&
         _driverStops.isNotEmpty;
 
     final PickupHandoverProgress? pickupHandoverProgress =
@@ -1818,7 +1822,7 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
             ? computeDeliveryReturnProgress(_driverStops)
             : null;
 
-    final bool needsReturnToHub = (_isLinehaulDriverProfile || _isLinehaulRoute)
+    final bool needsReturnToHub = _isLinehaulRoute
         ? true
         : isLastMilePickupRoute
             ? (pickupHandoverProgress != null &&
@@ -1833,7 +1837,6 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
         !_isRouteFinished &&
         _driverStops.isNotEmpty &&
         !allCompleted &&
-        !_isLinehaulDriverProfile &&
         !_isLinehaulRoute &&
         (isPickupRoute || _isDirectExpressRoute);
 
@@ -1842,12 +1845,11 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
         !_isRouteFinished &&
         _driverStops.isNotEmpty &&
         !allCompleted &&
-        !_isLinehaulDriverProfile &&
         !_isLinehaulRoute &&
         !_isDirectExpressRoute &&
         !isPickupRoute;
 
-    final bool showToteActions = _isLinehaulDriverProfile || _isLinehaulRoute;
+    final bool showToteActions = _isLinehaulRoute;
 
     return Scaffold(
       backgroundColor: AppColors.cloudGray,
@@ -1919,7 +1921,7 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
                 stops: _driverStops,
                 isRouteStarted: effectiveRouteStarted,
                 currentLocation: _currentLocation,
-                isLinehaul: _isLinehaulDriverProfile || _isLinehaulRoute,
+                isLinehaul: _isLinehaulRoute,
                 loadedTotesCount: _loadedTotesCount,
                 totalPackageCount: _totalPackageCount,
                 plannedDistanceKm: _plannedDistanceKm,
@@ -1927,8 +1929,7 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
               ),
               const SizedBox(height: 16.0),
 
-              if (!_isLinehaulDriverProfile &&
-                  !_isLinehaulRoute &&
+              if (!_isLinehaulRoute &&
                   effectiveRouteStarted &&
                   !_isRouteFinished &&
                   !allCompleted &&
@@ -2034,7 +2035,7 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
                 roadPolylinePoints: _roadPolylinePoints,
                 onStartNavigation: _startNavigation,
                 isRouteStarted: effectiveRouteStarted,
-                isLinehaul: _isLinehaulDriverProfile || _isLinehaulRoute,
+                isLinehaul: _isLinehaulRoute,
                 needsReturnToHub: needsReturnToHub,
                 isDeliveryReturn: isLastMileDeliveryRoute,
                 isPickupRoute: isLastMilePickupRoute,

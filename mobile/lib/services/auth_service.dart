@@ -103,6 +103,86 @@ class AuthService {
     }
   }
 
+  /// Centralized driver classification rule:
+  /// LINEHAUL_TRANSFER AND license class NOT IN (A1, A2).
+  static bool computeIsLinehaulDriver(
+    String driverLicenseClass,
+    List<String> driverTypes,
+  ) {
+    final normalizedLicense = driverLicenseClass.trim().toUpperCase();
+    final normalizedTypes =
+        driverTypes.map((e) => e.trim().toUpperCase()).toList();
+    return normalizedTypes.contains('LINEHAUL_TRANSFER') &&
+        normalizedLicense != 'A1' &&
+        normalizedLicense != 'A2';
+  }
+
+  /// Refreshes driver classification (`driverTypes`, `driverLicenseClass`, `is_linehaul_driver`)
+  /// from `GET /api/v1/auth/me` so DB role changes take effect without re-login.
+  /// Fail-safe: keeps cached values on any network/HTTP error and returns `null`.
+  static Future<bool?> refreshProfileFromServer() async {
+    try {
+      final token = await getToken();
+      if (token == null || token.isEmpty) return null;
+
+      final response = await http
+          .get(
+            Uri.parse(ApiConstants.me),
+            headers: {
+              'Content-Type': 'application/json',
+              'Authorization': 'Bearer $token',
+              'ngrok-skip-browser-warning': 'true',
+            },
+          )
+          .timeout(const Duration(seconds: 8));
+
+      if (response.statusCode != 200) return null;
+      final responseData = jsonDecode(response.body);
+      if (responseData is! Map || responseData['success'] != true) return null;
+
+      final user = responseData['data'];
+      if (user is! Map) return null;
+
+      final staff = user['staff'] ?? user['staffProfile'];
+      if (staff is! Map) return null;
+
+      final String driverLicenseClass =
+          staff['driverLicenseClass']?.toString().toUpperCase() ?? 'A1';
+      final List<String> driverTypesList = [];
+      final rawTypes = staff['driverTypes'];
+      if (rawTypes is List) {
+        for (final t in rawTypes) {
+          if (t is Map && t['driverType'] != null) {
+            driverTypesList.add(t['driverType'].toString().toUpperCase());
+          } else if (t is String) {
+            driverTypesList.add(t.toUpperCase());
+          }
+        }
+      }
+
+      final bool isLinehaul =
+          computeIsLinehaulDriver(driverLicenseClass, driverTypesList);
+
+      await _storage.write(
+        key: AppConstants.isLinehaulDriverKey,
+        value: isLinehaul.toString(),
+      );
+      await _storage.write(
+        key: AppConstants.driverLicenseClassKey,
+        value: driverLicenseClass,
+      );
+      await _storage.write(
+        key: AppConstants.driverTypesKey,
+        value: jsonEncode(driverTypesList),
+      );
+
+      return isLinehaul;
+    } catch (e) {
+      debugPrint('⚠️ [AuthService] refreshProfileFromServer failed (keeping cache): $e');
+      return null;
+    }
+  }
+
   /// Returns true if role is CUSTOMER, false for all operational roles (SHIPPER, STAFF, ADMIN)
   static bool isCustomerRole(String? role) {
     if (role == null || role.trim().isEmpty) return true;
@@ -200,9 +280,7 @@ class AuthService {
             }
           }
           // Driver classification rule: Must have LINEHAUL_TRANSFER and license NOT IN (A1, A2)
-          isLinehaul = driverTypesList.contains('LINEHAUL_TRANSFER') &&
-              driverLicenseClass != 'A1' &&
-              driverLicenseClass != 'A2';
+          isLinehaul = computeIsLinehaulDriver(driverLicenseClass, driverTypesList);
         }
 
         await saveAuthData(
