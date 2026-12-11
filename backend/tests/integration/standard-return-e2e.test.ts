@@ -41,19 +41,19 @@ describe('E2E (Local Docker DB): Standard inter-province return workflow', () =>
   before(async () => {
     const [orig, mid, dest, sOrig, sMid, sDest, adm, cust, svc] = await Promise.all([
       prisma.facility.findUniqueOrThrow({
-        where: { facilityCode: 'FAC-TD-TANGNHONPHU' },
+        where: { facilityCode: 'FAC-W-26842' },
         select: { id: true, facilityCode: true, addressId: true },
       }),
       prisma.facility.findUniqueOrThrow({
-        where: { facilityCode: 'FAC-HUB-HCM' },
+        where: { facilityCode: 'FAC-HUB-PROV-79' },
         select: { id: true, facilityCode: true },
       }),
       prisma.facility.findUniqueOrThrow({
-        where: { facilityCode: 'FAC-WM-TAYNINH' },
+        where: { facilityCode: 'FAC-W-25552' },
         select: { id: true, facilityCode: true, addressId: true },
       }),
       prisma.staff.findFirstOrThrow({
-        where: { user: { username: 'stf_tangnhonphu_1' } },
+        where: { user: { username: 'stf_w_26842' } },
         select: { userId: true },
       }),
       prisma.staff.findFirstOrThrow({
@@ -61,7 +61,7 @@ describe('E2E (Local Docker DB): Standard inter-province return workflow', () =>
         select: { userId: true },
       }),
       prisma.staff.findFirstOrThrow({
-        where: { user: { username: 'stf_wm_tayninh_1' } },
+        where: { user: { username: 'stf_w_25552' } },
         select: { userId: true },
       }),
       prisma.user.findFirstOrThrow({
@@ -282,7 +282,7 @@ describe('E2E (Local Docker DB): Standard inter-province return workflow', () =>
       ['STAFF']
     );
 
-    // 3. Reverse scan at STEP 1: Destination Hub FAC-WM-TAYNINH -> ZONE-W-RETURN
+    // 3. Reverse scan at STEP 1: Destination Hub FAC-W-25552 -> ZONE-W-RETURN
     const scanDest = await orderService.assignPackageToZone(
       testOrderCode,
       undefined,
@@ -306,7 +306,7 @@ describe('E2E (Local Docker DB): Standard inter-province return workflow', () =>
       /bưu cục gốc/
     );
 
-    // 4. Reverse scan at STEP 2: Intermediate Hub FAC-HUB-HCM (NO RETURN zone!)
+    // 4. Reverse scan at STEP 2: Intermediate Hub FAC-HUB-PROV-79 (NO RETURN zone!)
     //    MUST route to ZONE-P-INTRA-PROVINCE (back toward HCM origin, NOT back to Tây Ninh)
     const scanMid = await orderService.assignPackageToZone(
       testOrderCode,
@@ -335,7 +335,7 @@ describe('E2E (Local Docker DB): Standard inter-province return workflow', () =>
       /bưu cục gốc/
     );
 
-    // 5. Reverse scan at STEP 3: Origin Hub FAC-TD-TANGNHONPHU -> ZONE-W-RETURN
+    // 5. Reverse scan at STEP 3: Origin Hub FAC-W-26842 -> ZONE-W-RETURN
     const scanOrigin = await orderService.assignPackageToZone(
       testOrderCode,
       undefined,
