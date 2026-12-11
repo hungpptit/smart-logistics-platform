@@ -210,6 +210,12 @@ export class ZaloPayService {
       }
 
       if (isStaff) {
+        if (mode === 'create') {
+          return deny(
+            'Nhân viên bưu cục không được phép thanh toán cước hộ khách hàng. Chỉ tài khoản khách hàng chủ đơn mới có thể tạo thanh toán ZaloPay.',
+            'ZALOPAY_STAFF_CREATE_FORBIDDEN'
+          );
+        }
         const staff = await prisma.staff.findUnique({
           where: { userId: user.id },
           select: { id: true, assignedFacilityId: true },

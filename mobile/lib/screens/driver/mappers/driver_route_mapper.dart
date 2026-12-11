@@ -557,7 +557,8 @@ _ToteAndPackages _extractToteAndPackages(
       if (scans != null) {
         for (final scan in scans) {
           final tote = scan['toteBag'];
-          if (tote != null && tote['toteCode'] != null) {
+          final toteStatus = (tote?['status']?.toString() ?? '').trim().toUpperCase();
+          if (tote != null && tote['toteCode'] != null && toteStatus != 'OPEN') {
             allToteCodes.add(tote['toteCode'].toString());
           }
         }
@@ -577,7 +578,8 @@ _ToteAndPackages _extractToteAndPackages(
       if (scans != null) {
         for (final scan in scans) {
           final tote = scan['toteBag'];
-          if (tote != null && tote['toteCode'] != null) {
+          final toteStatus = (tote?['status']?.toString() ?? '').trim().toUpperCase();
+          if (tote != null && tote['toteCode'] != null && toteStatus != 'OPEN') {
             allToteCodes.add(tote['toteCode'].toString());
           }
         }

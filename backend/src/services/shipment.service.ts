@@ -1089,44 +1089,8 @@ export class ShipmentService {
               },
             });
 
-            let receivingToteBagId: string | null = null;
-            let receivingToteCode: string | null = null;
-            if (receivingZone) {
-              const facObj = await tx.facility.findUnique({
-                where: { id: targetFacilityId },
-                select: { facilityCode: true },
-              });
-              const facCodeClean = facObj?.facilityCode?.replace(/[^a-zA-Z0-9]/g, '_').toUpperCase() || '';
-              const defaultToteCode = facCodeClean
-                ? `TOTE-${facCodeClean}-${receivingZone.zoneCode}-001`
-                : `TOTE-${receivingZone.zoneCode}-001`;
-
-              const activeTote = await tx.toteBag.findFirst({
-                where: {
-                  facilityId: targetFacilityId,
-                  zoneCode: receivingZone.zoneCode,
-                  status: 'OPEN',
-                },
-              });
-
-              if (activeTote) {
-                receivingToteBagId = activeTote.id;
-                receivingToteCode = activeTote.toteCode;
-              } else {
-                const newTote = await tx.toteBag.upsert({
-                  where: { toteCode: defaultToteCode },
-                  update: { facilityId: targetFacilityId },
-                  create: {
-                    toteCode: defaultToteCode,
-                    zoneCode: receivingZone.zoneCode,
-                    facilityId: targetFacilityId,
-                    status: 'OPEN',
-                  },
-                });
-                receivingToteBagId = newTote.id;
-                receivingToteCode = newTote.toteCode;
-              }
-            }
+            // Không tự tạo sọt kiểu cũ (TOTE-<FAC>-<ZONE>-001) khi quét nhập kho chuyến xe trung chuyển.
+            // Các kiện nhập kho được ghi nhận ở WarehouseScan (toteBagId = null) và cập nhật vị trí receivingZone.
 
             const existingShipmentScan = await tx.warehouseScan.findFirst({
               where: {
@@ -1181,7 +1145,7 @@ export class ShipmentService {
                     facilityId: targetFacilityId,
                     shipmentId: shipment.id,
                     packageId: sp.package.id,
-                    toteBagId: receivingToteBagId,
+                    toteBagId: null,
                     scannedBy: userId,
                   },
                 });

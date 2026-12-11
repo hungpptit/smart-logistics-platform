@@ -22,7 +22,10 @@ interface ZoneToteExplorerProps {
   setActiveExplorerZone: (zoneCode: string) => void;
   zoneTotesData: any[];
   fetchZoneTotes?: () => void;
-  handleOpenToteDetailModal: (toteCode: string) => void;
+  handleOpenToteDetailModal: (
+    toteCode: string,
+    context?: { isInboundTote?: boolean; originFacilityName?: string }
+  ) => void;
   onSealTote?: (zoneCode: string, explicitToteCode: string) => void;
   includeLoaded?: boolean;
   onToggleIncludeLoaded?: (include: boolean) => void;
@@ -103,6 +106,7 @@ export const ZoneToteExplorer: React.FC<ZoneToteExplorerProps> = ({
   const selectedZone = facilityZones.find((z) => z.zoneCode === activeExplorerZone);
   const selectedZoneToteObj = zoneTotesData.find((z) => z.zoneCode === activeExplorerZone);
   const selectedZoneTotes: any[] = selectedZoneToteObj?.totes || [];
+  const selectedPendingPackages: any[] = selectedZoneToteObj?.pendingPackages || [];
 
   const totesByType: Record<WarehouseStorageType, any[]> = {
     FROZEN: [],
@@ -160,6 +164,7 @@ export const ZoneToteExplorer: React.FC<ZoneToteExplorerProps> = ({
             const theme = getZoneTheme(zone.zoneCode, zone.zoneType);
             const zoneToteObj = zoneTotesData.find((z) => z.zoneCode === zone.zoneCode);
             const realTotes: any[] = zoneToteObj?.totes || [];
+            const pendingPkgs: any[] = zoneToteObj?.pendingPackages || [];
 
             const countDL = realTotes.filter((t) => normalizeStorageType(t.storageType) === 'FROZEN').length;
             const countDV = realTotes.filter((t) => normalizeStorageType(t.storageType) === 'FRAGILE').length;
@@ -185,7 +190,9 @@ export const ZoneToteExplorer: React.FC<ZoneToteExplorerProps> = ({
                     {zone.zoneCode}
                   </span>
                   <span className={`text-[10px] font-extrabold px-1.5 py-0.5 rounded-full border shrink-0 ${theme.badgeBg}`}>
-                    {realTotes.length} sọt
+                    {realTotes.length === 0 && pendingPkgs.length > 0
+                      ? `${pendingPkgs.length} kiện chờ`
+                      : `${realTotes.length} sọt`}
                   </span>
                 </div>
                 <div>
@@ -195,10 +202,15 @@ export const ZoneToteExplorer: React.FC<ZoneToteExplorerProps> = ({
                   <h4 className="text-xs font-extrabold text-slate-800 leading-snug">{zone.zoneName}</h4>
                 </div>
                 <div className="pt-1.5 border-t border-slate-200/80 flex flex-wrap items-center justify-between gap-1 text-[10px]">
-                  {realTotes.length === 0 ? (
+                  {realTotes.length === 0 && pendingPkgs.length === 0 ? (
                     <span className="text-slate-400 italic font-medium">Chưa có sọt — sẽ tạo khi quét</span>
                   ) : (
                     <div className="flex flex-wrap items-center gap-1">
+                      {pendingPkgs.length > 0 && (
+                        <span className="px-1.5 py-0.5 rounded font-bold bg-emerald-100 text-emerald-800 border border-emerald-300">
+                          Chờ xếp sọt: {pendingPkgs.length}
+                        </span>
+                      )}
                       {countDL > 0 && (
                         <span className="px-1.5 py-0.5 rounded font-bold bg-sky-100 text-sky-800 border border-sky-200">
                           DL: {countDL}
@@ -237,10 +249,42 @@ export const ZoneToteExplorer: React.FC<ZoneToteExplorerProps> = ({
           </span>
           <span className="text-[11px] font-mono font-bold text-slate-400">
             {selectedZoneTotes.length} sọt {includeLoaded ? '(gồm cả đã lên xe)' : 'tại sàn kho'}
+            {selectedPendingPackages.length > 0 ? ` · ${selectedPendingPackages.length} kiện chờ xếp sọt` : ''}
           </span>
         </div>
 
-        {selectedZoneTotes.length === 0 ? (
+        {selectedPendingPackages.length > 0 && (
+          <div className="rounded-xl border border-emerald-500/40 bg-emerald-950/30 p-3 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-extrabold text-emerald-300 uppercase tracking-wider flex items-center gap-1.5">
+                <Package size={14} />
+                Kiện hàng đang chờ xếp sọt ({selectedPendingPackages.length} kiện)
+              </span>
+              <span className="text-[10px] text-emerald-200/80">
+                Quét mã kiện ở ô phía trên để phân loại vào sọt DL / DV / TH
+              </span>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2">
+              {selectedPendingPackages.map((pkg: any) => (
+                <div
+                  key={pkg.id}
+                  className="bg-slate-900/90 border border-slate-700 rounded-lg px-3 py-2 flex items-center justify-between gap-2"
+                >
+                  <div className="min-w-0">
+                    <p className="font-mono text-xs font-extrabold text-white truncate">{pkg.orderCode}</p>
+                    <p className="text-[10px] text-slate-400 truncate">
+                      {pkg.storageTypeLabel} · {pkg.weightKg} kg
+                      {pkg.destinationFacilityName ? ` · Đích: ${pkg.destinationFacilityName}` : ''}
+                    </p>
+                  </div>
+                  <span className="text-[10px] font-mono text-emerald-300 shrink-0">{pkg.updatedAt}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {selectedZoneTotes.length === 0 && selectedPendingPackages.length === 0 ? (
           <div className="py-10 text-center border-2 border-dashed border-slate-700/80 rounded-xl space-y-1.5 bg-slate-950/40">
             <Box size={32} className="text-slate-500 mx-auto" />
             <p className="text-sm font-bold text-slate-300">Chưa có sọt — sẽ tạo khi quét</p>
@@ -290,6 +334,7 @@ export const ZoneToteExplorer: React.FC<ZoneToteExplorerProps> = ({
                         const isOpen = tote.status === 'OPEN';
                         const isSealed = tote.status === 'SEALED';
                         const isLoaded = tote.status === 'LOADED';
+                        const isInbound = tote.status === 'INBOUND_ARRIVED' || Boolean(tote.isInboundTote);
 
                         const weightPct =
                           tote.weightRatio !== null && tote.weightRatio !== undefined
@@ -341,10 +386,19 @@ export const ZoneToteExplorer: React.FC<ZoneToteExplorerProps> = ({
                                 <div className="font-mono text-[10px] text-slate-400 break-all mt-1">
                                   {tote.toteCode}
                                 </div>
+                                {isInbound && tote.originFacilityName && (
+                                  <div className="text-[10px] text-emerald-300/90 font-medium mt-1">
+                                    Từ: {tote.originFacilityName}
+                                  </div>
+                                )}
                               </div>
 
                               <div className="flex flex-col items-end gap-1 shrink-0">
-                                {isSealed ? (
+                                {isInbound ? (
+                                  <span className="text-[10px] font-extrabold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 px-2 py-0.5 rounded-md">
+                                    Đã nhập kho
+                                  </span>
+                                ) : isSealed ? (
                                   <span className="text-[10px] font-extrabold bg-amber-500/20 text-amber-300 border border-amber-500/40 px-2 py-0.5 rounded-md">
                                     Đã đóng
                                   </span>
@@ -445,7 +499,12 @@ export const ZoneToteExplorer: React.FC<ZoneToteExplorerProps> = ({
                             <div className="flex items-center gap-2 pt-1">
                               <button
                                 type="button"
-                                onClick={() => handleOpenToteDetailModal(tote.toteCode)}
+                                onClick={() =>
+                                  handleOpenToteDetailModal(tote.toteCode, {
+                                    isInboundTote: isInbound,
+                                    originFacilityName: tote.originFacilityName,
+                                  })
+                                }
                                 className="flex-1 py-2 px-2.5 bg-amber-500 hover:bg-amber-400 text-slate-950 text-[11px] font-extrabold rounded-lg transition cursor-pointer"
                               >
                                 Chi tiết & QR

@@ -1849,7 +1849,8 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
         !_isDirectExpressRoute &&
         !isPickupRoute;
 
-    final bool showToteActions = _isLinehaulRoute;
+    final bool showToteActions =
+        _isLinehaulRoute || (_isLinehaulDriverProfile && _activeRouteId == null);
 
     return Scaffold(
       backgroundColor: AppColors.cloudGray,

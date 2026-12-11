@@ -47,8 +47,10 @@ export const TotePackageDetailModal: React.FC<TotePackageDetailModalProps> = ({
   const shortCode = selectedToteModal?.shortCode || extractShortToteCode(toteCode);
   const storageType = normalizeStorageType(selectedToteModal?.storageType);
   const theme = STORAGE_TYPE_THEME[storageType];
-  const isLoaded = selectedToteModal?.status === 'LOADED';
-  const isSealed = selectedToteModal?.status === 'SEALED' || isLoaded || localIsSealed;
+  const isInbound =
+    Boolean(selectedToteModal?.isInboundTote) || selectedToteModal?.status === 'INBOUND_ARRIVED';
+  const isLoaded = selectedToteModal?.status === 'LOADED' && !isInbound;
+  const isSealed = selectedToteModal?.status === 'SEALED' || isLoaded || isInbound || localIsSealed;
   const isLegacy = Boolean(selectedToteModal?.isLegacy);
   const qrCodeUrl = `https://api.qrserver.com/v1/create-qr-code/?size=180x180&data=${encodeURIComponent(toteCode)}`;
 
@@ -109,7 +111,11 @@ export const TotePackageDetailModal: React.FC<TotePackageDetailModalProps> = ({
                 <span className={`text-[10px] font-extrabold px-2 py-0.5 rounded border ${theme.badgeDark}`}>
                   {theme.label}
                 </span>
-                {isLoaded ? (
+                {isInbound ? (
+                  <span className="text-[10px] font-extrabold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 px-2 py-0.5 rounded flex items-center gap-1">
+                    <CheckCircle2 size={11} /> ĐÃ NHẬP KHO
+                  </span>
+                ) : isLoaded ? (
                   <span className="text-[10px] font-extrabold bg-blue-500/20 text-blue-200 border border-blue-400/50 px-2 py-0.5 rounded">
                     ĐÃ LÊN XE
                   </span>
@@ -240,14 +246,18 @@ export const TotePackageDetailModal: React.FC<TotePackageDetailModalProps> = ({
                 ) : (
                   <div className="py-2 px-3 bg-emerald-950/80 border border-emerald-500/50 rounded-xl text-emerald-300 font-extrabold text-xs flex items-center justify-center sm:justify-start gap-1.5">
                     <ShieldCheck size={16} />
-                    {isLoaded ? 'Sọt đã được bốc lên xe tải.' : 'Sọt đã đóng! Tài xế có thể quét mã QR để bốc lên xe.'}
+                    {isInbound
+                      ? 'Sọt đã hạ xuống bãi nhập kho — chờ xé niêm phong & quét phân loại từng kiện.'
+                      : isLoaded
+                        ? 'Sọt đã được bốc lên xe tải.'
+                        : 'Sọt đã đóng! Tài xế có thể quét mã QR để bốc lên xe.'}
                   </div>
                 )}
               </div>
             </div>
 
-            {/* Assigned Linehaul Truck & Driver Info (when LOADED) */}
-            {isLoaded && selectedToteModal?.transportInfo && (
+            {/* Assigned Linehaul Truck & Driver Info (when LOADED or INBOUND_ARRIVED) */}
+            {(isLoaded || isInbound) && selectedToteModal?.transportInfo && (
               <div className="p-4 rounded-2xl bg-blue-50/90 border border-blue-200 grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="flex items-start gap-2.5">
                   <div className="p-2 rounded-xl bg-blue-600 text-white shrink-0">
@@ -255,7 +265,7 @@ export const TotePackageDetailModal: React.FC<TotePackageDetailModalProps> = ({
                   </div>
                   <div className="min-w-0">
                     <span className="text-[10px] font-bold uppercase tracking-wider text-blue-700 block">
-                      Phương tiện vận chuyển
+                      {isInbound ? 'Phương tiện đã chở tới' : 'Phương tiện vận chuyển'}
                     </span>
                     <div className="text-sm font-black text-slate-900 font-mono flex flex-wrap items-center gap-1.5 mt-0.5">
                       <span>{selectedToteModal.transportInfo.vehicle?.plateNumber || 'Chưa gắn biển số'}</span>

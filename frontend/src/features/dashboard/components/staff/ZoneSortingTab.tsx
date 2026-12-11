@@ -235,7 +235,10 @@ export const ZoneSortingTab: React.FC = () => {
     }
   };
 
-  const handleOpenToteDetailModal = async (toteCode: string) => {
+  const handleOpenToteDetailModal = async (
+    toteCode: string,
+    context?: { isInboundTote?: boolean; originFacilityName?: string }
+  ) => {
     setToteModalLoading(true);
     setSelectedToteModal(null);
     try {
@@ -245,7 +248,15 @@ export const ZoneSortingTab: React.FC = () => {
       });
       const data = await res.json().catch(() => ({}));
       if (data.success && data.data) {
-        setSelectedToteModal(data.data);
+        setSelectedToteModal({
+          ...data.data,
+          ...(context?.isInboundTote
+            ? {
+                isInboundTote: true,
+                originFacilityName: context.originFacilityName,
+              }
+            : {}),
+        });
       } else {
         setError(data.message || 'Không tải được chi tiết sọt. Vui lòng thử lại.');
         setErrorDetails(data.details || null);

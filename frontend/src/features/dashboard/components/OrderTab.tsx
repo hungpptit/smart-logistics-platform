@@ -1344,7 +1344,7 @@ export const OrderTab: React.FC = () => {
                               </div>
                             </td>
                             <td className="px-6 py-4 text-center flex items-center justify-center gap-2">
-                              {isUnpaidShipping(order) && (
+                              {isCustomer && isUnpaidShipping(order) && (
                                 <button
                                   onClick={() => handleOpenZaloPay(order)}
                                   disabled={actionLoading}
@@ -1832,7 +1832,7 @@ export const OrderTab: React.FC = () => {
                       </span>
                     )}
                   </div>
-                  {isUnpaidShipping(selectedOrder) && (
+                  {isCustomer && isUnpaidShipping(selectedOrder) && (
                     <div className="mt-2 pt-2 border-t border-gray-200">
                       <button
                         onClick={() => handleOpenZaloPay(selectedOrder)}
