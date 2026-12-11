@@ -1,0 +1,79 @@
+{
+  "benchmark": "01_vrp_benchmark",
+  "executedAt": "2026-12-11T05:42:07.642Z",
+  "mode": "calibrated-haversine",
+  "runsPerScale": 3,
+  "hardware": {
+    "cpu": "12th Gen Intel(R) Core(TM) i5-12500H",
+    "threads": 16,
+    "totalRamGb": 15.7,
+    "nodeVersion": "v22.14.0"
+  },
+  "results": [
+    {
+      "orders": 10,
+      "vehicles": 2,
+      "clusterCount": 2,
+      "matrixSource": "haversine",
+      "matrixMs": 1.36,
+      "kmeansMs": 0.89,
+      "solverMs": 124.4,
+      "totalMs": 126.84,
+      "baselineDistanceKm": 95.79,
+      "optimizedDistanceKm": 66.5,
+      "distanceReductionPct": 30.33
+    },
+    {
+      "orders": 50,
+      "vehicles": 5,
+      "clusterCount": 5,
+      "matrixSource": "haversine",
+      "matrixMs": 3.68,
+      "kmeansMs": 5.77,
+      "solverMs": 462.74,
+      "totalMs": 472.65,
+      "baselineDistanceKm": 330.23,
+      "optimizedDistanceKm": 206.08,
+      "distanceReductionPct": 37.48
+    },
+    {
+      "orders": 100,
+      "vehicles": 10,
+      "clusterCount": 10,
+      "matrixSource": "haversine",
+      "matrixMs": 6,
+      "kmeansMs": 13.68,
+      "solverMs": 949.87,
+      "totalMs": 970.32,
+      "baselineDistanceKm": 503.68,
+      "optimizedDistanceKm": 348.56,
+      "distanceReductionPct": 30.78
+    },
+    {
+      "orders": 200,
+      "vehicles": 15,
+      "clusterCount": 15,
+      "matrixSource": "haversine",
+      "matrixMs": 9.55,
+      "kmeansMs": 31.99,
+      "solverMs": 1857.68,
+      "totalMs": 1900.25,
+      "baselineDistanceKm": 812.52,
+      "optimizedDistanceKm": 538.81,
+      "distanceReductionPct": 33.71
+    },
+    {
+      "orders": 500,
+      "vehicles": 30,
+      "clusterCount": 30,
+      "matrixSource": "haversine",
+      "matrixMs": 24.65,
+      "kmeansMs": 211.41,
+      "solverMs": 4935.47,
+      "totalMs": 5174.04,
+      "baselineDistanceKm": 1439.14,
+      "optimizedDistanceKm": 987.35,
+      "distanceReductionPct": 31.39
+    }
+  ]
+}

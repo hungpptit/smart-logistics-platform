@@ -1,0 +1,474 @@
+{
+  "benchmark": "03_ai_assistant_benchmark",
+  "executedAt": "2026-12-11T05:55:03.613Z",
+  "model": "nvidia/nemotron-3.5-super-vl-120b-a12b",
+  "runsPerScenario": 3,
+  "hardware": {
+    "cpu": "12th Gen Intel(R) Core(TM) i5-12500H",
+    "threads": 16
+  },
+  "summaries": [
+    {
+      "scenarioId": 1,
+      "name": "1. Tra cứu hành trình đơn hàng (track_order)",
+      "taskType": "Data Read Tool",
+      "runs": 3,
+      "passedCount": 3,
+      "accuracyPct": 100,
+      "avgRagMs": 2885.2,
+      "avgToolMs": 24.5,
+      "avgLlmMs": 3899.4,
+      "avgTotalMs": 6879.3,
+      "avgLlmTurns": 2
+    },
+    {
+      "scenarioId": 2,
+      "name": "2. Liệt kê danh sách đơn gần đây (get_customer_orders)",
+      "taskType": "Data Read Tool",
+      "runs": 3,
+      "passedCount": 3,
+      "accuracyPct": 100,
+      "avgRagMs": 3108.3,
+      "avgToolMs": 13.6,
+      "avgLlmMs": 4124,
+      "avgTotalMs": 7306.1,
+      "avgLlmTurns": 2
+    },
+    {
+      "scenarioId": 3,
+      "name": "3. Ước tính cước phí vận chuyển (estimate_shipping_fee)",
+      "taskType": "Data Read Tool",
+      "runs": 3,
+      "passedCount": 3,
+      "accuracyPct": 100,
+      "avgRagMs": 2723.9,
+      "avgToolMs": 10,
+      "avgLlmMs": 4881.1,
+      "avgTotalMs": 7678.2,
+      "avgLlmTurns": 2
+    },
+    {
+      "scenarioId": 4,
+      "name": "4. Hủy đơn hàng tạo thẻ xác nhận (cancel_order)",
+      "taskType": "Action Tool (Token Redis)",
+      "runs": 3,
+      "passedCount": 3,
+      "accuracyPct": 100,
+      "avgRagMs": 2510.5,
+      "avgToolMs": 10,
+      "avgLlmMs": 4483,
+      "avgTotalMs": 7064.7,
+      "avgLlmTurns": 2
+    },
+    {
+      "scenarioId": 5,
+      "name": "5. Đặt đơn hàng mới qua hội thoại (create_draft_order)",
+      "taskType": "Action Tool (Tính cước)",
+      "runs": 3,
+      "passedCount": 3,
+      "accuracyPct": 100,
+      "avgRagMs": 1838.2,
+      "avgToolMs": 460.6,
+      "avgLlmMs": 8817,
+      "avgTotalMs": 11183.6,
+      "avgLlmTurns": 2
+    },
+    {
+      "scenarioId": 6,
+      "name": "6. Tra cứu chính sách bồi thường (RAG Khách hàng)",
+      "taskType": "Semantic Vector Search",
+      "runs": 3,
+      "passedCount": 3,
+      "accuracyPct": 100,
+      "avgRagMs": 2008.1,
+      "avgToolMs": 0,
+      "avgLlmMs": 4463,
+      "avgTotalMs": 6516.1,
+      "avgLlmTurns": 1
+    },
+    {
+      "scenarioId": 7,
+      "name": "7. Hướng dẫn sự cố tài xế (RAG Tài xế)",
+      "taskType": "Semantic Vector Search",
+      "runs": 3,
+      "passedCount": 3,
+      "accuracyPct": 100,
+      "avgRagMs": 10793.3,
+      "avgToolMs": 12.6,
+      "avgLlmMs": 7772,
+      "avgTotalMs": 18634,
+      "avgLlmTurns": 1.3
+    },
+    {
+      "scenarioId": 8,
+      "name": "8. Giám định kiện hàng hư hỏng qua ảnh",
+      "taskType": "Multimodal Vision + RAG",
+      "runs": 3,
+      "passedCount": 0,
+      "accuracyPct": 0,
+      "avgRagMs": 7406.7,
+      "avgToolMs": 0,
+      "avgLlmMs": 487.8,
+      "avgTotalMs": 7922.5,
+      "avgLlmTurns": 1
+    }
+  ],
+  "overall": {
+    "totalRuns": 24,
+    "passed": 21,
+    "accuracyPct": 87.5,
+    "avgRagMs": 4159.3,
+    "avgToolMs": 66.4,
+    "avgLlmMs": 4865.9,
+    "avgTotalMs": 9148.1
+  },
+  "rawRuns": [
+    {
+      "scenarioId": 1,
+      "runIndex": 1,
+      "ragMs": 1583.84,
+      "toolMs": 45.17,
+      "llmMs": 4457.94,
+      "otherMs": 76.06,
+      "totalMs": 6163,
+      "llmTurns": 2,
+      "toolsUsed": [
+        "track_order"
+      ],
+      "sourcesCount": 3,
+      "passed": true
+    },
+    {
+      "scenarioId": 1,
+      "runIndex": 2,
+      "ragMs": 6491.1,
+      "toolMs": 13.76,
+      "llmMs": 4069.27,
+      "otherMs": 64.67,
+      "totalMs": 10638.8,
+      "llmTurns": 2,
+      "toolsUsed": [
+        "track_order"
+      ],
+      "sourcesCount": 3,
+      "passed": true
+    },
+    {
+      "scenarioId": 1,
+      "runIndex": 3,
+      "ragMs": 580.58,
+      "toolMs": 14.68,
+      "llmMs": 3171.01,
+      "otherMs": 69.73,
+      "totalMs": 3836,
+      "llmTurns": 2,
+      "toolsUsed": [
+        "track_order"
+      ],
+      "sourcesCount": 3,
+      "passed": true
+    },
+    {
+      "scenarioId": 2,
+      "runIndex": 1,
+      "ragMs": 2213.2,
+      "toolMs": 19.81,
+      "llmMs": 3446.24,
+      "otherMs": 60.02,
+      "totalMs": 5739.27,
+      "llmTurns": 2,
+      "toolsUsed": [
+        "get_customer_orders"
+      ],
+      "sourcesCount": 3,
+      "passed": true
+    },
+    {
+      "scenarioId": 2,
+      "runIndex": 2,
+      "ragMs": 3203.65,
+      "toolMs": 10.12,
+      "llmMs": 3633.63,
+      "otherMs": 53.69,
+      "totalMs": 6901.09,
+      "llmTurns": 2,
+      "toolsUsed": [
+        "get_customer_orders"
+      ],
+      "sourcesCount": 3,
+      "passed": true
+    },
+    {
+      "scenarioId": 2,
+      "runIndex": 3,
+      "ragMs": 3908.13,
+      "toolMs": 10.85,
+      "llmMs": 5291.98,
+      "otherMs": 66.98,
+      "totalMs": 9277.96,
+      "llmTurns": 2,
+      "toolsUsed": [
+        "get_customer_orders"
+      ],
+      "sourcesCount": 3,
+      "passed": true
+    },
+    {
+      "scenarioId": 3,
+      "runIndex": 1,
+      "ragMs": 2293.82,
+      "toolMs": 12.67,
+      "llmMs": 5512.91,
+      "otherMs": 57.14,
+      "totalMs": 7876.53,
+      "llmTurns": 2,
+      "toolsUsed": [
+        "estimate_shipping_fee"
+      ],
+      "sourcesCount": 3,
+      "passed": true
+    },
+    {
+      "scenarioId": 3,
+      "runIndex": 2,
+      "ragMs": 4925.38,
+      "toolMs": 8.27,
+      "llmMs": 4569.74,
+      "otherMs": 66.75,
+      "totalMs": 9570.14,
+      "llmTurns": 2,
+      "toolsUsed": [
+        "estimate_shipping_fee"
+      ],
+      "sourcesCount": 3,
+      "passed": true
+    },
+    {
+      "scenarioId": 3,
+      "runIndex": 3,
+      "ragMs": 952.37,
+      "toolMs": 9.21,
+      "llmMs": 4560.6,
+      "otherMs": 65.83,
+      "totalMs": 5588.01,
+      "llmTurns": 2,
+      "toolsUsed": [
+        "estimate_shipping_fee"
+      ],
+      "sourcesCount": 3,
+      "passed": true
+    },
+    {
+      "scenarioId": 4,
+      "runIndex": 1,
+      "ragMs": 1825.31,
+      "toolMs": 11.37,
+      "llmMs": 6500.61,
+      "otherMs": 52,
+      "totalMs": 8389.3,
+      "llmTurns": 2,
+      "toolsUsed": [
+        "cancel_order"
+      ],
+      "sourcesCount": 3,
+      "passed": true
+    },
+    {
+      "scenarioId": 4,
+      "runIndex": 2,
+      "ragMs": 4723.59,
+      "toolMs": 8.65,
+      "llmMs": 3189.81,
+      "otherMs": 65.9,
+      "totalMs": 7987.95,
+      "llmTurns": 2,
+      "toolsUsed": [
+        "cancel_order"
+      ],
+      "sourcesCount": 3,
+      "passed": true
+    },
+    {
+      "scenarioId": 4,
+      "runIndex": 3,
+      "ragMs": 982.57,
+      "toolMs": 10.04,
+      "llmMs": 3758.48,
+      "otherMs": 65.6,
+      "totalMs": 4816.7,
+      "llmTurns": 2,
+      "toolsUsed": [
+        "cancel_order"
+      ],
+      "sourcesCount": 3,
+      "passed": true
+    },
+    {
+      "scenarioId": 5,
+      "runIndex": 1,
+      "ragMs": 995.18,
+      "toolMs": 535.44,
+      "llmMs": 8134.17,
+      "otherMs": 54.67,
+      "totalMs": 9719.45,
+      "llmTurns": 2,
+      "toolsUsed": [
+        "create_draft_order"
+      ],
+      "sourcesCount": 3,
+      "passed": true
+    },
+    {
+      "scenarioId": 5,
+      "runIndex": 2,
+      "ragMs": 1249.51,
+      "toolMs": 416.03,
+      "llmMs": 11240.24,
+      "otherMs": 70.69,
+      "totalMs": 12976.47,
+      "llmTurns": 2,
+      "toolsUsed": [
+        "create_draft_order"
+      ],
+      "sourcesCount": 3,
+      "passed": true
+    },
+    {
+      "scenarioId": 5,
+      "runIndex": 3,
+      "ragMs": 3269.93,
+      "toolMs": 430.23,
+      "llmMs": 7076.49,
+      "otherMs": 78.21,
+      "totalMs": 10854.86,
+      "llmTurns": 2,
+      "toolsUsed": [
+        "create_draft_order"
+      ],
+      "sourcesCount": 3,
+      "passed": true
+    },
+    {
+      "scenarioId": 6,
+      "runIndex": 1,
+      "ragMs": 3576.6,
+      "toolMs": 0,
+      "llmMs": 5318.96,
+      "otherMs": 42.15,
+      "totalMs": 8937.71,
+      "llmTurns": 1,
+      "toolsUsed": [],
+      "sourcesCount": 3,
+      "passed": true
+    },
+    {
+      "scenarioId": 6,
+      "runIndex": 2,
+      "ragMs": 617.43,
+      "toolMs": 0,
+      "llmMs": 4552.21,
+      "otherMs": 46.6,
+      "totalMs": 5216.23,
+      "llmTurns": 1,
+      "toolsUsed": [],
+      "sourcesCount": 3,
+      "passed": true
+    },
+    {
+      "scenarioId": 6,
+      "runIndex": 3,
+      "ragMs": 1830.24,
+      "toolMs": 0,
+      "llmMs": 3517.74,
+      "otherMs": 46.4,
+      "totalMs": 5394.38,
+      "llmTurns": 1,
+      "toolsUsed": [],
+      "sourcesCount": 3,
+      "passed": true
+    },
+    {
+      "scenarioId": 7,
+      "runIndex": 1,
+      "ragMs": 935.95,
+      "toolMs": 37.68,
+      "llmMs": 10047.91,
+      "otherMs": 67.19,
+      "totalMs": 11088.72,
+      "llmTurns": 2,
+      "toolsUsed": [
+        "get_my_orders"
+      ],
+      "sourcesCount": 3,
+      "passed": true
+    },
+    {
+      "scenarioId": 7,
+      "runIndex": 2,
+      "ragMs": 11300.49,
+      "toolMs": 0,
+      "llmMs": 6228.38,
+      "otherMs": 47.26,
+      "totalMs": 17576.13,
+      "llmTurns": 1,
+      "toolsUsed": [],
+      "sourcesCount": 3,
+      "passed": true
+    },
+    {
+      "scenarioId": 7,
+      "runIndex": 3,
+      "ragMs": 20143.49,
+      "toolMs": 0,
+      "llmMs": 7039.83,
+      "otherMs": 53.85,
+      "totalMs": 27237.17,
+      "llmTurns": 1,
+      "toolsUsed": [],
+      "sourcesCount": 3,
+      "passed": true
+    },
+    {
+      "scenarioId": 8,
+      "runIndex": 1,
+      "ragMs": 4610.01,
+      "toolMs": 0,
+      "llmMs": 482.14,
+      "otherMs": 27.16,
+      "totalMs": 5119.3,
+      "llmTurns": 1,
+      "toolsUsed": [],
+      "sourcesCount": 0,
+      "passed": false,
+      "reason": "Request failed with status code 503"
+    },
+    {
+      "scenarioId": 8,
+      "runIndex": 2,
+      "ragMs": 8254.69,
+      "toolMs": 0,
+      "llmMs": 489.08,
+      "otherMs": 27.34,
+      "totalMs": 8771.12,
+      "llmTurns": 1,
+      "toolsUsed": [],
+      "sourcesCount": 0,
+      "passed": false,
+      "reason": "Request failed with status code 503"
+    },
+    {
+      "scenarioId": 8,
+      "runIndex": 3,
+      "ragMs": 9355.31,
+      "toolMs": 0,
+      "llmMs": 492.03,
+      "otherMs": 29.87,
+      "totalMs": 9877.21,
+      "llmTurns": 1,
+      "toolsUsed": [],
+      "sourcesCount": 0,
+      "passed": false,
+      "reason": "Request failed with status code 503"
+    }
+  ]
+}
