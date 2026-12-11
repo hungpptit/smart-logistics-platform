@@ -127,7 +127,8 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(cardTapped, false);
-        expect(find.text('Gọi cho Shop Thời Trang A — 0901 234 567?'), findsOneWidget);
+        expect(find.text('Gọi cho Shop Thời Trang A?'), findsOneWidget);
+        expect(find.textContaining('0901'), findsNothing);
 
         // Confirm call -> tel: URI is launched
         await tester.tap(find.text('Gọi ngay'));

@@ -99,7 +99,6 @@ class PhoneCallService {
       return;
     }
 
-    final String displayPhone = formatVietnamPhone(normalized);
     final String displayName =
         contactName.trim().isNotEmpty ? contactName.trim() : 'Khách hàng';
 
@@ -112,7 +111,7 @@ class PhoneCallService {
           style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
         ),
         content: Text(
-          'Gọi cho $displayName — $displayPhone?',
+          'Gọi cho $displayName?',
           style: const TextStyle(fontSize: 14),
         ),
         actions: [
