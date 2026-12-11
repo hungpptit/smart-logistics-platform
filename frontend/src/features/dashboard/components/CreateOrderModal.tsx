@@ -42,9 +42,9 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
   const isEditMode = Boolean(editingOrder?.id);
   const isPaymentLockedForEdit = Boolean(
     isEditMode &&
-      (editingOrder?.isPaymentLockedForEdit ||
-        editingOrder?.payment?.shippingPaymentStatus === 'PAID' ||
-        editingOrder?.payment?.paymentStatus === 'PAID')
+    (editingOrder?.isPaymentLockedForEdit ||
+      editingOrder?.payment?.shippingPaymentStatus === 'PAID' ||
+      editingOrder?.payment?.paymentStatus === 'PAID')
   );
   // Step Wizard State (1: Sender, 2: Receiver, 3: Package, 4: Service & Payment)
   const [activeStep, setActiveStep] = useState<1 | 2 | 3 | 4>(1);
@@ -375,12 +375,48 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
       setNotificationState({ isOpen: false, type: 'success', title: '', message: '' });
 
       if (editingOrder) {
+        const parseOrderAddrForEdit = (addrObj: any, fullText?: string) => {
+          let wardCode = addrObj?.wardCode || addrObj?.wardRelation?.code || '';
+          let provinceCode = addrObj?.wardRelation?.provinceCode || addrObj?.wardRelation?.province?.code || '';
+          let ward = addrObj?.wardRelation?.fullName || addrObj?.wardRelation?.name || addrObj?.ward || '';
+          let province =
+            addrObj?.wardRelation?.province?.fullName ||
+            addrObj?.wardRelation?.province?.name ||
+            addrObj?.province ||
+            '';
+
+          const rawCombined = (fullText || addrObj?.addressLine1 || '').trim();
+          const parts = rawCombined.split(',').map((s: string) => s.trim()).filter(Boolean);
+          if ((!province || !ward) && parts.length >= 3) {
+            if (!province) province = parts[parts.length - 1];
+            if (!ward) ward = parts[parts.length - 2];
+          } else if ((!province || !ward) && parts.length === 2) {
+            if (/^(tỉnh|thành phố|tp\.?|hồ chí minh|hà nội|đà nẵng|cần thơ|hải phòng)/i.test(parts[1])) {
+              if (!province) province = parts[1];
+            } else if (!ward) {
+              ward = parts[1];
+            }
+          }
+
+          let line1 = (addrObj?.addressLine1 || '').trim();
+          if (!line1 && parts.length >= 3) {
+            line1 = parts.slice(0, parts.length - 2).join(', ');
+          } else if (!line1) {
+            line1 = parts[0] || rawCombined;
+          }
+          if (ward) {
+            line1 = line1.replace(new RegExp(`,\\s*${ward.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i'), '').trim();
+          }
+          if (province) {
+            line1 = line1.replace(new RegExp(`,\\s*${province.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i'), '').trim();
+          }
+          return { wardCode, provinceCode, ward, province, addressLine1: line1 };
+        };
+
         const pickupAddr = editingOrder.pickupAddress || {};
         const deliveryAddr = editingOrder.deliveryAddress || {};
-        const pWard = pickupAddr.wardRelation?.fullName || pickupAddr.wardRelation?.name || '';
-        const pProv = pickupAddr.wardRelation?.province?.fullName || pickupAddr.wardRelation?.province?.name || '';
-        const dWard = deliveryAddr.wardRelation?.fullName || deliveryAddr.wardRelation?.name || '';
-        const dProv = deliveryAddr.wardRelation?.province?.fullName || deliveryAddr.wardRelation?.province?.name || '';
+        const parsedPickup = parseOrderAddrForEdit(pickupAddr, editingOrder.pickupAddressText);
+        const parsedDelivery = parseOrderAddrForEdit(deliveryAddr, editingOrder.deliveryAddressText);
 
         const pLat = Number(editingOrder.pickupLatitude || pickupAddr.latitude || 0);
         const pLng = Number(editingOrder.pickupLongitude || pickupAddr.longitude || 0);
@@ -391,11 +427,11 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
         setSelectedSenderAddressId(null);
         setSenderName(editingOrder.senderName || editingOrder.customer?.fullName || '');
         setSenderPhone(editingOrder.senderPhone || editingOrder.customer?.phone || '');
-        setSenderProvince(pProv);
-        setSenderProvinceCode(pickupAddr.wardRelation?.provinceCode || pickupAddr.wardRelation?.province?.code || '');
-        setSenderWard(pWard);
-        setSenderWardCode(pickupAddr.wardCode || pickupAddr.wardRelation?.code || '');
-        setSenderAddressLine1(pickupAddr.addressLine1 || editingOrder.pickupAddressText || '');
+        setSenderProvince(parsedPickup.province);
+        setSenderProvinceCode(parsedPickup.provinceCode);
+        setSenderWard(parsedPickup.ward);
+        setSenderWardCode(parsedPickup.wardCode);
+        setSenderAddressLine1(parsedPickup.addressLine1);
         setSenderLatitude(pLat);
         setSenderLongitude(pLng);
         setSenderTempLat(pLat);
@@ -404,16 +440,116 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
 
         setReceiverName(editingOrder.receiverName || '');
         setReceiverPhone(editingOrder.receiverPhone || '');
-        setReceiverProvince(dProv);
-        setReceiverProvinceCode(deliveryAddr.wardRelation?.provinceCode || deliveryAddr.wardRelation?.province?.code || '');
-        setReceiverWard(dWard);
-        setReceiverWardCode(deliveryAddr.wardCode || deliveryAddr.wardRelation?.code || '');
-        setReceiverAddressLine1(deliveryAddr.addressLine1 || editingOrder.deliveryAddressText || '');
+        setReceiverProvince(parsedDelivery.province);
+        setReceiverProvinceCode(parsedDelivery.provinceCode);
+        setReceiverWard(parsedDelivery.ward);
+        setReceiverWardCode(parsedDelivery.wardCode);
+        setReceiverAddressLine1(parsedDelivery.addressLine1);
         setReceiverLatitude(dLat);
         setReceiverLongitude(dLng);
         setReceiverTempLat(dLat);
         setReceiverTempLng(dLng);
         if (dLat && dLng) setReceiverMapCenter([dLng, dLat]);
+
+        // Pre-resolve missing provinceCode/wardCode (e.g. legacy or chatbot orders with wardCode=null) for BOTH steps immediately
+        const needsSenderLookup = !parsedPickup.provinceCode || !parsedPickup.wardCode;
+        const needsReceiverLookup = !parsedDelivery.provinceCode || !parsedDelivery.wardCode;
+        if (token && (needsSenderLookup || needsReceiverLookup)) {
+          (async () => {
+            try {
+              const provRes = await fetch(`${CONFIG.API_BASE_URL}/locations/provinces`, {
+                headers: { Authorization: `Bearer ${token}` },
+              });
+              const provJson = await provRes.json();
+              const provList: any[] = provRes.ok && provJson.success ? provJson.data || [] : [];
+              if (provList.length === 0) return;
+
+              const normProv = (s: string) =>
+                s
+                  .toLowerCase()
+                  .replace(/\btp\.?\s*hcm\b|\bhcm\b/g, 'hồ chí minh')
+                  .replace(/^(thành phố|tỉnh|tp\.?)\s+/i, '')
+                  .trim();
+              const cleanWard = (s: string) =>
+                s.toLowerCase().replace(/^(phường|xã|thị trấn|p\.|x\.)\s+/i, '').trim();
+
+              const resolveSide = async (
+                parsed: typeof parsedPickup,
+                setProv: (v: string) => void,
+                setProvCode: (v: string) => void,
+                setW: (v: string) => void,
+                setWCode: (v: string) => void
+              ) => {
+                let pCode = parsed.provinceCode;
+                let pName = parsed.province;
+                if (!pCode && pName) {
+                  const targetP = normProv(pName);
+                  const matchedP =
+                    provList.find(
+                      (p) => normProv(p.fullName || '') === targetP || normProv(p.name || '') === targetP
+                    ) ||
+                    [...provList]
+                      .sort((a, b) => (b.name?.length || 0) - (a.name?.length || 0))
+                      .find((p) => {
+                        const pn = normProv(p.name || '');
+                        return pn.length >= 2 && targetP.includes(pn);
+                      });
+                  if (matchedP) {
+                    pCode = matchedP.code;
+                    pName = matchedP.fullName || matchedP.name;
+                    setProv(pName);
+                    setProvCode(pCode);
+                  }
+                }
+                if (pCode && !parsed.wardCode && parsed.ward) {
+                  const wRes = await fetch(`${CONFIG.API_BASE_URL}/locations/provinces/${pCode}/wards`, {
+                    headers: { Authorization: `Bearer ${token}` },
+                  });
+                  const wJson = await wRes.json();
+                  const wList: any[] = wRes.ok && wJson.success ? wJson.data || [] : [];
+                  const rawTargetW = cleanWard(parsed.ward);
+                  const noUnitW = rawTargetW.replace(/\s+[a-z0-9]$/i, '').trim();
+                  const matchedW =
+                    wList.find(
+                      (w) =>
+                        w.fullName?.toLowerCase() === parsed.ward.toLowerCase() ||
+                        cleanWard(w.name || '') === rawTargetW
+                    ) ||
+                    (noUnitW !== rawTargetW
+                      ? wList.find((w) => cleanWard(w.name || '') === noUnitW)
+                      : undefined) ||
+                    [...wList]
+                      .sort((a, b) => (b.name?.length || 0) - (a.name?.length || 0))
+                      .find((w) => {
+                        const wc = cleanWard(w.name || '');
+                        return wc.length >= 3 && rawTargetW.includes(wc);
+                      });
+                  if (matchedW) {
+                    setW(matchedW.fullName || matchedW.name);
+                    setWCode(matchedW.code);
+                  }
+                }
+              };
+
+              await Promise.all([
+                needsSenderLookup
+                  ? resolveSide(parsedPickup, setSenderProvince, setSenderProvinceCode, setSenderWard, setSenderWardCode)
+                  : Promise.resolve(),
+                needsReceiverLookup
+                  ? resolveSide(
+                    parsedDelivery,
+                    setReceiverProvince,
+                    setReceiverProvinceCode,
+                    setReceiverWard,
+                    setReceiverWardCode
+                  )
+                  : Promise.resolve(),
+              ]);
+            } catch (err) {
+              console.warn('Pre-resolve edit order provinces/wards failed:', err);
+            }
+          })();
+        }
 
         const pkg = editingOrder.package || {};
         setWeight(Number(pkg.weight || 1));
@@ -621,6 +757,13 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
     }
   }, [serviceCode, temperatureRequirement, isFragile, storageTypeManual, suggestedStorageType]);
 
+  // Cô lập quy tắc Hỏa tốc 2h: luôn dùng hình thức Shipper lấy tận nơi (PICKUP)
+  useEffect(() => {
+    if (serviceCode.toUpperCase() === 'EXPRESS' && pickupType !== 'PICKUP') {
+      setPickupType('PICKUP');
+    }
+  }, [serviceCode, pickupType]);
+
   // Express Real-time Goong Matrix ETA States
   const [expressEta, setExpressEta] = useState<string>('');
   const [loadingEta, setLoadingEta] = useState<boolean>(false);
@@ -815,6 +958,9 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
       if (!weight || weight <= 0 || isNaN(weight)) {
         errs.weight = true;
         msgs.weight = 'Trọng lượng phải lớn hơn 0 kg!';
+      } else if (serviceCode.toUpperCase() === 'EXPRESS' && weight > 30) {
+        errs.weight = true;
+        msgs.weight = 'Dịch vụ Hỏa tốc 2h bằng xe máy chỉ hỗ trợ tối đa 30 kg!';
       }
       if (!length || length <= 0 || isNaN(length)) {
         errs.length = true;
@@ -831,6 +977,9 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
       if (!['NORMAL', 'FRAGILE', 'FROZEN'].includes(storageType)) {
         errs.storageType = true;
         msgs.storageType = 'Vui lòng chọn loại bảo quản hàng hóa!';
+      } else if (serviceCode.toUpperCase() === 'EXPRESS' && storageType === 'FROZEN') {
+        errs.storageType = true;
+        msgs.storageType = 'Hàng Đông lạnh (FROZEN) bắt buộc đi xe tải lạnh, không hỗ trợ Hỏa tốc 2h!';
       }
     }
 
@@ -925,78 +1074,78 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
 
     const payload = isPaymentLockedForEdit
       ? {
-          senderContact: {
-            fullName: sanitizedSenderName,
-            phone: normalizePhone(senderPhone),
+        senderContact: {
+          fullName: sanitizedSenderName,
+          phone: normalizePhone(senderPhone),
+        },
+        receiverContact: {
+          fullName: sanitizedReceiverName,
+          phone: normalizePhone(receiverPhone),
+        },
+        packages: [
+          {
+            weight: Number(weight),
+            length: Number(length),
+            width: Number(width),
+            height: Number(height),
+            isFragile,
+            storageType,
+            keepUpright,
+            temperatureRequirement: sanitizedTempReq || undefined,
+            description: sanitizedDescription || undefined,
+            declaredValue: declaredValue !== '' ? Number(declaredValue) : undefined,
           },
-          receiverContact: {
-            fullName: sanitizedReceiverName,
-            phone: normalizePhone(receiverPhone),
-          },
-          packages: [
-            {
-              weight: Number(weight),
-              length: Number(length),
-              width: Number(width),
-              height: Number(height),
-              isFragile,
-              storageType,
-              keepUpright,
-              temperatureRequirement: sanitizedTempReq || undefined,
-              description: sanitizedDescription || undefined,
-              declaredValue: declaredValue !== '' ? Number(declaredValue) : undefined,
-            },
-          ],
-        }
+        ],
+      }
       : {
-          customerId: isAdminOrStaff && !isEditMode ? customerId : undefined,
-          serviceCode,
-          feePayer,
-          paymentMethod,
-          codAmount: Number(codAmount),
-          pickupType,
-          scheduledPickupAt: pickupType === 'DROP_OFF' ? null : scheduledPickupAt,
-          senderContact: {
-            fullName: sanitizedSenderName,
-            phone: normalizePhone(senderPhone),
+        customerId: isAdminOrStaff && !isEditMode ? customerId : undefined,
+        serviceCode,
+        feePayer,
+        paymentMethod,
+        codAmount: Number(codAmount),
+        pickupType,
+        scheduledPickupAt: pickupType === 'DROP_OFF' ? null : scheduledPickupAt,
+        senderContact: {
+          fullName: sanitizedSenderName,
+          phone: normalizePhone(senderPhone),
+        },
+        pickupAddress: {
+          addressLine1: sanitizedSenderAddress,
+          ward: senderWard,
+          province: senderProvince,
+          country: 'Vietnam',
+          latitude: senderLatitude !== 0 ? senderLatitude : undefined,
+          longitude: senderLongitude !== 0 ? senderLongitude : undefined,
+          wardCode: senderWardCode || undefined,
+        },
+        receiverContact: {
+          fullName: sanitizedReceiverName,
+          phone: normalizePhone(receiverPhone),
+        },
+        deliveryAddress: {
+          addressLine1: sanitizedReceiverAddress,
+          ward: receiverWard,
+          province: receiverProvince,
+          country: 'Vietnam',
+          wardCode: receiverWardCode || undefined,
+          latitude: receiverLatitude !== 0 ? receiverLatitude : undefined,
+          longitude: receiverLongitude !== 0 ? receiverLongitude : undefined,
+        },
+        packages: [
+          {
+            weight: Number(weight),
+            length: Number(length),
+            width: Number(width),
+            height: Number(height),
+            isFragile,
+            storageType,
+            keepUpright,
+            temperatureRequirement: sanitizedTempReq || undefined,
+            description: sanitizedDescription || undefined,
+            declaredValue: declaredValue !== '' ? Number(declaredValue) : undefined,
           },
-          pickupAddress: {
-            addressLine1: sanitizedSenderAddress,
-            ward: senderWard,
-            province: senderProvince,
-            country: 'Vietnam',
-            latitude: senderLatitude !== 0 ? senderLatitude : undefined,
-            longitude: senderLongitude !== 0 ? senderLongitude : undefined,
-            wardCode: senderWardCode || undefined,
-          },
-          receiverContact: {
-            fullName: sanitizedReceiverName,
-            phone: normalizePhone(receiverPhone),
-          },
-          deliveryAddress: {
-            addressLine1: sanitizedReceiverAddress,
-            ward: receiverWard,
-            province: receiverProvince,
-            country: 'Vietnam',
-            wardCode: receiverWardCode || undefined,
-            latitude: receiverLatitude !== 0 ? receiverLatitude : undefined,
-            longitude: receiverLongitude !== 0 ? receiverLongitude : undefined,
-          },
-          packages: [
-            {
-              weight: Number(weight),
-              length: Number(length),
-              width: Number(width),
-              height: Number(height),
-              isFragile,
-              storageType,
-              keepUpright,
-              temperatureRequirement: sanitizedTempReq || undefined,
-              description: sanitizedDescription || undefined,
-              declaredValue: declaredValue !== '' ? Number(declaredValue) : undefined,
-            },
-          ],
-        };
+        ],
+      };
 
     try {
       const targetUrl = isEditMode
@@ -1287,15 +1436,15 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
                             key={item.id || item.addressId}
                             onClick={() => applySavedAddressToSender(item)}
                             className={`p-3 rounded-xl border text-left cursor-pointer transition-all duration-200 flex items-center gap-3 relative ${isSelected
-                                ? 'border-[#bc0100] bg-white ring-2 ring-[#bc0100]/20 shadow-xs'
-                                : 'border-[#e2e8f0] bg-white hover:border-[#bc0100]/50 hover:bg-gray-50'
+                              ? 'border-[#bc0100] bg-white ring-2 ring-[#bc0100]/20 shadow-xs'
+                              : 'border-[#e2e8f0] bg-white hover:border-[#bc0100]/50 hover:bg-gray-50'
                               }`}
                           >
                             {/* Radio/Check Indicator on Left (Centered Vertically) */}
                             <div className="shrink-0 flex items-center justify-center">
                               <div className={`w-4 h-4 rounded-full border flex items-center justify-center transition-all ${isSelected
-                                  ? 'border-[#bc0100] bg-[#bc0100] text-white shadow-xs'
-                                  : 'border-gray-300 bg-white'
+                                ? 'border-[#bc0100] bg-[#bc0100] text-white shadow-xs'
+                                : 'border-gray-300 bg-white'
                                 }`}>
                                 {isSelected && <CheckCircle2 size={12} strokeWidth={3} className="text-white" />}
                               </div>
@@ -1396,7 +1545,9 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
                   token={token}
                   disabled={!!selectedSenderAddressId || isPaymentLockedForEdit}
                   provinceCode={senderProvinceCode}
+                  provinceName={senderProvince}
                   wardCode={senderWardCode}
+                  wardName={senderWard}
                   addressLine1={senderAddressLine1}
                   hasErrorProvince={showErrors && errors.senderProvince}
                   hasErrorWard={showErrors && errors.senderWard}
@@ -1558,7 +1709,9 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
                   token={token}
                   disabled={isPaymentLockedForEdit}
                   provinceCode={receiverProvinceCode}
+                  provinceName={receiverProvince}
                   wardCode={receiverWardCode}
+                  wardName={receiverWard}
                   addressLine1={receiverAddressLine1}
                   hasErrorProvince={showErrors && errors.receiverProvince}
                   hasErrorWard={showErrors && errors.receiverWard}
@@ -1834,11 +1987,10 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
                             }
                             if (errors.storageType) setErrors((prev) => ({ ...prev, storageType: false }));
                           }}
-                          className={`p-2.5 rounded-lg border text-left transition cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed ${
-                            active
+                          className={`p-2.5 rounded-lg border text-left transition cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed ${active
                               ? opt.activeCls
                               : 'border-[#e2e8f0] bg-white hover:bg-gray-50 text-gray-700'
-                          }`}
+                            }`}
                         >
                           <div className="font-extrabold text-[11px]">{opt.label}</div>
                           <div className="text-[9px] text-gray-500 mt-0.5 leading-tight">{opt.sub}</div>
@@ -1932,6 +2084,16 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
                           Dịch vụ Hỏa tốc 2h chỉ hỗ trợ giao hàng trong phạm vi bán kính tối đa 20 km. Vui lòng chọn gói dịch vụ khác.
                         </div>
                       )}
+                      {serviceCode === 'EXPRESS' && weight > 30 && (
+                        <div className="mt-1.5 p-2.5 bg-red-50 border border-red-200 rounded text-red-700 text-[10px] font-semibold leading-relaxed">
+                          Dịch vụ Hỏa tốc 2h bằng xe máy chỉ hỗ trợ hàng hóa tối đa 30 kg (hiện tại: {weight} kg). Vui lòng điều chỉnh khối lượng hoặc chọn gói khác.
+                        </div>
+                      )}
+                      {serviceCode === 'EXPRESS' && storageType === 'FROZEN' && (
+                        <div className="mt-1.5 p-2.5 bg-red-50 border border-red-200 rounded text-red-700 text-[10px] font-semibold leading-relaxed">
+                          Hàng Đông lạnh (FROZEN) bắt buộc vận chuyển bằng xe tải lạnh chuyên dụng, không khả dụng cho Hỏa tốc 2h xe máy. Vui lòng chọn gói Chuỗi Cung Ứng Lạnh (COLD_CHAIN).
+                        </div>
+                      )}
                     </>
                   )}
                 </div>
@@ -1939,8 +2101,8 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
                 <div className="flex flex-col gap-1">
                   <label className="font-bold text-gray-500 uppercase text-[9px] tracking-wider">Hình thức gửi hàng</label>
                   <select
-                    value={pickupType}
-                    disabled={isPaymentLockedForEdit}
+                    value={serviceCode === 'EXPRESS' ? 'PICKUP' : pickupType}
+                    disabled={isPaymentLockedForEdit || serviceCode === 'EXPRESS'}
                     onChange={(e) => setPickupType(e.target.value as any)}
                     className="w-full px-3 py-2 border border-[#e2e8f0] rounded bg-white font-medium outline-none focus:border-[#bc0100] disabled:bg-gray-100 disabled:cursor-not-allowed"
                   >
@@ -1949,7 +2111,19 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
                   </select>
                 </div>
 
-                {pickupType === 'PICKUP' && (
+                {serviceCode === 'EXPRESS' ? (
+                  <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-lg flex items-center gap-2.5">
+                    <Clock size={16} className="text-emerald-700 shrink-0" />
+                    <div className="text-[11px] text-emerald-900 leading-snug">
+                      <span className="font-extrabold uppercase tracking-wider block text-[9.5px] text-emerald-800">
+                        LẤY & GIAO HỎA TỐC TỨC THỜI (POINT-TO-POINT)
+                      </span>
+                      <span>
+                        Hệ thống sẽ tự động điều phối tài xế gần nhất đến lấy hàng ngay khi bạn bấm <strong>Sẵn sàng lấy hàng</strong> và giao thẳng tới người nhận (không qua ca thu hàng).
+                      </span>
+                    </div>
+                  </div>
+                ) : pickupType === 'PICKUP' && (
                   <div className="p-3 bg-amber-50/70 border border-amber-200 rounded-lg flex flex-col gap-2">
                     <label className="font-bold text-amber-900 uppercase text-[9px] tracking-wider flex items-center gap-1">
                       <span>⏰ Lịch hẹn shipper lấy hàng cố định</span>
@@ -2155,7 +2329,10 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
                 <button
                   type="button"
                   onClick={handleOpenConfirmModal}
-                  disabled={actionLoading || (serviceCode === 'EXPRESS' && distanceKm > 20)}
+                  disabled={
+                    actionLoading ||
+                    (serviceCode === 'EXPRESS' && (distanceKm > 20 || weight > 30 || storageType === 'FROZEN'))
+                  }
                   className="px-6 py-2.5 bg-[#bc0100] hover:bg-[#a00100] text-white rounded-lg font-bold uppercase tracking-wider text-[10px] disabled:opacity-50 cursor-pointer flex items-center gap-1.5 shadow-md transition-all"
                 >
                   {actionLoading ? 'Đang xử lý...' : isEditMode ? 'Lưu thay đổi đơn hàng' : 'Xác nhận tạo đơn'}

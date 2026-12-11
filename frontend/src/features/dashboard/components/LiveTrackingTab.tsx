@@ -1683,9 +1683,17 @@ export const LiveTrackingTab: React.FC = () => {
               </div>
               <div className="border-l border-gray-200 pl-4">
                 <span className="text-[9px] font-bold text-gray-400 uppercase">
-                  {routePathPlan?.isPurePickup ? 'Bưu cục đích (Quản lý đơn)' : 'Điểm xuất phát (Kho)'}
+                  {routePathPlan?.isDirectExpress
+                    ? 'Hành trình Hỏa tốc'
+                    : routePathPlan?.isPurePickup
+                      ? 'Bưu cục đích (Quản lý đơn)'
+                      : 'Điểm xuất phát (Kho)'}
                 </span>
-                <p className="font-semibold text-gray-700">{routePathPlan?.depotName || selectedRoute.startFacility.facilityName}</p>
+                <p className="font-semibold text-gray-700">
+                  {routePathPlan?.isDirectExpress
+                    ? `Giao thẳng Point-to-Point (${routePathPlan?.depotName || selectedRoute.startFacility.facilityName})`
+                    : routePathPlan?.depotName || selectedRoute.startFacility.facilityName}
+                </p>
               </div>
             </div>
 

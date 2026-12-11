@@ -33,6 +33,8 @@ class ApiConstants {
   static String routeStart(String id) => '${AppConfig.baseUrl}/routes/$id/start';
   static String routeComplete(String id) => '${AppConfig.baseUrl}/routes/$id/complete';
   static String routeIncidentStop(String id) => '${AppConfig.baseUrl}/routes/$id/incident-stop';
+  static String routeExpressHandoffScan(String id) =>
+      '${AppConfig.baseUrl}/routes/$id/express-handoff-scan';
   static String routeReject(String id) => '${AppConfig.baseUrl}/routes/$id/reject';
   static String get dutyStatus => '${AppConfig.baseUrl}/drivers/duty-status';
 
@@ -55,7 +57,9 @@ class ApiConstants {
   static String locationWards(String provinceCode) =>
       '${AppConfig.baseUrl}/locations/provinces/$provinceCode/wards';
   static String locationPlaceDetail(String placeId) =>
-      '${AppConfig.baseUrl}/locations/place-detail?placeId=$placeId';
+      '${AppConfig.baseUrl}/locations/place-detail?placeId=${Uri.encodeComponent(placeId)}';
+  static String locationGeocode(String address) =>
+      '${AppConfig.baseUrl}/locations/geocode?address=${Uri.encodeComponent(address)}';
 
   // Order Endpoints
   static String get orders => '${AppConfig.baseUrl}/orders';

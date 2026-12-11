@@ -100,14 +100,25 @@ class _CreateOrderTabState extends State<CreateOrderTab> {
   List<Map<String, dynamic>> _receiverProvinces = [];
   List<Map<String, dynamic>> _receiverWards = [];
 
-  // Live Map Coordinates & Controllers
+  // Live Map Coordinates & Controllers (visual default only; never sent unless _has*Coords is true)
   double _senderLat = 10.776889;
   double _senderLng = 106.700806;
+  bool _hasSenderCoords = false;
   final MapController _senderMapController = MapController();
 
   double _receiverLat = 10.776889;
   double _receiverLng = 106.700806;
+  bool _hasReceiverCoords = false;
   final MapController _receiverMapController = MapController();
+
+  bool _suppressSenderListener = false;
+  bool _suppressReceiverListener = false;
+  Timer? _senderGeocodeTimer;
+  Timer? _receiverGeocodeTimer;
+
+  // Bulk submission progress counters
+  int _bulkCreatedProgress = 0;
+  int _bulkTotalProgress = 0;
 
   // Pricing calculation in VNĐ
   double _basePrice = 20000.0;
@@ -208,12 +219,59 @@ class _CreateOrderTabState extends State<CreateOrderTab> {
     final svc = (order['service'] is Map) ? Map<String, dynamic>.from(order['service']) : <String, dynamic>{};
     final pay = (order['payment'] is Map) ? Map<String, dynamic>.from(order['payment']) : <String, dynamic>{};
 
+    Map<String, String> parseFallbackAddr(Map<String, dynamic> addrObj, dynamic fullTextObj) {
+      String provCode = (addrObj['wardRelation']?['provinceCode'] ?? addrObj['wardRelation']?['province']?['code'] ?? '')?.toString() ?? '';
+      String wardCode = (addrObj['wardCode'] ?? addrObj['wardRelation']?['code'] ?? '')?.toString() ?? '';
+      String provName = (addrObj['wardRelation']?['province']?['fullName'] ?? addrObj['wardRelation']?['province']?['name'] ?? '')?.toString() ?? '';
+      String wardName = (addrObj['wardRelation']?['fullName'] ?? addrObj['wardRelation']?['name'] ?? '')?.toString() ?? '';
+
+      final rawCombined = (fullTextObj ?? addrObj['addressLine1'] ?? '').toString().trim();
+      final parts = rawCombined.split(',').map((s) => s.trim()).where((s) => s.isNotEmpty).toList();
+      if ((provName.isEmpty || wardName.isEmpty) && parts.length >= 3) {
+        if (provName.isEmpty) provName = parts.last;
+        if (wardName.isEmpty) wardName = parts[parts.length - 2];
+      } else if ((provName.isEmpty || wardName.isEmpty) && parts.length == 2) {
+        if (RegExp(r'^(tỉnh|thành phố|tp\.?|hồ chí minh|hà nội|đà nẵng|cần thơ|hải phòng)', caseSensitive: false).hasMatch(parts[1])) {
+          if (provName.isEmpty) provName = parts[1];
+        } else if (wardName.isEmpty) {
+          wardName = parts[1];
+        }
+      }
+
+      String line1 = (addrObj['addressLine1'] ?? '').toString().trim();
+      if (line1.isEmpty && parts.length >= 3) {
+        line1 = parts.sublist(0, parts.length - 2).join(', ');
+      } else if (line1.isEmpty) {
+        line1 = parts.isNotEmpty ? parts.first : rawCombined;
+      }
+      if (wardName.isNotEmpty) {
+        line1 = line1.replaceAll(RegExp(',\\s*${RegExp.escape(wardName)}\$', caseSensitive: false), '').trim();
+      }
+      if (provName.isNotEmpty) {
+        line1 = line1.replaceAll(RegExp(',\\s*${RegExp.escape(provName)}\$', caseSensitive: false), '').trim();
+      }
+      return {
+        'provCode': provCode,
+        'wardCode': wardCode,
+        'provName': provName,
+        'wardName': wardName,
+        'line1': line1,
+      };
+    }
+
+    final parsedPickup = parseFallbackAddr(pickupAddr, order['pickupAddressText']);
+    final parsedDelivery = parseFallbackAddr(deliveryAddr, order['deliveryAddressText']);
+
+    _suppressSenderListener = true;
+    _suppressReceiverListener = true;
     _senderNameController.text = (order['senderName'] ?? '').toString();
     _senderPhoneController.text = (order['senderPhone'] ?? '').toString();
-    _senderAddressController.text = (pickupAddr['addressLine1'] ?? order['pickupAddressText'] ?? '').toString();
+    _senderAddressController.text = parsedPickup['line1'] ?? '';
     _receiverNameController.text = (order['receiverName'] ?? '').toString();
     _receiverPhoneController.text = (order['receiverPhone'] ?? '').toString();
-    _receiverAddressController.text = (deliveryAddr['addressLine1'] ?? order['deliveryAddressText'] ?? '').toString();
+    _receiverAddressController.text = parsedDelivery['line1'] ?? '';
+    _suppressSenderListener = false;
+    _suppressReceiverListener = false;
 
     _descriptionController.text = (pkg['description'] ?? '').toString();
     if (pkg['declaredValue'] != null) {
@@ -225,21 +283,31 @@ class _CreateOrderTabState extends State<CreateOrderTab> {
     _heightController.text = (pkg['height'] ?? 10).toString();
     _tempController.text = (pkg['temperatureRequirement'] ?? '').toString();
 
-    final pLat = (order['pickupLatitude'] ?? pickupAddr['latitude'] ?? 10.776889) as num;
-    final pLng = (order['pickupLongitude'] ?? pickupAddr['longitude'] ?? 106.700806) as num;
-    final dLat = (order['deliveryLatitude'] ?? deliveryAddr['latitude'] ?? 10.776889) as num;
-    final dLng = (order['deliveryLongitude'] ?? deliveryAddr['longitude'] ?? 106.700806) as num;
+    final rawPLat = (order['pickupLatitude'] ?? pickupAddr['latitude']) as num?;
+    final rawPLng = (order['pickupLongitude'] ?? pickupAddr['longitude']) as num?;
+    final rawDLat = (order['deliveryLatitude'] ?? deliveryAddr['latitude']) as num?;
+    final rawDLng = (order['deliveryLongitude'] ?? deliveryAddr['longitude']) as num?;
+    final hasValidPickupCoords =
+        rawPLat != null && rawPLng != null && (rawPLat != 0 || rawPLng != 0);
+    final hasValidDeliveryCoords =
+        rawDLat != null && rawDLng != null && (rawDLat != 0 || rawDLng != 0);
 
-    final pProvCode = (pickupAddr['wardRelation']?['provinceCode'] ?? pickupAddr['wardRelation']?['province']?['code'])?.toString();
-    final pWardCode = (pickupAddr['wardCode'] ?? pickupAddr['wardRelation']?['code'])?.toString();
-    final dProvCode = (deliveryAddr['wardRelation']?['provinceCode'] ?? deliveryAddr['wardRelation']?['province']?['code'])?.toString();
-    final dWardCode = (deliveryAddr['wardCode'] ?? deliveryAddr['wardRelation']?['code'])?.toString();
+    String? pProvCode = parsedPickup['provCode']!.isNotEmpty ? parsedPickup['provCode'] : null;
+    String? pWardCode = parsedPickup['wardCode']!.isNotEmpty ? parsedPickup['wardCode'] : null;
+    String? dProvCode = parsedDelivery['provCode']!.isNotEmpty ? parsedDelivery['provCode'] : null;
+    String? dWardCode = parsedDelivery['wardCode']!.isNotEmpty ? parsedDelivery['wardCode'] : null;
 
     setState(() {
-      _senderLat = pLat.toDouble();
-      _senderLng = pLng.toDouble();
-      _receiverLat = dLat.toDouble();
-      _receiverLng = dLng.toDouble();
+      _hasSenderCoords = hasValidPickupCoords;
+      if (hasValidPickupCoords) {
+        _senderLat = rawPLat.toDouble();
+        _senderLng = rawPLng.toDouble();
+      }
+      _hasReceiverCoords = hasValidDeliveryCoords;
+      if (hasValidDeliveryCoords) {
+        _receiverLat = rawDLat.toDouble();
+        _receiverLng = rawDLng.toDouble();
+      }
       _senderProvinceCode = pProvCode;
       _receiverProvinceCode = dProvCode;
       _isFragilePackage = pkg['isFragile'] == true;
@@ -263,8 +331,26 @@ class _CreateOrderTabState extends State<CreateOrderTab> {
       }
     });
 
+    final provs = _senderProvinces.isNotEmpty ? _senderProvinces : await LocationService.fetchProvinces();
+    if (mounted && _senderProvinces.isEmpty && provs.isNotEmpty) {
+      setState(() {
+        _senderProvinces = provs;
+        _receiverProvinces = provs;
+      });
+    }
+
+    pProvCode ??= LocationService.matchProvinceCode(provs, parsedPickup['provName']);
+    dProvCode ??= LocationService.matchProvinceCode(provs, parsedDelivery['provName']);
+    if (mounted) {
+      setState(() {
+        _senderProvinceCode = pProvCode;
+        _receiverProvinceCode = dProvCode;
+      });
+    }
+
     if (pProvCode != null && pProvCode.isNotEmpty) {
       final sw = await LocationService.fetchWards(pProvCode);
+      pWardCode ??= LocationService.matchWardCode(sw, parsedPickup['wardName']);
       if (mounted) {
         setState(() {
           _senderWards = sw;
@@ -274,12 +360,20 @@ class _CreateOrderTabState extends State<CreateOrderTab> {
     }
     if (dProvCode != null && dProvCode.isNotEmpty) {
       final dw = await LocationService.fetchWards(dProvCode);
+      dWardCode ??= LocationService.matchWardCode(dw, parsedDelivery['wardName']);
       if (mounted) {
         setState(() {
           _receiverWards = dw;
           _receiverWardCode = dWardCode;
         });
       }
+    }
+
+    if (hasValidPickupCoords) {
+      _moveMapSafely(_senderMapController, _senderLat, _senderLng);
+    }
+    if (hasValidDeliveryCoords) {
+      _moveMapSafely(_receiverMapController, _receiverLat, _receiverLng);
     }
 
     _calculatePrice();
@@ -349,49 +443,58 @@ class _CreateOrderTabState extends State<CreateOrderTab> {
         addr['province'] ??
         '';
 
-    String rawAddressLine1 = (addr['addressLine1'] ?? '').toString();
-    if (wardName.isNotEmpty) {
-      rawAddressLine1 = rawAddressLine1.replaceAll(RegExp(',\\s*${RegExp.escape(wardName)}', caseSensitive: false), '');
-    }
-    if (provinceName.isNotEmpty) {
-      rawAddressLine1 = rawAddressLine1.replaceAll(RegExp(',\\s*${RegExp.escape(provinceName)}', caseSensitive: false), '');
-    }
-    final cleanedAddressLine1 = rawAddressLine1.trim();
+    final cleanedAddressLine1 = LocationService.stripAdminSuffixFromLine1(
+      (addr['addressLine1'] ?? '').toString(),
+      wardName: wardName.toString(),
+      provinceName: provinceName.toString(),
+    );
 
     final contactName = (item['contactName'] ?? addr['contactName'] ?? '').toString().trim();
     final contactPhone = (item['contactPhone'] ?? addr['contactPhone'] ?? '').toString().trim();
     final storedName = await AuthService.getStoredUsername() ?? '';
     final storedPhone = await AuthService.getStoredPhone() ?? '';
 
+    _suppressSenderListener = true;
     _senderNameController.text = contactName.isNotEmpty ? contactName : storedName;
     _senderPhoneController.text = contactPhone.isNotEmpty ? contactPhone : storedPhone;
     _senderAddressController.text = cleanedAddressLine1;
+    _suppressSenderListener = false;
 
-    if (provinceCode.isNotEmpty) {
-      _senderProvinceCode = provinceCode;
-      final w = await LocationService.fetchWards(provinceCode);
+    String? effectiveProvCode = provinceCode.isNotEmpty ? provinceCode : null;
+    if (effectiveProvCode == null && provinceName.toString().isNotEmpty && _senderProvinces.isNotEmpty) {
+      effectiveProvCode = LocationService.matchProvinceCode(_senderProvinces, provinceName.toString());
+    }
+
+    if (effectiveProvCode != null && effectiveProvCode.isNotEmpty) {
+      _senderProvinceCode = effectiveProvCode;
+      final w = await LocationService.fetchWards(effectiveProvCode);
+      final effectiveWardCode = wardCode.toString().isNotEmpty
+          ? wardCode.toString()
+          : LocationService.matchWardCode(w, wardName.toString());
       if (mounted) {
         setState(() {
           _senderWards = w;
-          if (wardCode.isNotEmpty) {
-            _senderWardCode = wardCode;
-          }
+          _senderWardCode = effectiveWardCode;
         });
       }
     }
 
-    if (addr['latitude'] != null && addr['longitude'] != null) {
-      final lat = (addr['latitude'] as num).toDouble();
-      final lng = (addr['longitude'] as num).toDouble();
-      if (lat != 0 && lng != 0) {
-        setState(() {
-          _senderLat = lat;
-          _senderLng = lng;
-        });
-        try {
-          _senderMapController.move(LatLng(lat, lng), 15.0);
-        } catch (_) {}
-      }
+    final rawLat = (addr['latitude'] as num?)?.toDouble();
+    final rawLng = (addr['longitude'] as num?)?.toDouble();
+    final hasValidCoords = rawLat != null && rawLng != null && (rawLat != 0 || rawLng != 0);
+    if (mounted) {
+      setState(() {
+        _hasSenderCoords = hasValidCoords;
+        if (hasValidCoords) {
+          _senderLat = rawLat;
+          _senderLng = rawLng;
+        }
+      });
+    }
+    if (hasValidCoords) {
+      _moveMapSafely(_senderMapController, rawLat, rawLng);
+    } else {
+      _scheduleAutoGeocode(isSender: true);
     }
 
     _calculatePrice();
@@ -414,8 +517,78 @@ class _CreateOrderTabState extends State<CreateOrderTab> {
     }
   }
 
+  void _moveMapSafely(MapController controller, double lat, double lng) {
+    try {
+      controller.move(LatLng(lat, lng), 15.0);
+    } catch (_) {}
+  }
+
+  void _scheduleAutoGeocode({required bool isSender}) {
+    if (isSender) {
+      _senderGeocodeTimer?.cancel();
+      if (_hasSenderCoords) return;
+    } else {
+      _receiverGeocodeTimer?.cancel();
+      if (_hasReceiverCoords) return;
+    }
+
+    final addrLine = (isSender ? _senderAddressController : _receiverAddressController).text.trim();
+    final provCode = isSender ? _senderProvinceCode : _receiverProvinceCode;
+    final wardCode = isSender ? _senderWardCode : _receiverWardCode;
+    if (addrLine.length < 3 || provCode == null || wardCode == null) return;
+
+    final timer = Timer(const Duration(milliseconds: 1000), () async {
+      if (!mounted) return;
+      final stillNeeds = isSender ? !_hasSenderCoords : !_hasReceiverCoords;
+      if (!stillNeeds) return;
+
+      final provinces = isSender ? _senderProvinces : _receiverProvinces;
+      final wards = isSender ? _senderWards : _receiverWards;
+      final provObj = provinces.firstWhere((p) => '${p['code']}' == provCode, orElse: () => {});
+      final wardObj = wards.firstWhere((w) => '${w['code']}' == wardCode, orElse: () => {});
+      final provName = (provObj['fullName'] ?? provObj['name'] ?? '').toString();
+      final wardName = (wardObj['fullName'] ?? wardObj['name'] ?? '').toString();
+      if (provName.isEmpty || wardName.isEmpty) return;
+
+      final fullAddress = [addrLine, wardName, provName].where((s) => s.isNotEmpty).join(', ');
+      final coords = await LocationService.geocodeAddress(fullAddress);
+      if (!mounted || coords == null) return;
+
+      final lat = (coords['latitude'] as num?)?.toDouble();
+      final lng = (coords['longitude'] as num?)?.toDouble();
+      if (lat == null || lng == null || (lat == 0 && lng == 0)) return;
+
+      final currentStillNeeds = isSender ? !_hasSenderCoords : !_hasReceiverCoords;
+      if (!currentStillNeeds) return;
+
+      setState(() {
+        if (isSender) {
+          _senderLat = lat;
+          _senderLng = lng;
+          _hasSenderCoords = true;
+        } else {
+          _receiverLat = lat;
+          _receiverLng = lng;
+          _hasReceiverCoords = true;
+        }
+      });
+      _moveMapSafely(isSender ? _senderMapController : _receiverMapController, lat, lng);
+      _calculatePrice();
+    });
+
+    if (isSender) {
+      _senderGeocodeTimer = timer;
+    } else {
+      _receiverGeocodeTimer = timer;
+    }
+  }
+
   void _initAddressListeners() {
     _senderAddressController.addListener(() {
+      if (_suppressSenderListener) return;
+      _hasSenderCoords = false;
+      _scheduleAutoGeocode(isSender: true);
+
       final query = _senderAddressController.text;
       if (query.trim().length < 3) {
         _senderDebounceTimer?.cancel();
@@ -437,6 +610,10 @@ class _CreateOrderTabState extends State<CreateOrderTab> {
     });
 
     _receiverAddressController.addListener(() {
+      if (_suppressReceiverListener) return;
+      _hasReceiverCoords = false;
+      _scheduleAutoGeocode(isSender: false);
+
       final query = _receiverAddressController.text;
       if (query.trim().length < 3) {
         _receiverDebounceTimer?.cancel();
@@ -462,110 +639,170 @@ class _CreateOrderTabState extends State<CreateOrderTab> {
     required AddressPrediction item,
     required bool isSender,
   }) async {
-    setState(() {
-      if (isSender) {
+    if (isSender) {
+      _suppressSenderListener = true;
+      _senderAddressController.text = item.mainText.isNotEmpty ? item.mainText : item.description;
+      _suppressSenderListener = false;
+      setState(() {
         _showSenderSuggestions = false;
         _senderSuggestions = [];
-        _senderAddressController.text = item.description;
-      } else {
+      });
+    } else {
+      _suppressReceiverListener = true;
+      _receiverAddressController.text = item.mainText.isNotEmpty ? item.mainText : item.description;
+      _suppressReceiverListener = false;
+      setState(() {
         _showReceiverSuggestions = false;
         _receiverSuggestions = [];
-        _receiverAddressController.text = item.description;
-      }
-    });
+      });
+    }
 
     if (item.placeId.startsWith('dyn-') || item.placeId.startsWith('vn-')) {
       return;
     }
 
-    try {
+    final provinces = isSender ? _senderProvinces : _receiverProvinces;
+    String? matchedProvinceCode = isSender ? _senderProvinceCode : _receiverProvinceCode;
+    String? matchedWardCode = isSender ? _senderWardCode : _receiverWardCode;
+    List<Map<String, dynamic>> matchedWards = isSender ? _senderWards : _receiverWards;
+
+    String? provHint = item.provinceHint;
+    String? communeHint = item.communeHint;
+    String formattedAddress = item.description;
+    double? lat = item.lat;
+    double? lng = item.lng;
+
+    // Only call backend Goong place-detail when prediction doesn't already carry OSM coordinates
+    if (!item.placeId.startsWith('osm-') && (lat == null || lng == null) && item.placeId.isNotEmpty) {
       final detail = await LocationService.fetchPlaceDetail(item.placeId);
-      if (detail == null || !mounted) return;
-
-      final formattedAddress = detail['formatted_address'] as String? ?? item.description;
-      final compound = detail['compound'] as Map<String, dynamic>?;
-
-      final provinces = isSender ? _senderProvinces : _receiverProvinces;
-      String? matchedProvinceCode = isSender ? _senderProvinceCode : _receiverProvinceCode;
-      String? matchedWardCode = isSender ? _senderWardCode : _receiverWardCode;
-      List<Map<String, dynamic>> matchedWards = [];
-
-      if (compound != null) {
-        final provinceName = compound['province'] as String?;
-        if (provinceName != null && provinceName.isNotEmpty) {
-          final matchedP = provinces.firstWhere(
-            (p) {
-              final pName = (p['fullName'] ?? p['name'] ?? '') as String;
-              return pName.toLowerCase().contains(provinceName.toLowerCase()) ||
-                  provinceName.toLowerCase().contains(pName.toLowerCase());
-            },
-            orElse: () => {},
-          );
-          if (matchedP.isNotEmpty) {
-            matchedProvinceCode = matchedP['code'] as String?;
-          }
+      if (detail != null && mounted) {
+        formattedAddress = (detail['formatted_address'] as String?) ?? formattedAddress;
+        final compound = detail['compound'] as Map<String, dynamic>?;
+        if (compound != null) {
+          provHint ??= compound['province']?.toString();
+          communeHint ??= compound['commune']?.toString();
         }
-
-        if (matchedProvinceCode != null) {
-          matchedWards = await LocationService.fetchWards(matchedProvinceCode);
-
-          final communeName = compound['commune'] as String?;
-          if (communeName != null && communeName.isNotEmpty && matchedWards.isNotEmpty) {
-            final matchedW = matchedWards.firstWhere(
-              (w) {
-                final wName = (w['fullName'] ?? w['name'] ?? '') as String;
-                return wName.toLowerCase().contains(communeName.toLowerCase()) ||
-                    communeName.toLowerCase().contains(wName.toLowerCase());
-              },
-              orElse: () => {},
-            );
-            if (matchedW.isNotEmpty) {
-              matchedWardCode = matchedW['code'] as String?;
-            }
-          }
+        final loc = detail['geometry']?['location'];
+        if (loc != null) {
+          lat = (loc['lat'] as num?)?.toDouble() ?? lat;
+          lng = (loc['lng'] as num?)?.toDouble() ?? lng;
         }
       }
+    }
 
-      final loc = detail['geometry']?['location'];
-      if (loc != null) {
-        final double? lat = (loc['lat'] as num?)?.toDouble();
-        final double? lng = (loc['lng'] as num?)?.toDouble();
-        if (lat != null && lng != null) {
-          if (isSender) {
-            _senderLat = lat;
-            _senderLng = lng;
-            _senderMapController.move(LatLng(lat, lng), 15.0);
-          } else {
-            _receiverLat = lat;
-            _receiverLng = lng;
-            _receiverMapController.move(LatLng(lat, lng), 15.0);
-          }
-        }
+    if (!mounted) return;
+
+    if (provHint != null && provHint.isNotEmpty) {
+      final resolvedP = LocationService.matchProvinceCode(provinces, provHint);
+      if (resolvedP != null) {
+        matchedProvinceCode = resolvedP;
       }
+    }
 
+    if (matchedProvinceCode != null) {
+      matchedWards = await LocationService.fetchWards(matchedProvinceCode);
       if (!mounted) return;
+      if (communeHint != null && communeHint.isNotEmpty && matchedWards.isNotEmpty) {
+        final resolvedW = LocationService.matchWardCode(matchedWards, communeHint);
+        if (resolvedW != null) {
+          matchedWardCode = resolvedW;
+        }
+      }
+    }
+
+    final matchedProvName = (provinces.firstWhere(
+              (p) => '${p['code']}' == matchedProvinceCode,
+              orElse: () => {},
+            )['fullName'] ??
+            provHint ??
+            '')
+        .toString();
+    final matchedWardName = (matchedWards.firstWhere(
+              (w) => '${w['code']}' == matchedWardCode,
+              orElse: () => {},
+            )['fullName'] ??
+            communeHint ??
+            '')
+        .toString();
+
+    final cleanLine1 = LocationService.extractCleanAddressLine1(
+      formattedAddress: formattedAddress,
+      mainText: item.mainText,
+      secondaryText: item.secondaryText,
+      wardName: matchedWardName,
+      provinceName: matchedProvName,
+    );
+
+    final hasValidCoords = lat != null && lng != null && (lat != 0 || lng != 0);
+
+    if (isSender) {
+      _suppressSenderListener = true;
+      _senderAddressController.text = cleanLine1.isNotEmpty ? cleanLine1 : _senderAddressController.text;
+      _suppressSenderListener = false;
       setState(() {
-        if (isSender) {
-          _senderAddressController.text = formattedAddress;
-          if (matchedProvinceCode != null) {
-            _senderProvinceCode = matchedProvinceCode;
-            _senderWards = matchedWards;
-          }
-          if (matchedWardCode != null) _senderWardCode = matchedWardCode;
-        } else {
-          _receiverAddressController.text = formattedAddress;
-          if (matchedProvinceCode != null) {
-            _receiverProvinceCode = matchedProvinceCode;
-            _receiverWards = matchedWards;
-          }
-          if (matchedWardCode != null) _receiverWardCode = matchedWardCode;
+        if (matchedProvinceCode != null) {
+          _senderProvinceCode = matchedProvinceCode;
+          _senderWards = matchedWards;
+        }
+        if (matchedWardCode != null) _senderWardCode = matchedWardCode;
+        _hasSenderCoords = hasValidCoords;
+        if (lat != null && lng != null && (lat != 0 || lng != 0)) {
+          _senderLat = lat;
+          _senderLng = lng;
         }
       });
-    } catch (_) {}
+      if (_hasSenderCoords) {
+        _moveMapSafely(_senderMapController, _senderLat, _senderLng);
+      } else {
+        _scheduleAutoGeocode(isSender: true);
+      }
+    } else {
+      _suppressReceiverListener = true;
+      _receiverAddressController.text = cleanLine1.isNotEmpty ? cleanLine1 : _receiverAddressController.text;
+      _suppressReceiverListener = false;
+      setState(() {
+        if (matchedProvinceCode != null) {
+          _receiverProvinceCode = matchedProvinceCode;
+          _receiverWards = matchedWards;
+        }
+        if (matchedWardCode != null) _receiverWardCode = matchedWardCode;
+        _hasReceiverCoords = hasValidCoords;
+        if (lat != null && lng != null && (lat != 0 || lng != 0)) {
+          _receiverLat = lat;
+          _receiverLng = lng;
+        }
+      });
+      if (_hasReceiverCoords) {
+        _moveMapSafely(_receiverMapController, _receiverLat, _receiverLng);
+      } else {
+        _scheduleAutoGeocode(isSender: false);
+      }
+    }
+    _calculatePrice();
   }
 
   bool _isLocatingSender = false;
   bool _isLocatingReceiver = false;
+
+  void _handleMapTap({required bool isSender, required LatLng point}) {
+    setState(() {
+      if (isSender) {
+        _senderLat = point.latitude;
+        _senderLng = point.longitude;
+        _hasSenderCoords = true;
+      } else {
+        _receiverLat = point.latitude;
+        _receiverLng = point.longitude;
+        _hasReceiverCoords = true;
+      }
+    });
+    _moveMapSafely(
+      isSender ? _senderMapController : _receiverMapController,
+      point.latitude,
+      point.longitude,
+    );
+    _calculatePrice();
+  }
 
   Future<void> _locateCurrentPosition({required bool isSender}) async {
     if ((isSender && _isLocatingSender) || (!isSender && _isLocatingReceiver)) return;
@@ -603,30 +840,81 @@ class _CreateOrderTabState extends State<CreateOrderTab> {
         if (isSender) {
           _senderLat = pos.latitude;
           _senderLng = pos.longitude;
-          _senderMapController.move(LatLng(pos.latitude, pos.longitude), 15.0);
+          _hasSenderCoords = true;
         } else {
           _receiverLat = pos.latitude;
           _receiverLng = pos.longitude;
-          _receiverMapController.move(LatLng(pos.latitude, pos.longitude), 15.0);
+          _hasReceiverCoords = true;
         }
       });
+      _moveMapSafely(
+        isSender ? _senderMapController : _receiverMapController,
+        pos.latitude,
+        pos.longitude,
+      );
 
       final rev = await LocationService.reverseGeocode(pos.latitude, pos.longitude);
       if (rev != null && mounted) {
         final shortAddress = rev['shortAddress'] as String? ?? '';
         final formattedAddress = rev['formattedAddress'] as String? ?? '';
-        final displayAddress = shortAddress.isNotEmpty ? shortAddress : formattedAddress;
+        final provHint = rev['province'] as String? ?? '';
+        final communeHint = rev['commune'] as String? ?? '';
+        final provinces = isSender ? _senderProvinces : _receiverProvinces;
+
+        final matchedProvCode = LocationService.matchProvinceCode(provinces, provHint);
+        List<Map<String, dynamic>> nextWards = [];
+        String? matchedWardCode;
+        if (matchedProvCode != null) {
+          nextWards = await LocationService.fetchWards(matchedProvCode);
+          if (!mounted) return;
+          matchedWardCode = LocationService.matchWardCode(nextWards, communeHint);
+        }
+
+        final matchedProvName = matchedProvCode != null
+            ? (provinces.firstWhere((p) => '${p['code']}' == matchedProvCode, orElse: () => {})['fullName'] ?? provHint).toString()
+            : provHint;
+        final matchedWardName = matchedWardCode != null
+            ? (nextWards.firstWhere((w) => '${w['code']}' == matchedWardCode, orElse: () => {})['fullName'] ?? communeHint).toString()
+            : communeHint;
+
+        final rawDisplay = shortAddress.isNotEmpty ? shortAddress : formattedAddress;
+        final cleanedDisplay = LocationService.stripAdminSuffixFromLine1(
+          rawDisplay,
+          wardName: matchedWardName,
+          provinceName: matchedProvName,
+        );
 
         if (mounted) {
-          setState(() {
-            if (isSender && displayAddress.isNotEmpty) {
-              _senderAddressController.text = displayAddress;
-            } else if (!isSender && displayAddress.isNotEmpty) {
-              _receiverAddressController.text = displayAddress;
+          if (isSender) {
+            if (cleanedDisplay.isNotEmpty) {
+              _suppressSenderListener = true;
+              _senderAddressController.text = cleanedDisplay;
+              _suppressSenderListener = false;
             }
-          });
+            setState(() {
+              if (matchedProvCode != null) {
+                _senderProvinceCode = matchedProvCode;
+                _senderWards = nextWards;
+                if (matchedWardCode != null) _senderWardCode = matchedWardCode;
+              }
+            });
+          } else {
+            if (cleanedDisplay.isNotEmpty) {
+              _suppressReceiverListener = true;
+              _receiverAddressController.text = cleanedDisplay;
+              _suppressReceiverListener = false;
+            }
+            setState(() {
+              if (matchedProvCode != null) {
+                _receiverProvinceCode = matchedProvCode;
+                _receiverWards = nextWards;
+                if (matchedWardCode != null) _receiverWardCode = matchedWardCode;
+              }
+            });
+          }
         }
       }
+      _calculatePrice();
     } catch (e) {
       debugPrint('Error getting location: $e');
     } finally {
@@ -646,6 +934,8 @@ class _CreateOrderTabState extends State<CreateOrderTab> {
   void dispose() {
     _senderDebounceTimer?.cancel();
     _receiverDebounceTimer?.cancel();
+    _senderGeocodeTimer?.cancel();
+    _receiverGeocodeTimer?.cancel();
     _priceCalcDebounce?.cancel();
     _senderNameController.dispose();
     _senderPhoneController.dispose();
@@ -813,13 +1103,46 @@ class _CreateOrderTabState extends State<CreateOrderTab> {
     final height = double.tryParse(_heightController.text) ?? 10.0;
     final declaredVal = double.tryParse(_declaredValueController.text) ?? 0.0;
     final codVal = double.tryParse(_codController.text) ?? 0.0;
+    final bool isExpressOrder = _serviceLevel.toUpperCase() == 'EXPRESS';
+    final double expressDistanceKm = _calculateDistance(
+      _senderLat,
+      _senderLng,
+      _receiverLat,
+      _receiverLng,
+    );
 
+    if (isExpressOrder) {
+      String? expressConstraintErr;
+      if (expressDistanceKm > 20.0) {
+        expressConstraintErr =
+            'Dịch vụ Hỏa tốc 2h chỉ hỗ trợ khoảng cách tối đa 20 km (hiện tại ${expressDistanceKm.toStringAsFixed(1)} km).';
+      } else if (weight > 30.0) {
+        expressConstraintErr =
+            'Dịch vụ Hỏa tốc 2h bằng xe máy chỉ hỗ trợ tối đa 30 kg (hiện tại ${weight.toStringAsFixed(1)} kg).';
+      } else if (_tempController.text.trim().isNotEmpty) {
+        expressConstraintErr =
+            'Hàng cần bảo quản nhiệt độ/Đông lạnh không áp dụng cho Hỏa tốc 2h xe máy.';
+      }
+      if (expressConstraintErr != null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(expressConstraintErr),
+            backgroundColor: AppColors.error,
+          ),
+        );
+        return;
+      }
+    }
+
+    final String effectivePickupType = isExpressOrder ? 'PICKUP' : _pickupType;
     final now = DateTime.now();
     final pickupDate = _pickupDateOption == 'TOMORROW' ? now.add(const Duration(days: 1)) : now;
     final pickupHour = _pickupShiftOption == 'AFTERNOON' ? 17 : 11;
-    final String? scheduledPickupAt = _pickupType == 'DROP_OFF'
+    final String? scheduledPickupAt = effectivePickupType == 'DROP_OFF'
         ? null
-        : DateTime(pickupDate.year, pickupDate.month, pickupDate.day, pickupHour, 0).toIso8601String();
+        : isExpressOrder
+            ? now.toIso8601String()
+            : DateTime(pickupDate.year, pickupDate.month, pickupDate.day, pickupHour, 0).toIso8601String();
 
     final Map<String, dynamic> payload = _isPaymentLockedForEdit
         ? {
@@ -848,7 +1171,7 @@ class _CreateOrderTabState extends State<CreateOrderTab> {
             'serviceCode': _serviceLevel.toUpperCase(),
             'feePayer': _feePayer,
             'paymentMethod': _paymentMethodCode,
-            'pickupType': _pickupType,
+            'pickupType': effectivePickupType,
             'scheduledPickupAt': scheduledPickupAt,
             'codAmount': _paymentMethodCode == 'COD' ? codVal : 0,
             'senderContact': {
@@ -859,22 +1182,24 @@ class _CreateOrderTabState extends State<CreateOrderTab> {
               'fullName': _receiverNameController.text.trim(),
               'phone': _receiverPhoneController.text.trim(),
             },
-            'pickupAddress': {
-              'addressLine1': _senderAddressController.text.trim(),
-              'province': senderProvinceName,
-              'ward': senderWardName,
-              'wardCode': _senderWardCode,
-              'latitude': _senderLat,
-              'longitude': _senderLng,
-            },
-            'deliveryAddress': {
-              'addressLine1': _receiverAddressController.text.trim(),
-              'province': receiverProvinceName,
-              'ward': receiverWardName,
-              'wardCode': _receiverWardCode,
-              'latitude': _receiverLat,
-              'longitude': _receiverLng,
-            },
+            'pickupAddress': LocationService.buildOrderAddressPayload(
+              addressLine1: _senderAddressController.text,
+              province: senderProvinceName,
+              ward: senderWardName,
+              wardCode: _senderWardCode,
+              latitude: _senderLat,
+              longitude: _senderLng,
+              hasRealCoords: _hasSenderCoords,
+            ),
+            'deliveryAddress': LocationService.buildOrderAddressPayload(
+              addressLine1: _receiverAddressController.text,
+              province: receiverProvinceName,
+              ward: receiverWardName,
+              wardCode: _receiverWardCode,
+              latitude: _receiverLat,
+              longitude: _receiverLng,
+              hasRealCoords: _hasReceiverCoords,
+            ),
             'packages': [
               {
                 'weight': weight,
@@ -1271,6 +1596,8 @@ class _CreateOrderTabState extends State<CreateOrderTab> {
   Future<void> _submitBulkOrders() async {
     setState(() {
       _isBulkSubmitting = true;
+      _bulkCreatedProgress = 0;
+      _bulkTotalProgress = _importedOrders.length;
     });
 
     final String defaultSenderName = _senderNameController.text.trim().isNotEmpty ? _senderNameController.text.trim() : 'Kho hàng Khách hàng';
@@ -1286,12 +1613,24 @@ class _CreateOrderTabState extends State<CreateOrderTab> {
     )['fullName'] ?? 'Phường Bến Thành';
 
     final List<String> codes = [];
-    for (final order in _importedOrders) {
+    for (int i = 0; i < _importedOrders.length; i++) {
+      final order = _importedOrders[i];
+      if (mounted) {
+        setState(() {
+          _bulkCreatedProgress = i + 1;
+        });
+      }
+
+      final hasRowSenderAddr = (order['senderAddress'] as String?)?.trim().isNotEmpty == true;
+      final hasRowSenderWard = (order['senderWard'] as String?)?.trim().isNotEmpty == true;
+      final hasRowSenderProv = (order['senderProvince'] as String?)?.trim().isNotEmpty == true;
+      final hasRowSenderOverride = hasRowSenderAddr || hasRowSenderWard || hasRowSenderProv;
+
       final sName = (order['senderName'] as String?).toString().trim().isNotEmpty ? order['senderName'] : defaultSenderName;
       final sPhone = (order['senderPhone'] as String?).toString().trim().isNotEmpty ? order['senderPhone'] : defaultSenderPhone;
-      final sAddr = (order['senderAddress'] as String?).toString().trim().isNotEmpty ? order['senderAddress'] : defaultSenderAddress;
-      final sWard = (order['senderWard'] as String?).toString().trim().isNotEmpty ? order['senderWard'] : defaultSenderWard;
-      final sProv = (order['senderProvince'] as String?).toString().trim().isNotEmpty ? order['senderProvince'] : defaultSenderProv;
+      final sAddr = hasRowSenderAddr ? order['senderAddress'] : defaultSenderAddress;
+      final sWard = hasRowSenderWard ? order['senderWard'] : defaultSenderWard;
+      final sProv = hasRowSenderProv ? order['senderProvince'] : defaultSenderProv;
 
       final payload = {
         'serviceCode': order['serviceCode'] ?? 'STANDARD',
@@ -1307,20 +1646,21 @@ class _CreateOrderTabState extends State<CreateOrderTab> {
           'fullName': order['receiverName'],
           'phone': order['receiverPhone'],
         },
-        'pickupAddress': {
-          'addressLine1': sAddr,
-          'province': sProv,
-          'ward': sWard,
-          'latitude': _senderLat,
-          'longitude': _senderLng,
-        },
-        'deliveryAddress': {
-          'addressLine1': order['deliveryAddressText'],
-          'province': (order['receiverProvince'] as String?).toString().isNotEmpty ? order['receiverProvince'] : 'Thành phố Hồ Chí Minh',
-          'ward': (order['receiverWard'] as String?).toString().isNotEmpty ? order['receiverWard'] : '',
-          'latitude': _receiverLat,
-          'longitude': _receiverLng,
-        },
+        'pickupAddress': LocationService.buildOrderAddressPayload(
+          addressLine1: sAddr.toString(),
+          province: sProv.toString(),
+          ward: sWard.toString(),
+          wardCode: !hasRowSenderOverride ? _senderWardCode : null,
+          latitude: _senderLat,
+          longitude: _senderLng,
+          hasRealCoords: !hasRowSenderOverride && _hasSenderCoords,
+        ),
+        'deliveryAddress': LocationService.buildOrderAddressPayload(
+          addressLine1: (order['deliveryAddressText'] ?? '').toString(),
+          province: (order['receiverProvince'] as String?).toString().isNotEmpty ? order['receiverProvince'] : 'Thành phố Hồ Chí Minh',
+          ward: (order['receiverWard'] as String?).toString().isNotEmpty ? order['receiverWard'] : '',
+          hasRealCoords: false,
+        ),
         'packages': [
           {
             'weight': order['weight'] ?? 1.0,
@@ -1341,8 +1681,11 @@ class _CreateOrderTabState extends State<CreateOrderTab> {
       }
     }
 
+    if (!mounted) return;
     setState(() {
       _isBulkSubmitting = false;
+      _bulkCreatedProgress = 0;
+      _bulkTotalProgress = 0;
       _bulkCreatedCodes = codes;
     });
   }
@@ -1461,7 +1804,21 @@ class _CreateOrderTabState extends State<CreateOrderTab> {
                 shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
               ),
               child: _isBulkSubmitting
-                  ? const CircularProgressIndicator(color: Colors.white)
+                  ? Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2),
+                        ),
+                        const SizedBox(width: 10),
+                        Text(
+                          'ĐANG TẠO $_bulkCreatedProgress/$_bulkTotalProgress ĐƠN...',
+                          style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.white),
+                        ),
+                      ],
+                    )
                   : Text('XÁC NHẬN TẠO ${_importedOrders.length} ĐƠN HÀNG', style: const TextStyle(fontWeight: FontWeight.bold, color: Colors.white)),
             ),
           ),
@@ -1656,6 +2013,7 @@ class _CreateOrderTabState extends State<CreateOrderTab> {
                                     _senderProvinceCode = code;
                                     _senderWardCode = null;
                                     _senderWards = [];
+                                    _hasSenderCoords = false;
                                   });
                                   if (code != null) {
                                     final w = await LocationService.fetchWards(code);
@@ -1669,7 +2027,9 @@ class _CreateOrderTabState extends State<CreateOrderTab> {
                                 onWardChanged: (code) {
                                   setState(() {
                                     _senderWardCode = code;
+                                    _hasSenderCoords = false;
                                   });
+                                  _scheduleAutoGeocode(isSender: true);
                                 },
                                 addressController: _senderAddressController,
                                 suggestions: _senderSuggestions,
@@ -1692,7 +2052,9 @@ class _CreateOrderTabState extends State<CreateOrderTab> {
                                 lng: _senderLng,
                                 mapController: _senderMapController,
                                 isLocating: _isLocatingSender,
+                                hasRealCoords: _hasSenderCoords,
                                 onLocate: () => _locateCurrentPosition(isSender: true),
+                                onMapTap: (point) => _handleMapTap(isSender: true, point: point),
                               ),
                             ],
                           ),
@@ -1725,6 +2087,7 @@ class _CreateOrderTabState extends State<CreateOrderTab> {
                                     _receiverProvinceCode = code;
                                     _receiverWardCode = null;
                                     _receiverWards = [];
+                                    _hasReceiverCoords = false;
                                   });
                                   if (code != null) {
                                     final w = await LocationService.fetchWards(code);
@@ -1738,7 +2101,9 @@ class _CreateOrderTabState extends State<CreateOrderTab> {
                                 onWardChanged: (code) {
                                   setState(() {
                                     _receiverWardCode = code;
+                                    _hasReceiverCoords = false;
                                   });
+                                  _scheduleAutoGeocode(isSender: false);
                                 },
                                 addressController: _receiverAddressController,
                                 suggestions: _receiverSuggestions,
@@ -1761,7 +2126,9 @@ class _CreateOrderTabState extends State<CreateOrderTab> {
                                 lng: _receiverLng,
                                 mapController: _receiverMapController,
                                 isLocating: _isLocatingReceiver,
+                                hasRealCoords: _hasReceiverCoords,
                                 onLocate: () => _locateCurrentPosition(isSender: false),
+                                onMapTap: (point) => _handleMapTap(isSender: false, point: point),
                               ),
                             ],
                           ),
@@ -1875,11 +2242,64 @@ class _CreateOrderTabState extends State<CreateOrderTab> {
                           ServiceOptionCard(
                             code: 'EXPRESS',
                             title: 'Velocity Express (Hoa Toc 2h)',
-                            subtitle: 'Giao hang hoa toc trong vong 2h noi tinh.',
+                            subtitle: 'Giao hang hoa toc trong vong 2h noi tinh (<= 20km, <= 30kg).',
                             priceText: '35.000d',
                             isSelected: _serviceLevel == 'EXPRESS',
-                            onTap: () => setState(() { _serviceLevel = 'EXPRESS'; _calculatePrice(); }),
+                            onTap: () => setState(() {
+                              _serviceLevel = 'EXPRESS';
+                              _pickupType = 'PICKUP';
+                              _calculatePrice();
+                            }),
                           ),
+                          if (_serviceLevel == 'EXPRESS') ...[
+                            Builder(
+                              builder: (context) {
+                                final double dKm = _calculateDistance(
+                                  _senderLat,
+                                  _senderLng,
+                                  _receiverLat,
+                                  _receiverLng,
+                                );
+                                final double wt = double.tryParse(_weightController.text) ?? 1.0;
+                                final bool overDist = _hasSenderCoords && _hasReceiverCoords && dKm > 20.0;
+                                final bool overWeight = wt > 30.0;
+                                final bool hasColdTemp = _tempController.text.trim().isNotEmpty;
+                                if (!overDist && !overWeight && !hasColdTemp) {
+                                  return const SizedBox.shrink();
+                                }
+                                final String warningText = overDist
+                                    ? 'Khoảng cách hiện tại ${dKm.toStringAsFixed(1)} km vượt quá giới hạn 20 km của Hỏa tốc 2h.'
+                                    : overWeight
+                                        ? 'Khối lượng ${wt.toStringAsFixed(1)} kg vượt quá giới hạn 30 kg của xe máy Hỏa tốc 2h.'
+                                        : 'Hàng cần kiểm soát nhiệt độ / Đông lạnh không hỗ trợ Hỏa tốc 2h.';
+                                return Container(
+                                  margin: const EdgeInsets.only(top: 10.0),
+                                  padding: const EdgeInsets.all(10.0),
+                                  decoration: BoxDecoration(
+                                    color: Colors.red.shade50,
+                                    borderRadius: BorderRadius.circular(8.0),
+                                    border: Border.all(color: Colors.red.shade200),
+                                  ),
+                                  child: Row(
+                                    children: [
+                                      Icon(Icons.warning_amber_rounded, color: Colors.red.shade700, size: 18),
+                                      const SizedBox(width: 8),
+                                      Expanded(
+                                        child: Text(
+                                          warningText,
+                                          style: TextStyle(
+                                            fontSize: 11.5,
+                                            fontWeight: FontWeight.w600,
+                                            color: Colors.red.shade800,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                );
+                              },
+                            ),
+                          ],
                           const SizedBox(height: 10.0),
                           ServiceOptionCard(
                             code: 'STANDARD',
@@ -1955,73 +2375,104 @@ class _CreateOrderTabState extends State<CreateOrderTab> {
                           // Hinh thuc gui hang
                           Text('Hinh thuc gui hang', style: AppTypography.labelLg.copyWith(fontWeight: FontWeight.bold)),
                           const SizedBox(height: 8.0),
-                          SegmentedToggle<String>(
-                            selectedValue: _pickupType,
-                            options: const {
-                              'PICKUP': 'Shipper lay tan noi',
-                              'DROP_OFF': 'Tu gui buu cuc',
-                            },
-                            onChanged: (val) { setState(() => _pickupType = val); },
-                          ),
-                          const SizedBox(height: 20.0),
+                          if (_serviceLevel.toUpperCase() == 'EXPRESS') ...[
+                            Container(
+                              width: double.infinity,
+                              padding: const EdgeInsets.all(12.0),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFFECFDF5),
+                                borderRadius: BorderRadius.circular(10.0),
+                                border: Border.all(color: const Color(0xFF6EE7B7)),
+                              ),
+                              child: const Row(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Icon(Icons.bolt, color: Color(0xFF059669), size: 20),
+                                  SizedBox(width: 8),
+                                  Expanded(
+                                    child: Text(
+                                      'Hỏa tốc 2h: Shipper lấy tận nơi và giao thẳng tới người nhận (không qua ca kho). Tài xế sẽ được điều phối ngay khi bạn bấm Sẵn sàng lấy hàng.',
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w600,
+                                        color: Color(0xFF065F46),
+                                        height: 1.35,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(height: 20.0),
+                          ] else ...[
+                            SegmentedToggle<String>(
+                              selectedValue: _pickupType,
+                              options: const {
+                                'PICKUP': 'Shipper lay tan noi',
+                                'DROP_OFF': 'Tu gui buu cuc',
+                              },
+                              onChanged: (val) { setState(() => _pickupType = val); },
+                            ),
+                            const SizedBox(height: 20.0),
 
-                          // Lịch hẹn lấy hàng (Ngày & Ca lấy)
-                          Text('Lịch hẹn Shipper lấy hàng', style: AppTypography.labelLg.copyWith(fontWeight: FontWeight.bold)),
-                          const SizedBox(height: 8.0),
-                          Row(
-                            children: [
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text('Ngày lấy:', style: AppTypography.labelMd.copyWith(color: AppColors.secondary)),
-                                    const SizedBox(height: 4),
-                                    DropdownButtonFormField<String>(
-                                      isExpanded: true,
-                                      value: _pickupDateOption,
-                                      decoration: InputDecoration(
-                                        contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+                            // Lịch hẹn lấy hàng (Ngày & Ca lấy)
+                            Text('Lịch hẹn Shipper lấy hàng', style: AppTypography.labelLg.copyWith(fontWeight: FontWeight.bold)),
+                            const SizedBox(height: 8.0),
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Text('Ngày lấy:', style: AppTypography.labelMd.copyWith(color: AppColors.secondary)),
+                                      const SizedBox(height: 4),
+                                      DropdownButtonFormField<String>(
+                                        isExpanded: true,
+                                        value: _pickupDateOption,
+                                        decoration: InputDecoration(
+                                          contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                          border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+                                        ),
+                                        items: const [
+                                          DropdownMenuItem(value: 'TODAY', child: Text('Hôm nay', style: TextStyle(fontSize: 12))),
+                                          DropdownMenuItem(value: 'TOMORROW', child: Text('Ngày mai', style: TextStyle(fontSize: 12))),
+                                        ],
+                                        onChanged: (val) {
+                                          if (val != null) setState(() => _pickupDateOption = val);
+                                        },
                                       ),
-                                      items: const [
-                                        DropdownMenuItem(value: 'TODAY', child: Text('Hôm nay', style: TextStyle(fontSize: 12))),
-                                        DropdownMenuItem(value: 'TOMORROW', child: Text('Ngày mai', style: TextStyle(fontSize: 12))),
-                                      ],
-                                      onChanged: (val) {
-                                        if (val != null) setState(() => _pickupDateOption = val);
-                                      },
-                                    ),
-                                  ],
+                                    ],
+                                  ),
                                 ),
-                              ),
-                              const SizedBox(width: 10),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text('Ca lấy hàng:', style: AppTypography.labelMd.copyWith(color: AppColors.secondary)),
-                                    const SizedBox(height: 4),
-                                    DropdownButtonFormField<String>(
-                                      isExpanded: true,
-                                      value: _pickupShiftOption,
-                                      decoration: InputDecoration(
-                                        contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                                        border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+                                const SizedBox(width: 10),
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Text('Ca lấy hàng:', style: AppTypography.labelMd.copyWith(color: AppColors.secondary)),
+                                      const SizedBox(height: 4),
+                                      DropdownButtonFormField<String>(
+                                        isExpanded: true,
+                                        value: _pickupShiftOption,
+                                        decoration: InputDecoration(
+                                          contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                          border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+                                        ),
+                                        items: const [
+                                          DropdownMenuItem(value: 'MORNING', child: Text('Ca Sáng (10:30 - 12:00)', style: TextStyle(fontSize: 11))),
+                                          DropdownMenuItem(value: 'AFTERNOON', child: Text('Ca Chiều (16:00 - 18:00)', style: TextStyle(fontSize: 11))),
+                                        ],
+                                        onChanged: (val) {
+                                          if (val != null) setState(() => _pickupShiftOption = val);
+                                        },
                                       ),
-                                      items: const [
-                                        DropdownMenuItem(value: 'MORNING', child: Text('Ca Sáng (10:30 - 12:00)', style: TextStyle(fontSize: 11))),
-                                        DropdownMenuItem(value: 'AFTERNOON', child: Text('Ca Chiều (16:00 - 18:00)', style: TextStyle(fontSize: 11))),
-                                      ],
-                                      onChanged: (val) {
-                                        if (val != null) setState(() => _pickupShiftOption = val);
-                                      },
-                                    ),
-                                  ],
+                                    ],
+                                  ),
                                 ),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 20.0),
+                              ],
+                            ),
+                            const SizedBox(height: 20.0),
+                          ],
 
                           // Nguoi chiu phi (SENDER / RECEIVER)
                           Text('Nguoi chiu phi ship', style: AppTypography.labelLg.copyWith(fontWeight: FontWeight.bold)),
@@ -2237,26 +2688,37 @@ class _CreateOrderTabState extends State<CreateOrderTab> {
                 children: [
                   Text('Tỉnh / Thành Phố *', style: AppTypography.labelLg.copyWith(fontWeight: FontWeight.bold)),
                   const SizedBox(height: 6.0),
-                  DropdownButtonFormField<String>(
-                    isExpanded: true,
-                    value: selectedProvinceCode,
-                    decoration: InputDecoration(
-                      contentPadding: const EdgeInsets.symmetric(horizontal: 12.0, vertical: 10.0),
-                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(10.0)),
-                    ),
-                    hint: const Text('-- Chọn Tỉnh/TP --', style: TextStyle(fontSize: 12.0)),
-                    items: provinces.map((p) {
-                      return DropdownMenuItem<String>(
-                        value: '${p['code']}',
-                        child: Text(
-                          p['fullName'] ?? p['name'] ?? '',
-                          style: const TextStyle(fontSize: 12.0),
-                          overflow: TextOverflow.ellipsis,
+                  provinces.isEmpty
+                      ? OutlinedButton.icon(
+                          onPressed: _initDataAndLocate,
+                          icon: const Icon(Icons.refresh, size: 16.0),
+                          label: const Text('Tải lại Tỉnh/TP', style: TextStyle(fontSize: 11.5)),
+                          style: OutlinedButton.styleFrom(
+                            minimumSize: const Size(double.infinity, 44.0),
+                            foregroundColor: AppColors.logisticsRed,
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10.0)),
+                          ),
+                        )
+                      : DropdownButtonFormField<String>(
+                          isExpanded: true,
+                          value: selectedProvinceCode,
+                          decoration: InputDecoration(
+                            contentPadding: const EdgeInsets.symmetric(horizontal: 12.0, vertical: 10.0),
+                            border: OutlineInputBorder(borderRadius: BorderRadius.circular(10.0)),
+                          ),
+                          hint: const Text('-- Chọn Tỉnh/TP --', style: TextStyle(fontSize: 12.0)),
+                          items: provinces.map((p) {
+                            return DropdownMenuItem<String>(
+                              value: '${p['code']}',
+                              child: Text(
+                                p['fullName'] ?? p['name'] ?? '',
+                                style: const TextStyle(fontSize: 12.0),
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            );
+                          }).toList(),
+                          onChanged: onProvinceChanged,
                         ),
-                      );
-                    }).toList(),
-                    onChanged: onProvinceChanged,
-                  ),
                 ],
               ),
             ),

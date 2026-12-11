@@ -509,6 +509,53 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
               ),
             ],
           ),
+          if (_order!['activeExpressDriver'] is Map) ...[
+            const SizedBox(height: 10.0),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 12.0, vertical: 10.0),
+              decoration: BoxDecoration(
+                color: const Color(0xFFECFDF5),
+                borderRadius: BorderRadius.circular(10.0),
+                border: Border.all(color: const Color(0xFFA7F3D0)),
+              ),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Icon(Icons.electric_bolt, color: Color(0xFF059669), size: 18.0),
+                  const SizedBox(width: 8.0),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Tài xế Hỏa tốc phụ trách',
+                          style: AppTypography.labelMd.copyWith(
+                            color: const Color(0xFF065F46),
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                        const SizedBox(height: 2.0),
+                        Text(
+                          [
+                            _order!['activeExpressDriver']['driverName']?.toString() ?? '',
+                            if ((_order!['activeExpressDriver']['driverPhone']?.toString() ?? '').isNotEmpty)
+                              '(${_order!['activeExpressDriver']['driverPhone']})',
+                            if ((_order!['activeExpressDriver']['vehiclePlate']?.toString() ?? '').isNotEmpty)
+                              '• ${_order!['activeExpressDriver']['vehiclePlate']}',
+                          ].where((e) => e.isNotEmpty).join(' '),
+                          style: AppTypography.bodyMd.copyWith(
+                            color: const Color(0xFF064E3B),
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
         ],
       ),
     );

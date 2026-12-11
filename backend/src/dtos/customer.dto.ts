@@ -82,10 +82,12 @@ export class CreateAddressDto {
   postalCode?: string;
 
   @IsNumber({}, { message: 'Vĩ độ (latitude) phải là một số thực' })
-  latitude!: number;
+  @IsOptional()
+  latitude?: number;
 
   @IsNumber({}, { message: 'Kinh độ (longitude) phải là một số thực' })
-  longitude!: number;
+  @IsOptional()
+  longitude?: number;
 
   @IsEnum(CustomerAddressType, { message: 'Loại địa chỉ không hợp lệ' })
   addressType!: CustomerAddressType;

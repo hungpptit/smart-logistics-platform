@@ -72,7 +72,9 @@ class StopDetailsDialog extends StatelessWidget {
             stop['photo'] != null ||
             (stop['proofFileUrl']?.toString().isNotEmpty ?? false);
         final bool canComplete = isLinehaul ? true : (isCheckedIn && hasPhoto);
-        final bool isPickupStop = _isPickupStop;
+        final bool isExpressReturnStop = stop['isExpressReturnToSender'] == true;
+        final bool isExpressHandoffStop = stop['isExpressDriverHandoff'] == true;
+        final bool isPickupStop = !isExpressReturnStop && !isExpressHandoffStop && _isPickupStop;
 
         return Dialog(
           backgroundColor: AppColors.pureWhite,
@@ -255,13 +257,19 @@ class StopDetailsDialog extends StatelessWidget {
                                   children: [
                                     Expanded(
                                       child: Text(
-                                        (stop['totalToCollect'] as num? ?? 0) > 0
-                                            ? (isPickupStop
-                                                ? 'CẦN THU NGƯỜI GỬI:'
-                                                : 'TỔNG CẦN THU NGƯỜI NHẬN:')
-                                            : (isPickupStop
-                                                ? 'KHÔNG THU TIỀN NGƯỜI GỬI'
-                                                : 'KHÔNG THU TIỀN NGƯỜI NHẬN'),
+                                        isExpressHandoffStop
+                                            ? 'NHẬN BÀN GIAO NGOÀI ĐƯỜNG (0 ĐỒNG)'
+                                            : isExpressReturnStop
+                                                ? ((stop['totalToCollect'] as num? ?? 0) > 0
+                                                    ? 'CẦN THU NGƯỜI GỬI (HOÀN HỎA TỐC):'
+                                                    : 'KHÔNG THU TIỀN NGƯỜI GỬI')
+                                                : ((stop['totalToCollect'] as num? ?? 0) > 0
+                                                    ? (isPickupStop
+                                                        ? 'CẦN THU NGƯỜI GỬI:'
+                                                        : 'TỔNG CẦN THU NGƯỜI NHẬN:')
+                                                    : (isPickupStop
+                                                        ? 'KHÔNG THU TIỀN NGƯỜI GỬI'
+                                                        : 'KHÔNG THU TIỀN NGƯỜI NHẬN')),
                                         style: TextStyle(
                                           fontSize: 11.0,
                                           fontWeight: FontWeight.w800,
@@ -287,21 +295,27 @@ class StopDetailsDialog extends StatelessWidget {
                                 ),
                                 const SizedBox(height: 4.0),
                                 Text(
-                                  isPickupStop
-                                      ? ((stop['totalToCollect'] as num? ?? 0) > 0
-                                          ? (stop['isUnpaidPrepaidPlanA'] == true
-                                              ? '- Cước gửi hàng (Chưa trả PREPAID — thu thay thế): ${formatCurrency((stop['pickupShippingToCollect'] as num? ?? stop['totalToCollect'] as num? ?? 0))}\n- Tiền COD: ${formatCurrency((stop['codAmount'] as num? ?? 0))} (Sẽ thu từ Người Nhận khi giao)'
-                                              : '- Cước gửi hàng (Người gửi trả lúc lấy): ${formatCurrency((stop['pickupShippingToCollect'] as num? ?? stop['shippingFee'] as num? ?? stop['totalToCollect'] as num? ?? 0))}\n- Tiền COD: ${formatCurrency((stop['codAmount'] as num? ?? 0))} (Sẽ thu từ Người Nhận khi giao)')
-                                          : (stop['isPickupOnlineSettled'] == true
-                                              ? '✓ Cước vận chuyển đã thanh toán trực tuyến qua ZaloPay (Không thu thêm tiền mặt).\n- Tiền COD: ${formatCurrency((stop['codAmount'] as num? ?? 0))} (Sẽ thu từ Người Nhận khi giao)'
-                                              : ((stop['isReceiverPayFee'] == true)
-                                                  ? '- Cước vận chuyển: Người nhận trả khi giao hàng (Không thu Người gửi).\n- Tiền COD: ${formatCurrency((stop['codAmount'] as num? ?? 0))} (Sẽ thu từ Người Nhận khi giao)'
-                                                  : '- Người gửi đã thanh toán cước trước.\n- Tiền COD: ${formatCurrency((stop['codAmount'] as num? ?? 0))} (Sẽ thu từ Người Nhận khi giao)')))
-                                      : (stop['isDeliveryOnlineSettled'] == true
-                                          ? '✓ Đã thanh toán đầy đủ trực tuyến qua ZaloPay (Không thu thêm tiền mặt).'
-                                          : ((stop['deliveryShippingToCollect'] as num? ?? (stop['isReceiverPayFee'] == true ? (stop['shippingFee'] as num? ?? 0) : 0)) > 0
-                                              ? '- Tiền COD thu hộ: ${formatCurrency((stop['deliveryCodToCollect'] as num? ?? stop['codAmount'] as num? ?? 0))}\n- Cước vận chuyển (Người nhận trả): ${formatCurrency((stop['deliveryShippingToCollect'] as num? ?? stop['shippingFee'] as num? ?? 0))}'
-                                              : '- Tiền COD thu hộ: ${formatCurrency((stop['deliveryCodToCollect'] as num? ?? stop['codAmount'] as num? ?? 0))}\n- Cước vận chuyển: 0 đ (Người gửi đã trả / Đã thanh toán)')),
+                                  isExpressHandoffStop
+                                      ? '✓ Quét mã QR đơn hàng để nhận bàn giao từ tài xế gặp sự cố.\n- Không thu tiền mặt tại điểm này.'
+                                      : isExpressReturnStop
+                                          ? ((stop['totalToCollect'] as num? ?? 0) > 0
+                                          ? '${(stop['outboundUnpaidAtReturn'] as num? ?? 0) > 0 ? '- Cước chiều đi chưa thu (100%): ${formatCurrency((stop['outboundUnpaidAtReturn'] as num? ?? 0))}\n' : '✓ Cước chiều đi: Đã thanh toán / đã thu.\n'}- Cước hoàn trả hỏa tốc (70%): ${formatCurrency((stop['expressReturnShippingFee'] as num? ?? 0))}\n- Tiền COD: 0 đ (Đơn hoàn trả, không thu COD)'
+                                          : '✓ Cước chiều đi & cước hoàn trả (70%) đã được thu đủ.\n- Tiền COD: 0 đ (Đơn hoàn trả)')
+                                      : (isPickupStop
+                                          ? ((stop['totalToCollect'] as num? ?? 0) > 0
+                                              ? (stop['isUnpaidPrepaidPlanA'] == true
+                                                  ? '- Cước gửi hàng (Chưa trả PREPAID — thu thay thế): ${formatCurrency((stop['pickupShippingToCollect'] as num? ?? stop['totalToCollect'] as num? ?? 0))}\n- Tiền COD: ${formatCurrency((stop['codAmount'] as num? ?? 0))} (Sẽ thu từ Người Nhận khi giao)'
+                                                  : '- Cước gửi hàng (Người gửi trả lúc lấy): ${formatCurrency((stop['pickupShippingToCollect'] as num? ?? stop['shippingFee'] as num? ?? stop['totalToCollect'] as num? ?? 0))}\n- Tiền COD: ${formatCurrency((stop['codAmount'] as num? ?? 0))} (Sẽ thu từ Người Nhận khi giao)')
+                                              : (stop['isPickupOnlineSettled'] == true
+                                                  ? '✓ Cước vận chuyển đã thanh toán trực tuyến qua ZaloPay (Không thu thêm tiền mặt).\n- Tiền COD: ${formatCurrency((stop['codAmount'] as num? ?? 0))} (Sẽ thu từ Người Nhận khi giao)'
+                                                  : ((stop['isReceiverPayFee'] == true)
+                                                      ? '- Cước vận chuyển: Người nhận trả khi giao hàng (Không thu Người gửi).\n- Tiền COD: ${formatCurrency((stop['codAmount'] as num? ?? 0))} (Sẽ thu từ Người Nhận khi giao)'
+                                                      : '- Người gửi đã thanh toán cước trước.\n- Tiền COD: ${formatCurrency((stop['codAmount'] as num? ?? 0))} (Sẽ thu từ Người Nhận khi giao)')))
+                                          : (stop['isDeliveryOnlineSettled'] == true
+                                              ? '✓ Đã thanh toán đầy đủ trực tuyến qua ZaloPay (Không thu thêm tiền mặt).'
+                                              : ((stop['deliveryShippingToCollect'] as num? ?? (stop['isReceiverPayFee'] == true ? (stop['shippingFee'] as num? ?? 0) : 0)) > 0
+                                                  ? '- Tiền COD thu hộ: ${formatCurrency((stop['deliveryCodToCollect'] as num? ?? stop['codAmount'] as num? ?? 0))}\n- Cước vận chuyển (Người nhận trả): ${formatCurrency((stop['deliveryShippingToCollect'] as num? ?? stop['shippingFee'] as num? ?? 0))}'
+                                                  : '- Tiền COD thu hộ: ${formatCurrency((stop['deliveryCodToCollect'] as num? ?? stop['codAmount'] as num? ?? 0))}\n- Cước vận chuyển: 0 đ (Người gửi đã trả / Đã thanh toán)'))),
                                   style: TextStyle(
                                     fontSize: 10.0,
                                     color: (stop['totalToCollect'] as num? ?? 0) > 0
@@ -487,7 +501,11 @@ class StopDetailsDialog extends StatelessWidget {
                                 shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                               ),
                               child: Text(
-                                isPickupStop ? 'XÁC NHẬN ĐÃ LẤY HÀNG' : 'XÁC NHẬN ĐÃ GIAO HÀNG',
+                                isExpressHandoffStop
+                                    ? 'XÁC NHẬN NHẬN BÀN GIAO'
+                                    : isExpressReturnStop
+                                        ? 'XÁC NHẬN ĐÃ TRẢ NGƯỜI GỬI'
+                                        : (isPickupStop ? 'XÁC NHẬN ĐÃ LẤY HÀNG' : 'XÁC NHẬN ĐÃ GIAO HÀNG'),
                                 textAlign: TextAlign.center,
                                 maxLines: 2,
                                 overflow: TextOverflow.ellipsis,
@@ -496,47 +514,49 @@ class StopDetailsDialog extends StatelessWidget {
                             ),
                           ),
                         ),
-                        const SizedBox(width: 8.0),
-                        Expanded(
-                          flex: 2,
-                          child: SizedBox(
-                            height: 56.0,
-                            child: OutlinedButton(
-                              onPressed: () {
-                                Navigator.pop(context);
-                                ReportFailureDialog.show(
-                                  context,
-                                  stop: stop,
-                                  onConfirmed: onFailureConfirmed,
-                                );
-                              },
-                              style: OutlinedButton.styleFrom(
-                                side: const BorderSide(color: AppColors.error, width: 1.5),
-                                padding: const EdgeInsets.symmetric(horizontal: 4.0, vertical: 4.0),
-                                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                              ),
-                              child: Column(
-                                mainAxisAlignment: MainAxisAlignment.center,
-                                children: [
-                                  const Icon(Icons.warning_amber_rounded, size: 16, color: AppColors.error),
-                                  const SizedBox(height: 2),
-                                  Text(
-                                    isPickupStop ? 'Báo Lấy Thất Bại' : 'Báo Giao Thất Bại',
-                                    textAlign: TextAlign.center,
-                                    maxLines: 2,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: const TextStyle(
-                                      fontWeight: FontWeight.bold,
-                                      color: AppColors.error,
-                                      fontSize: 11,
-                                      height: 1.1,
+                        if (!isExpressReturnStop && !isExpressHandoffStop) ...[
+                          const SizedBox(width: 8.0),
+                          Expanded(
+                            flex: 2,
+                            child: SizedBox(
+                              height: 56.0,
+                              child: OutlinedButton(
+                                onPressed: () {
+                                  Navigator.pop(context);
+                                  ReportFailureDialog.show(
+                                    context,
+                                    stop: stop,
+                                    onConfirmed: onFailureConfirmed,
+                                  );
+                                },
+                                style: OutlinedButton.styleFrom(
+                                  side: const BorderSide(color: AppColors.error, width: 1.5),
+                                  padding: const EdgeInsets.symmetric(horizontal: 4.0, vertical: 4.0),
+                                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                                ),
+                                child: Column(
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  children: [
+                                    const Icon(Icons.warning_amber_rounded, size: 16, color: AppColors.error),
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      isPickupStop ? 'Báo Lấy Thất Bại' : 'Báo Giao Thất Bại',
+                                      textAlign: TextAlign.center,
+                                      maxLines: 2,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        fontWeight: FontWeight.bold,
+                                        color: AppColors.error,
+                                        fontSize: 11,
+                                        height: 1.1,
+                                      ),
                                     ),
-                                  ),
-                                ],
+                                  ],
+                                ),
                               ),
                             ),
                           ),
-                        ),
+                        ],
                       ],
                     ),
                   ],

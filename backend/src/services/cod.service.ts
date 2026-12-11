@@ -339,11 +339,20 @@ export class CodService {
               { shippingRemittance: { status: { not: RemittanceStatus.PENDING } } },
             ],
           },
+          {
+            expressReturnCollectionStatus: CodCollectionStatus.COLLECTED,
+            expressReturnCollectedByDriverId: staff.id,
+            OR: [
+              { expressReturnRemittanceId: null },
+              { expressReturnRemittance: { status: { not: RemittanceStatus.PENDING } } },
+            ],
+          },
         ],
       },
       include: {
         remittance: { select: { id: true, status: true } },
         shippingRemittance: { select: { id: true, status: true } },
+        expressReturnRemittance: { select: { id: true, status: true } },
         order: {
           select: {
             id: true,
@@ -361,6 +370,7 @@ export class CodService {
 
     let totalHoldingCod = new Prisma.Decimal(0);
     let totalHoldingShipping = new Prisma.Decimal(0);
+    let totalHoldingExpressReturn = new Prisma.Decimal(0);
 
     const holdingOrders = holdingPayments.map((p) => {
       const isHoldingCod =
@@ -373,6 +383,12 @@ export class CodService {
         p.shippingCollectedByDriverId === staff.id &&
         (!p.shippingRemittance || p.shippingRemittance.status !== RemittanceStatus.PENDING);
 
+      const isHoldingExpressReturn =
+        p.expressReturnCollectionStatus === CodCollectionStatus.COLLECTED &&
+        p.expressReturnCollectedByDriverId === staff.id &&
+        (!p.expressReturnRemittance ||
+          p.expressReturnRemittance.status !== RemittanceStatus.PENDING);
+
       const codAmount = isHoldingCod
         ? new Prisma.Decimal(p.actualCodCollected ?? p.finalCodAmount)
         : new Prisma.Decimal(0);
@@ -382,13 +398,20 @@ export class CodService {
               new Prisma.Decimal(p.finalShippingFee).plus(p.finalInsuranceFee)
           )
         : new Prisma.Decimal(0);
+      const expressReturnAmount = isHoldingExpressReturn
+        ? new Prisma.Decimal(
+            p.expressReturnShippingCollected ?? p.expressReturnShippingFee ?? 0
+          )
+        : new Prisma.Decimal(0);
 
       totalHoldingCod = totalHoldingCod.plus(codAmount);
-      totalHoldingShipping = totalHoldingShipping.plus(shippingAmount);
+      totalHoldingExpressReturn = totalHoldingExpressReturn.plus(expressReturnAmount);
+      totalHoldingShipping = totalHoldingShipping.plus(shippingAmount).plus(expressReturnAmount);
 
-      const holdingComponents: Array<'COD' | 'SHIPPING'> = [];
+      const holdingComponents: Array<'COD' | 'SHIPPING' | 'EXPRESS_RETURN'> = [];
       if (isHoldingCod) holdingComponents.push('COD');
       if (isHoldingShipping) holdingComponents.push('SHIPPING');
+      if (isHoldingExpressReturn) holdingComponents.push('EXPRESS_RETURN');
 
       return {
         orderId: p.orderId,
@@ -404,9 +427,14 @@ export class CodService {
         actualShippingCollected: p.actualShippingCollected,
         shippingCollectedAt: p.shippingCollectedAt,
         shippingCollectionNote: p.shippingCollectionNote,
+        expressReturnShippingFee: p.expressReturnShippingFee,
+        expressReturnShippingCollected: p.expressReturnShippingCollected,
+        expressReturnCollectedAt: p.expressReturnCollectedAt,
         codAmount,
-        shippingAmount,
-        totalAmount: codAmount.plus(shippingAmount),
+        shippingAmount: shippingAmount.plus(expressReturnAmount),
+        outboundShippingAmount: shippingAmount,
+        expressReturnAmount,
+        totalAmount: codAmount.plus(shippingAmount).plus(expressReturnAmount),
         holdingComponents,
         note: p.codCollectionNote || p.shippingCollectionNote || null,
       };
@@ -450,6 +478,7 @@ export class CodService {
       summary: {
         totalHoldingCod,
         totalHoldingShipping,
+        totalHoldingExpressReturn,
         totalHoldingAmount,
         holdingOrdersCount: holdingOrders.length,
         pendingRemittanceAmount,
@@ -504,7 +533,8 @@ export class CodService {
           const orderIdFilter =
             dto.orderIds && dto.orderIds.length > 0 ? { orderId: { in: dto.orderIds } } : {};
 
-          const [eligibleCodPayments, eligibleShippingPayments] = await Promise.all([
+          const [eligibleCodPayments, eligibleShippingPayments, eligibleExpressReturnPayments] =
+            await Promise.all([
             tx.orderPayment.findMany({
               where: {
                 ...orderIdFilter,
@@ -547,6 +577,18 @@ export class CodService {
               },
               include: { order: true },
             }),
+            tx.orderPayment.findMany({
+              where: {
+                ...orderIdFilter,
+                expressReturnCollectionStatus: CodCollectionStatus.COLLECTED,
+                expressReturnCollectedByDriverId: staff.id,
+                OR: [
+                  { expressReturnRemittanceId: null },
+                  { expressReturnRemittance: { status: { not: RemittanceStatus.PENDING } } },
+                ],
+              },
+              include: { order: true },
+            }),
           ]);
 
           const mergedByPaymentId = new Map<
@@ -555,8 +597,10 @@ export class CodService {
               payment: (typeof eligibleCodPayments)[number];
               includeCod: boolean;
               includeShipping: boolean;
+              includeExpressReturn: boolean;
               codAmount: Prisma.Decimal;
               shippingAmount: Prisma.Decimal;
+              expressReturnAmount: Prisma.Decimal;
             }
           >();
 
@@ -566,8 +610,10 @@ export class CodService {
               payment: p,
               includeCod: true,
               includeShipping: false,
+              includeExpressReturn: false,
               codAmount: codAmt,
               shippingAmount: new Prisma.Decimal(0),
+              expressReturnAmount: new Prisma.Decimal(0),
             });
           }
 
@@ -585,8 +631,31 @@ export class CodService {
                 payment: p,
                 includeCod: false,
                 includeShipping: true,
+                includeExpressReturn: false,
                 codAmount: new Prisma.Decimal(0),
                 shippingAmount: shipAmt,
+                expressReturnAmount: new Prisma.Decimal(0),
+              });
+            }
+          }
+
+          for (const p of eligibleExpressReturnPayments) {
+            const retAmt = new Prisma.Decimal(
+              p.expressReturnShippingCollected ?? p.expressReturnShippingFee ?? 0
+            );
+            const existing = mergedByPaymentId.get(p.id);
+            if (existing) {
+              existing.includeExpressReturn = true;
+              existing.expressReturnAmount = retAmt;
+            } else {
+              mergedByPaymentId.set(p.id, {
+                payment: p,
+                includeCod: false,
+                includeShipping: false,
+                includeExpressReturn: true,
+                codAmount: new Prisma.Decimal(0),
+                shippingAmount: new Prisma.Decimal(0),
+                expressReturnAmount: retAmt,
               });
             }
           }
@@ -607,15 +676,20 @@ export class CodService {
             }
           }
 
-          // 3.2. Tính tổng tiền expectedAmount bằng Prisma.Decimal (COD + Cước)
+          // 3.2. Tính tổng tiền expectedAmount bằng Prisma.Decimal (COD + Cước + Phí hoàn Hỏa tốc)
           let expectedAmount = new Prisma.Decimal(0);
           const codPaymentIds: string[] = [];
           const shippingPaymentIds: string[] = [];
+          const expressReturnPaymentIds: string[] = [];
 
           for (const entry of mergedEntries) {
             if (entry.includeCod) codPaymentIds.push(entry.payment.id);
             if (entry.includeShipping) shippingPaymentIds.push(entry.payment.id);
-            expectedAmount = expectedAmount.plus(entry.codAmount).plus(entry.shippingAmount);
+            if (entry.includeExpressReturn) expressReturnPaymentIds.push(entry.payment.id);
+            expectedAmount = expectedAmount
+              .plus(entry.codAmount)
+              .plus(entry.shippingAmount)
+              .plus(entry.expressReturnAmount);
           }
 
           // 3.3. Sinh mã phiếu nộp tiền NT-YYYYMMDD-xxx
@@ -680,13 +754,37 @@ export class CodService {
             }
           }
 
-          // 3.6. Tạo các bản ghi CodRemittanceItem lưu tách codAmount & shippingAmount (Rule 4)
+          if (expressReturnPaymentIds.length > 0) {
+            const retUpdateCount = await tx.orderPayment.updateMany({
+              where: {
+                id: { in: expressReturnPaymentIds },
+                expressReturnCollectionStatus: CodCollectionStatus.COLLECTED,
+                OR: [
+                  { expressReturnRemittanceId: null },
+                  { expressReturnRemittance: { status: { not: RemittanceStatus.PENDING } } },
+                ],
+              },
+              data: {
+                expressReturnRemittanceId: remittance.id,
+                version: { increment: 1 },
+              },
+            });
+
+            if (retUpdateCount.count !== expressReturnPaymentIds.length) {
+              throw new ConflictException(
+                'Xung đột nộp trùng đơn (Phí hoàn Hỏa tốc): Một hoặc nhiều đơn hàng đã được đưa vào phiếu nộp khác'
+              );
+            }
+          }
+
+          // 3.6. Tạo các bản ghi CodRemittanceItem lưu tách codAmount, shippingAmount & expressReturnAmount (Rule 4)
           const itemsData = mergedEntries.map((entry) => ({
             remittanceId: remittance.id,
             orderPaymentId: entry.payment.id,
-            amount: entry.codAmount.plus(entry.shippingAmount),
+            amount: entry.codAmount.plus(entry.shippingAmount).plus(entry.expressReturnAmount),
             codAmount: entry.codAmount,
             shippingAmount: entry.shippingAmount,
+            expressReturnAmount: entry.expressReturnAmount,
           }));
 
           await tx.codRemittanceItem.createMany({
@@ -949,6 +1047,9 @@ export class CodService {
             item.orderPayment.finalInsuranceFee ?? 0
           )
         : new Prisma.Decimal(0);
+      const expectedExpressReturnAmount = breakdown.includesExpressReturn
+        ? new Prisma.Decimal(item.orderPayment.expressReturnShippingFee ?? 0)
+        : new Prisma.Decimal(0);
 
       return {
         orderId: item.orderPayment.order.id,
@@ -959,11 +1060,14 @@ export class CodService {
         amount: breakdown.totalAmount,
         codAmount: breakdown.codAmount,
         shippingAmount: breakdown.shippingAmount,
+        expressReturnAmount: breakdown.expressReturnAmount,
         includesCod: breakdown.includesCod,
         includesShipping: breakdown.includesShipping,
+        includesExpressReturn: breakdown.includesExpressReturn,
         isLegacyItem: breakdown.isLegacyItem,
         expectedCodAmount,
         expectedShippingAmount,
+        expectedExpressReturnAmount,
         feePayer: item.orderPayment.feePayer,
         shippingPaymentTiming: item.orderPayment.shippingPaymentTiming,
         finalCodAmount: expectedCodAmount,
@@ -996,6 +1100,7 @@ export class CodService {
       expectedAmount: remittance.expectedAmount,
       codAmount: summary.codAmount,
       shippingAmount: summary.shippingAmount,
+      expressReturnAmount: summary.expressReturnAmount,
       ordersCount: orders.length,
       actualAmount: remittance.actualAmount,
       difference: remittance.difference,
@@ -1098,7 +1203,11 @@ export class CodService {
 
       const orderPayments = await tx.orderPayment.findMany({
         where: {
-          OR: [{ remittanceId: id }, { shippingRemittanceId: id }],
+          OR: [
+            { remittanceId: id },
+            { shippingRemittanceId: id },
+            { expressReturnRemittanceId: id },
+          ],
         },
       });
 
@@ -1117,6 +1226,9 @@ export class CodService {
         const hasShippingComponent = item
           ? op.shippingRemittanceId === id && breakdown.includesShipping
           : op.shippingRemittanceId === id;
+        const hasExpressReturnComponent = item
+          ? op.expressReturnRemittanceId === id && breakdown.includesExpressReturn
+          : op.expressReturnRemittanceId === id;
 
         const nextShippingPaid =
           hasShippingComponent || op.shippingPaymentStatus === PaymentStatus.PAID;
@@ -1125,6 +1237,12 @@ export class CodService {
           hasCodComponent ||
           finalCodAmt.lte(0) ||
           op.codCollectionStatus === CodCollectionStatus.REMITTED;
+        const expRetFeeAmt = new Prisma.Decimal(op.expressReturnShippingFee || 0);
+        const nextExpressReturnSettled =
+          hasExpressReturnComponent ||
+          expRetFeeAmt.lte(0) ||
+          op.expressReturnCollectionStatus === CodCollectionStatus.REMITTED ||
+          op.expressReturnCollectionStatus === CodCollectionStatus.NOT_APPLICABLE;
 
         const updatePayload: Prisma.OrderPaymentUpdateInput = {
           version: { increment: 1 },
@@ -1136,7 +1254,11 @@ export class CodService {
           updatePayload.shippingCollectionStatus = CodCollectionStatus.REMITTED;
           updatePayload.shippingPaymentStatus = PaymentStatus.PAID;
         }
-        if (nextShippingPaid && nextCodSettled) {
+        if (hasExpressReturnComponent) {
+          updatePayload.expressReturnCollectionStatus = CodCollectionStatus.REMITTED;
+          updatePayload.shippingPaymentStatus = PaymentStatus.PAID;
+        }
+        if (nextShippingPaid && nextCodSettled && nextExpressReturnSettled) {
           updatePayload.paymentStatus = PaymentStatus.PAID;
         }
 
@@ -1197,6 +1319,36 @@ export class CodService {
                 remittanceId: remittance.id,
                 remittanceCode: remittance.code,
                 component: 'SHIPPING',
+                confirmedByStaffId: staff?.id ?? null,
+                confirmedByUserId: user.id,
+              },
+            },
+          });
+        }
+
+        if (hasExpressReturnComponent) {
+          const retTransAmount = !breakdown.expressReturnAmount.isZero()
+            ? breakdown.expressReturnAmount
+            : new Prisma.Decimal(
+                op.expressReturnShippingCollected ?? op.expressReturnShippingFee ?? 0
+              );
+          await tx.paymentTransaction.create({
+            data: {
+              orderPaymentId: op.id,
+              gatewayProvider: GatewayProvider.CASH,
+              merchantTransCode: `${remittance.code}_EXPRET_${op.orderId.substring(0, 8)}`,
+              amount: retTransAmount,
+              shippingAmount: retTransAmount,
+              codAmount: new Prisma.Decimal(0),
+              currency: 'VND',
+              transactionType: TransactionType.PREPAY_SHIPPING,
+              transactionStatus: TransactionStatus.SUCCESS,
+              collectedByDriverId: remittance.shipperId,
+              paidAt: now,
+              providerMetadata: {
+                remittanceId: remittance.id,
+                remittanceCode: remittance.code,
+                component: 'EXPRESS_RETURN_SHIPPING',
                 confirmedByStaffId: staff?.id ?? null,
                 confirmedByUserId: user.id,
               },
@@ -1265,13 +1417,16 @@ export class CodService {
         throw new ConflictException('Phiếu nộp tiền không tồn tại hoặc đã được xử lý trước đó');
       }
 
-      // 7.2. Chỉ gỡ remittanceId / shippingRemittanceId khỏi các OrderPayment thực sự đang gắn với phiếu này
+      // 7.2. Chỉ gỡ remittanceId / shippingRemittanceId / expressReturnRemittanceId khỏi các OrderPayment thực sự đang gắn với phiếu này
       const items = await tx.codRemittanceItem.findMany({
         where: { remittanceId: id },
-        select: { orderPaymentId: true, shippingAmount: true },
+        select: { orderPaymentId: true, shippingAmount: true, expressReturnAmount: true },
       });
       const paymentIds = items.map((it) => it.orderPaymentId);
       const hasShippingItems = items.some((it: any) => Number(it.shippingAmount || 0) > 0);
+      const hasExpressReturnItems = items.some(
+        (it: any) => Number(it.expressReturnAmount || 0) > 0
+      );
 
       await tx.orderPayment.updateMany({
         where: {
@@ -1292,6 +1447,19 @@ export class CodService {
           },
           data: {
             shippingRemittanceId: null,
+            version: { increment: 1 },
+          },
+        });
+      }
+
+      if (hasExpressReturnItems) {
+        await tx.orderPayment.updateMany({
+          where: {
+            expressReturnRemittanceId: id,
+            ...(paymentIds.length > 0 ? { id: { in: paymentIds } } : {}),
+          },
+          data: {
+            expressReturnRemittanceId: null,
             version: { increment: 1 },
           },
         });
@@ -1358,6 +1526,11 @@ export class CodService {
             in: [CodCollectionStatus.COLLECTED, CodCollectionStatus.REMITTED],
           },
         },
+        {
+          expressReturnCollectionStatus: {
+            in: [CodCollectionStatus.COLLECTED, CodCollectionStatus.REMITTED],
+          },
+        },
         { codCollectionSource: CashCollectionSource.AUTO_FALLBACK },
         { shippingCollectionSource: CashCollectionSource.AUTO_FALLBACK },
       ],
@@ -1386,6 +1559,9 @@ export class CodService {
         shippingCollectedByDriver: {
           select: { id: true, fullName: true, employeeCode: true, phone: true },
         },
+        expressReturnCollectedByDriver: {
+          select: { id: true, fullName: true, employeeCode: true, phone: true },
+        },
         remittance: {
           include: {
             facility: {
@@ -1394,6 +1570,13 @@ export class CodService {
           },
         },
         shippingRemittance: {
+          include: {
+            facility: {
+              select: { id: true, facilityCode: true, facilityName: true },
+            },
+          },
+        },
+        expressReturnRemittance: {
           include: {
             facility: {
               select: { id: true, facilityCode: true, facilityName: true },
@@ -1620,6 +1803,49 @@ export class CodService {
             }
           } else if (p.shippingCollectionStatus === CodCollectionStatus.REMITTED) {
             sData.shippingRemittedAmount = sData.shippingRemittedAmount.plus(shipAmount);
+          }
+        }
+      }
+
+      // Tổng hợp riêng tiền mặt CƯỚC HOÀN HỎA TỐC (70%) nếu có thu
+      const hasExpressReturnCash =
+        p.expressReturnCollectionStatus === CodCollectionStatus.COLLECTED ||
+        p.expressReturnCollectionStatus === CodCollectionStatus.REMITTED;
+
+      if (hasExpressReturnCash) {
+        const retAmount = new Prisma.Decimal(
+          p.expressReturnShippingCollected ?? p.expressReturnShippingFee ?? 0
+        );
+        const isPendingRetRemit = Boolean(
+          p.expressReturnRemittance && p.expressReturnRemittance.status === RemittanceStatus.PENDING
+        );
+
+        if (p.expressReturnCollectionStatus === CodCollectionStatus.COLLECTED) {
+          if (isPendingRetRemit) {
+            totalShippingInRemittance = totalShippingInRemittance.plus(retAmount);
+          } else {
+            totalShippingHolding = totalShippingHolding.plus(retAmount);
+          }
+        } else if (p.expressReturnCollectionStatus === CodCollectionStatus.REMITTED) {
+          remittedShippingCash = remittedShippingCash.plus(retAmount);
+        }
+
+        const retDriver = p.expressReturnCollectedByDriver;
+        if (retDriver) {
+          const sData = CodService.ensureShipperReportEntry(shipperMap, retDriver);
+          if (!countedOrderDrivers.has(retDriver.id)) {
+            sData.ordersCount++;
+            countedOrderDrivers.add(retDriver.id);
+          }
+          if (p.expressReturnCollectionStatus === CodCollectionStatus.COLLECTED) {
+            if (isPendingRetRemit) {
+              sData.shippingInRemittanceAmount =
+                sData.shippingInRemittanceAmount.plus(retAmount);
+            } else {
+              sData.shippingHoldingAmount = sData.shippingHoldingAmount.plus(retAmount);
+            }
+          } else if (p.expressReturnCollectionStatus === CodCollectionStatus.REMITTED) {
+            sData.shippingRemittedAmount = sData.shippingRemittedAmount.plus(retAmount);
           }
         }
       }

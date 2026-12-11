@@ -263,7 +263,29 @@ export class TrackingGateway {
         }
       });
 
-      // 6. Listen for driver GPS updates
+      // 6. Listen for driver GPS updates (both active route & idle ON_DEMAND standby)
+      socket.on('driver:update_idle_location', async (data: {
+        latitude: number;
+        longitude: number;
+      }) => {
+        if (data?.latitude === undefined || data?.longitude === undefined) return;
+        const authUser: AuthenticatedSocketUser | null =
+          socket.data.user || (await authReadyPromise);
+        if (!authUser || disconnectState.disconnected) return;
+
+        try {
+          const ttlSec = 30 * 60;
+          const payload = JSON.stringify({
+            latitude: Number(data.latitude),
+            longitude: Number(data.longitude),
+            recordedAt: new Date().toISOString(),
+          });
+          await redis.set(`driver:user_location:${authUser.id}`, payload, { EX: ttlSec });
+        } catch (err) {
+          console.warn('[Socket] Failed to cache idle driver GPS:', err);
+        }
+      });
+
       socket.on('driver:update_location', async (data: {
         routeId: string;
         latitude: number;
@@ -282,6 +304,23 @@ export class TrackingGateway {
           accuracyMeters,
           isSimulated,
         } = data;
+
+        if (latitude !== undefined && longitude !== undefined) {
+          const authUser: AuthenticatedSocketUser | null = socket.data.user || null;
+          if (authUser?.id) {
+            redis
+              .set(
+                `driver:user_location:${authUser.id}`,
+                JSON.stringify({
+                  latitude: Number(latitude),
+                  longitude: Number(longitude),
+                  recordedAt: new Date().toISOString(),
+                }),
+                { EX: 30 * 60 }
+              )
+              .catch(() => {});
+          }
+        }
 
         if (!routeId || latitude === undefined || longitude === undefined) {
           console.warn('[Socket] Invalid location update received:', data);

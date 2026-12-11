@@ -116,6 +116,42 @@ function resolveStopOrder(stop: any): any {
   return stop?.shipment?.shipmentPackages?.[0]?.package?.order ?? null;
 }
 
+function resolveStopOrderId(stop: any): string | null {
+  const ord = resolveStopOrder(stop);
+  const oid = stop?.orderId || ord?.id;
+  return oid ? String(oid) : null;
+}
+
+export function extractDirectExpressOrderIds(stops: any[]): Set<string> {
+  const pickupIds = new Set<string>();
+  const directIds = new Set<string>();
+  for (const s of stops) {
+    if (isLastMilePickupStop(s)) {
+      const oid = resolveStopOrderId(s);
+      if (oid) pickupIds.add(oid);
+    }
+  }
+  if (pickupIds.size === 0) return directIds;
+  for (const s of stops) {
+    if (isLastMileDeliveryStop(s)) {
+      const oid = resolveStopOrderId(s);
+      if (oid && pickupIds.has(oid)) {
+        directIds.add(oid);
+      }
+    }
+  }
+  return directIds;
+}
+
+const DIRECT_EXPRESS_UNPICKED_STATUSES = new Set<string>([
+  'CREATED',
+  'READY_FOR_PICKUP',
+  'PICKUP_ASSIGNED',
+  'PICKING',
+  'PICK_FAILED',
+  'CANCELLED',
+]);
+
 export function extractActivePickupRoutes(rawRoutes: any[]): PickupHandoverRouteItem[] {
   if (!Array.isArray(rawRoutes)) return [];
 
@@ -126,10 +162,15 @@ export function extractActivePickupRoutes(rawRoutes: any[]): PickupHandoverRoute
     if (routeStatus !== 'IN_PROGRESS') continue;
     const stops = Array.isArray(route?.stops) ? route.stops : [];
     const driver = route?.driverVehicleAssignment?.driver;
+    const directExpressOrderIds = extractDirectExpressOrderIds(stops);
 
-    const pickupStops = stops.filter(isLastMilePickupStop);
-    if (pickupStops.length > 0) {
-      const items: PickupHandoverOrderItem[] = pickupStops.map((stop: any) => {
+    // Các điểm dừng PICKUP của đơn Hỏa tốc giao thẳng KHÔNG thuộc diện bàn giao nhập kho đầu gửi
+    const hubBoundPickupStops = stops.filter(
+      (s: any) => isLastMilePickupStop(s) && !directExpressOrderIds.has(resolveStopOrderId(s) || '')
+    );
+
+    if (hubBoundPickupStops.length > 0) {
+      const items: PickupHandoverOrderItem[] = hubBoundPickupStops.map((stop: any) => {
         const ord = resolveStopOrder(stop);
         return {
           stopId: String(stop.id || ''),
@@ -167,13 +208,31 @@ export function extractActivePickupRoutes(rawRoutes: any[]): PickupHandoverRoute
         handedOverOrders,
         pendingOrders,
         exemptOrders,
-        allStopsRaw: pickupStops,
+        allStopsRaw: hubBoundPickupStops,
       });
       continue;
     }
 
     const deliveryStops = stops.filter(isLastMileDeliveryStop);
     if (deliveryStops.length > 0) {
+      const unpickedExpressIds = new Set<string>();
+      if (directExpressOrderIds.size > 0) {
+        for (const s of stops) {
+          if (!isLastMilePickupStop(s)) continue;
+          const oid = resolveStopOrderId(s);
+          if (!oid || !directExpressOrderIds.has(oid)) continue;
+          const pStopStatus = String(s.status || '').toUpperCase();
+          const pOrderStatus = String(resolveStopOrder(s)?.status || '').toUpperCase();
+          if (
+            pStopStatus === 'FAILED' ||
+            (pStopStatus === 'SKIPPED' && DIRECT_EXPRESS_UNPICKED_STATUSES.has(pOrderStatus)) ||
+            pOrderStatus === 'PICK_FAILED'
+          ) {
+            unpickedExpressIds.add(oid);
+          }
+        }
+      }
+
       const items: PickupHandoverOrderItem[] = deliveryStops.map((stop: any) => {
         const ord = resolveStopOrder(stop);
         return {
@@ -190,7 +249,20 @@ export function extractActivePickupRoutes(rawRoutes: any[]): PickupHandoverRoute
         isDeliveryReturnCompletedItem(item);
 
       const isDeliveryReturnRequired = (item: PickupHandoverOrderItem) => {
-        if (item.status === 'DELIVERED' || item.status === 'COMPLETED' || item.status === 'CANCELLED') {
+        if (
+          item.status === 'DELIVERED' ||
+          item.status === 'COMPLETED' ||
+          item.status === 'CANCELLED'
+        ) {
+          return false;
+        }
+        // Miễn hoàn kho với đơn Hỏa tốc chưa từng được lấy ở điểm gửi
+        if (
+          directExpressOrderIds.has(item.orderId) &&
+          (unpickedExpressIds.has(item.orderId) ||
+            item.status === 'PICK_FAILED' ||
+            (item.stopStatus === 'SKIPPED' && DIRECT_EXPRESS_UNPICKED_STATUSES.has(item.status)))
+        ) {
           return false;
         }
         return (

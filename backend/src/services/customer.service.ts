@@ -2,7 +2,10 @@ import bcrypt from 'bcryptjs';
 import { prisma } from '../config/prisma';
 import { CreateCustomerDto, UpdateCustomerDto, CreateAddressDto, UpdateAddressDto } from '../dtos/customer.dto';
 import { BadRequestException, NotFoundException } from '../middlewares/error.middleware';
-import { resolveAddressDetails } from '../utils/address-resolver';
+import {
+  prepareAddAddressData,
+  prepareUpdateAddressData,
+} from '../utils/customer-address-book.util';
 import { rabbitMQService } from './rabbitmq.service';
 
 export class CustomerService {
@@ -288,22 +291,11 @@ export class CustomerService {
       throw new NotFoundException('Không tìm thấy thông tin khách hàng');
     }
 
-    const resolved = await resolveAddressDetails(dto);
-    const formattedAddress = `${dto.addressLine1}, ${resolved.ward}, ${resolved.province}, ${dto.country || 'Vietnam'}`;
-
-    const finalAddressLine1 = dto.addressLine2
-      ? `${dto.addressLine2.trim()}, ${dto.addressLine1.trim()}`
-      : dto.addressLine1;
+    const addressData = await prepareAddAddressData(dto);
 
     return await prisma.$transaction(async (tx) => {
       const address = await tx.address.create({
-        data: {
-          addressLine1: finalAddressLine1,
-          country: dto.country || 'Vietnam',
-          latitude: dto.latitude,
-          longitude: dto.longitude,
-          wardCode: resolved.wardCode,
-        },
+        data: addressData,
       });
 
       if (dto.isDefault) {
@@ -323,7 +315,15 @@ export class CustomerService {
           contactPhone: dto.contactPhone || null,
         },
         include: {
-          address: true,
+          address: {
+            include: {
+              wardRelation: {
+                include: {
+                  province: true,
+                },
+              },
+            },
+          },
         },
       });
     });
@@ -370,33 +370,47 @@ export class CustomerService {
           addressId,
         },
       },
+      include: {
+        address: {
+          include: {
+            wardRelation: {
+              include: {
+                province: true,
+              },
+            },
+          },
+        },
+      },
     });
 
     if (!customerAddress) {
       throw new NotFoundException('Không tìm thấy địa chỉ của khách hàng');
     }
 
-    const resolved = await resolveAddressDetails({
-      addressLine1: dto.addressLine1 || '',
-      ward: dto.ward || '',
-      province: dto.province || '',
-      country: dto.country,
-    });
-    const formattedAddress = `${dto.addressLine1 || ''}, ${resolved.ward}, ${resolved.province}, ${dto.country || 'Vietnam'}`;
-
-    const finalAddressLine1 = dto.addressLine1 !== undefined
-      ? (dto.addressLine2 ? `${dto.addressLine2.trim()}, ${dto.addressLine1.trim()}` : dto.addressLine1)
-      : undefined;
+    const existingAddr = customerAddress.address;
+    const addressUpdateData = await prepareUpdateAddressData(
+      {
+        addressLine1: existingAddr.addressLine1,
+        wardCode: existingAddr.wardCode,
+        country: existingAddr.country,
+        wardName: existingAddr.wardRelation?.fullName || existingAddr.wardRelation?.name || '',
+        provinceName:
+          existingAddr.wardRelation?.province?.fullName ||
+          existingAddr.wardRelation?.province?.name ||
+          '',
+      },
+      dto
+    );
 
     return await prisma.$transaction(async (tx) => {
-      const address = await tx.address.update({
+      await tx.address.update({
         where: { id: addressId },
         data: {
-          addressLine1: finalAddressLine1,
-          country: dto.country !== undefined ? dto.country : undefined,
-          latitude: dto.latitude !== undefined ? dto.latitude : undefined,
-          longitude: dto.longitude !== undefined ? dto.longitude : undefined,
-          wardCode: resolved.wardCode,
+          addressLine1: addressUpdateData.addressLine1,
+          country: addressUpdateData.country,
+          latitude: addressUpdateData.latitude,
+          longitude: addressUpdateData.longitude,
+          ...(addressUpdateData.wardCode !== undefined ? { wardCode: addressUpdateData.wardCode } : {}),
         },
       });
 
@@ -421,7 +435,15 @@ export class CustomerService {
           contactPhone: dto.contactPhone !== undefined ? dto.contactPhone : undefined,
         },
         include: {
-          address: true,
+          address: {
+            include: {
+              wardRelation: {
+                include: {
+                  province: true,
+                },
+              },
+            },
+          },
         },
       });
 

@@ -49,6 +49,12 @@ router.post(
   routingController.devReset
 );
 
+router.post(
+  '/dispatch-express/:orderId',
+  requireRoles(['ADMIN', 'STAFF']),
+  routingController.dispatchExpress
+);
+
 /**
  * @openapi
  * /routes:
@@ -126,6 +132,12 @@ router.post(
   '/:id/incident-stop',
   requireRoles(['ADMIN', 'STAFF', 'SHIPPER', 'DRIVER', 'LINEHAUL_TRANSFER']),
   routingController.incidentStopRoute
+);
+
+router.post(
+  '/:id/express-handoff-scan',
+  requireRoles(['ADMIN', 'STAFF', 'SHIPPER', 'DRIVER']),
+  routingController.expressHandoffScan
 );
 
 router.post(

@@ -40,7 +40,8 @@ async function parseAddressToDto(rawAddress: string): Promise<{
 
   // Cố gắng tìm ward chuẩn trong cơ sở dữ liệu
   const cleanWard = ward.replace(/^(phường|xã|thị trấn|p\.|x\.)\s+/i, '').trim();
-  const wardRecord = await prisma.ward.findFirst({
+  const noUnitWard = cleanWard.replace(/\s+[a-z0-9]$/i, '').trim();
+  let wardRecord = await prisma.ward.findFirst({
     where: {
       OR: [
         { fullName: { contains: cleanWard, mode: 'insensitive' } },
@@ -49,6 +50,17 @@ async function parseAddressToDto(rawAddress: string): Promise<{
     },
     include: { province: true },
   });
+  if (!wardRecord && noUnitWard && noUnitWard !== cleanWard) {
+    wardRecord = await prisma.ward.findFirst({
+      where: {
+        OR: [
+          { fullName: { contains: noUnitWard, mode: 'insensitive' } },
+          { name: { contains: noUnitWard, mode: 'insensitive' } },
+        ],
+      },
+      include: { province: true },
+    });
+  }
 
   if (wardRecord) {
     ward = wardRecord.fullName || wardRecord.name;
@@ -358,7 +370,8 @@ export function resolveChatbotScheduledPickup(
   pickupDateOption?: string | null,
   pickupShiftOption?: string | null,
   pickupType: 'PICKUP' | 'DROP_OFF' = 'PICKUP',
-  now: Date = new Date()
+  now: Date = new Date(),
+  serviceCode: string = 'STANDARD'
 ): {
   scheduledPickupAt: string | null;
   scheduledPickupLabel: string | null;
@@ -369,6 +382,15 @@ export function resolveChatbotScheduledPickup(
     return {
       scheduledPickupAt: null,
       scheduledPickupLabel: null,
+      pickupDateOption: null,
+      pickupShiftOption: null,
+    };
+  }
+
+  if (String(serviceCode || '').trim().toUpperCase() === 'EXPRESS') {
+    return {
+      scheduledPickupAt: now.toISOString(),
+      scheduledPickupLabel: 'Lấy ngay khi xác nhận (Hỏa tốc 2h — không theo ca)',
       pickupDateOption: null,
       pickupShiftOption: null,
     };
@@ -471,7 +493,9 @@ export async function createDraftOrder(
     const pickupSchedule = resolveChatbotScheduledPickup(
       args?.pickupDateOption,
       args?.pickupShiftOption,
-      pickupType
+      pickupType,
+      new Date(),
+      serviceCode
     );
 
     const codAmount = Number(args?.codAmount) || 0;
@@ -489,6 +513,36 @@ export async function createDraftOrder(
     const isFragile = rawFragile || storageType === 'FRAGILE';
     const feePayer = args?.feePayer === 'RECEIVER' ? 'RECEIVER' : 'SENDER';
     const feePayerText = feePayer === 'RECEIVER' ? 'Người nhận trả cước' : 'Người gửi trả cước';
+
+    if (weightKg <= 0 || isNaN(weightKg)) {
+      return {
+        success: false,
+        message: 'Khối lượng hàng hóa phải lớn hơn 0 kg.',
+      };
+    }
+
+    if (serviceCode === 'EXPRESS') {
+      if (pickupType === 'DROP_OFF') {
+        return {
+          success: false,
+          message:
+            'Dịch vụ Giao hàng Hỏa tốc 2h (Point-to-Point) chỉ hỗ trợ Shipper đến lấy tận nơi (PICKUP), không áp dụng tự mang ra bưu cục (DROP_OFF). Quý khách vui lòng chọn lấy tận nơi hoặc chuyển sang gói Giao hàng Tiêu chuẩn / Tiết kiệm.',
+        };
+      }
+      if (weightKg > 30) {
+        return {
+          success: false,
+          message: `Dịch vụ Giao hàng Hỏa tốc 2h vận chuyển bằng xe máy chuyên dụng chỉ hỗ trợ tổng khối lượng tối đa 30 kg (hiện tại: ${weightKg} kg). Quý khách vui lòng giảm khối lượng hoặc chuyển sang gói Giao hàng Tiêu chuẩn / Tiết kiệm.`,
+        };
+      }
+      if (storageType === 'FROZEN') {
+        return {
+          success: false,
+          message:
+            'Dịch vụ Giao hàng Hỏa tốc 2h bằng xe máy không hỗ trợ hàng Đông lạnh (FROZEN) do cần xe tải lạnh chuyên dụng. Quý khách vui lòng chọn gói Vận chuyển Đông lạnh (COLD_CHAIN).',
+        };
+      }
+    }
 
     if (!receiverName || !receiverPhone || !deliveryAddress) {
       return {
@@ -563,28 +617,94 @@ export async function createDraftOrder(
         success: false,
         missingField: 'pickupAddressText',
         message:
-          'Tài khoản của Quý khách chưa có địa chỉ lấy hàng mặc định trong hồ sơ. Quý khách vui lòng cung cấp địa chỉ lấy hàng (số nhà, tên đường, phường/xã, tỉnh/thành) hoặc báo em nếu muốn chuyển sang hình thức Gửi tại bưu cục nhé!',
+          serviceCode === 'EXPRESS'
+            ? 'Tài khoản của Quý khách chưa có địa chỉ lấy hàng mặc định trong hồ sơ. Với gói Giao hàng Hỏa tốc 2h (chỉ hỗ trợ lấy tận nơi), Quý khách vui lòng cung cấp địa chỉ lấy hàng (số nhà, tên đường, phường/xã, tỉnh/thành) để em kiểm tra khoảng cách và tạo đơn ngay nhé!'
+            : 'Tài khoản của Quý khách chưa có địa chỉ lấy hàng mặc định trong hồ sơ. Quý khách vui lòng cung cấp địa chỉ lấy hàng (số nhà, tên đường, phường/xã, tỉnh/thành) hoặc báo em nếu muốn chuyển sang hình thức Gửi tại bưu cục nhé!',
       };
     }
 
     const senderName = args?.senderName?.trim() || customer?.fullName || customer?.user?.username || 'Khách hàng Velocity';
     const senderPhone = args?.senderPhone?.trim() || customer?.phone || '0900000000';
 
-    // Geocode địa chỉ giao hàng để có tọa độ GPS ban đầu phục vụ bản đồ
+    // Geocode điểm lấy hàng và điểm giao hàng để tính khoảng cách thực tế + tọa độ chính xác
+    let pickupLatitude: number | undefined = undefined;
+    let pickupLongitude: number | undefined = undefined;
+    if (
+      !customPickupText &&
+      defaultCustAddr &&
+      Number.isFinite(defaultCustAddr.latitude) &&
+      Number.isFinite(defaultCustAddr.longitude)
+    ) {
+      pickupLatitude = parseFloat(Number(defaultCustAddr.latitude).toFixed(6));
+      pickupLongitude = parseFloat(Number(defaultCustAddr.longitude).toFixed(6));
+    } else if (pickupAddressText) {
+      try {
+        const geocodedPickup = await geocodingService.geocode(pickupAddressText);
+        if (
+          geocodedPickup &&
+          Number.isFinite(geocodedPickup.latitude) &&
+          Number.isFinite(geocodedPickup.longitude)
+        ) {
+          pickupLatitude = parseFloat(Number(geocodedPickup.latitude).toFixed(6));
+          pickupLongitude = parseFloat(Number(geocodedPickup.longitude).toFixed(6));
+        }
+      } catch (geoErr) {
+        console.warn('[createDraftOrder] Lỗi Geocoding pickupAddressText:', geoErr);
+      }
+    }
+
     let deliveryLatitude = 10.8231;
     let deliveryLongitude = 106.6297;
+    let hasRealDeliveryCoords = false;
     try {
       const geocoded = await geocodingService.geocode(deliveryAddress);
-      if (geocoded && geocoded.latitude && geocoded.longitude) {
-        deliveryLatitude = parseFloat(geocoded.latitude.toFixed(6));
-        deliveryLongitude = parseFloat(geocoded.longitude.toFixed(6));
+      if (geocoded && Number.isFinite(geocoded.latitude) && Number.isFinite(geocoded.longitude)) {
+        deliveryLatitude = parseFloat(Number(geocoded.latitude).toFixed(6));
+        deliveryLongitude = parseFloat(Number(geocoded.longitude).toFixed(6));
+        hasRealDeliveryCoords = true;
       }
     } catch (geoErr) {
       console.warn('[createDraftOrder] Lỗi Geocoding deliveryAddress:', geoErr);
     }
 
-    // Tính cước dự kiến với khoảng cách mặc định 10km nội thành
-    const priceResult = await pricingService.calculatePrice(serviceCode, 10, weightKg, isFragile, codAmount);
+    const hasBothCoords =
+      pickupLatitude !== undefined && pickupLongitude !== undefined && hasRealDeliveryCoords;
+    const rawDistanceKm = hasBothCoords
+      ? geocodingService.calculateDistance(
+          pickupLatitude!,
+          pickupLongitude!,
+          deliveryLatitude,
+          deliveryLongitude
+        )
+      : 10;
+    const distanceKm = rawDistanceKm > 0 ? parseFloat(rawDistanceKm.toFixed(2)) : 1;
+
+    if (serviceCode === 'EXPRESS' && hasBothCoords && distanceKm > 20) {
+      return {
+        success: false,
+        message: `Dịch vụ Giao hàng Hỏa tốc 2h chỉ hỗ trợ phạm vi bán kính tối đa 20 km. Khoảng cách ước tính từ "${pickupAddressText}" đến "${deliveryAddress}" là khoảng ${distanceKm.toFixed(1)} km (vượt quá giới hạn 20 km). Quý khách vui lòng chuyển sang gói Giao hàng Tiêu chuẩn hoặc Giao hàng Tiết kiệm nhé!`,
+      };
+    }
+
+    const pickupCoords = hasBothCoords
+      ? { lat: pickupLatitude!, lng: pickupLongitude! }
+      : undefined;
+    const deliveryCoords = hasBothCoords
+      ? { lat: deliveryLatitude, lng: deliveryLongitude }
+      : undefined;
+
+    // Tính cước dự kiến theo khoảng cách thực tế (fallback 10km nếu thiếu tọa độ)
+    const priceResult = await pricingService.calculatePrice(
+      serviceCode,
+      distanceKm,
+      weightKg,
+      isFragile,
+      codAmount,
+      undefined,
+      undefined,
+      pickupCoords,
+      deliveryCoords
+    );
 
     const shippingFee = priceResult.shippingFee;
     const insuranceFee = priceResult.insuranceFee;
@@ -602,6 +722,9 @@ export async function createDraftOrder(
         deliveryAddress,
         deliveryLatitude,
         deliveryLongitude,
+        pickupLatitude,
+        pickupLongitude,
+        distanceKm,
         weightKg,
         serviceCode,
         serviceName,
@@ -634,7 +757,8 @@ export async function createDraftOrder(
     const pickupScheduleText = pickupSchedule.scheduledPickupLabel
       ? `\n- Lịch hẹn lấy hàng: **${pickupSchedule.scheduledPickupLabel}**`
       : '';
-    const feeText = `\n- Cước phí vận chuyển dự kiến: **${totalShippingFee.toLocaleString('vi-VN')} ₫** (${priceResult.formattedDeliveryEta})`;
+    const distanceNote = hasBothCoords ? ` • Quãng đường ~${distanceKm.toFixed(1)} km` : '';
+    const feeText = `\n- Cước phí vận chuyển dự kiến: **${totalShippingFee.toLocaleString('vi-VN')} ₫** (${priceResult.formattedDeliveryEta}${distanceNote})`;
     const totalText = codAmount > 0
       ? `\n- **Tổng số tiền thu khi giao hàng (Tổng chi phí đơn)**: **${totalOrderAmount.toLocaleString('vi-VN')} ₫** (gồm tiền COD và cước vận chuyển)`
       : `\n- **Tổng chi phí đơn**: **${totalShippingFee.toLocaleString('vi-VN')} ₫**`;
@@ -653,6 +777,9 @@ export async function createDraftOrder(
         deliveryAddress,
         deliveryLatitude,
         deliveryLongitude,
+        pickupLatitude,
+        pickupLongitude,
+        distanceKm,
         weightKg,
         serviceCode,
         serviceName,
@@ -684,6 +811,9 @@ export async function createDraftOrder(
         deliveryAddress,
         deliveryLatitude,
         deliveryLongitude,
+        pickupLatitude,
+        pickupLongitude,
+        distanceKm,
         weightKg,
         serviceCode,
         serviceName,
@@ -898,6 +1028,8 @@ export async function executeConfirmedAction(
           ward: parsedPickup.ward,
           province: parsedPickup.province,
           wardCode: parsedPickup.wardCode,
+          latitude: details.pickupLatitude ? Number(details.pickupLatitude) : undefined,
+          longitude: details.pickupLongitude ? Number(details.pickupLongitude) : undefined,
           country: 'Vietnam',
         };
       }
@@ -961,10 +1093,13 @@ export async function executeConfirmedAction(
 
       // 4. Tạo đơn hàng qua OrderService
       const newOrder = await orderService.createOrder(userId, ['CUSTOMER'], createOrderDto);
+      const isExpress = String(details.serviceCode || '').toUpperCase() === 'EXPRESS';
 
       return {
         success: true,
-        message: `Đơn hàng ${newOrder.orderCode} đã được tạo thành công trên hệ thống Velocity! Tài xế sẽ đến lấy hàng theo lịch trình.`,
+        message: isExpress
+          ? `Đơn hàng Hỏa tốc ${newOrder.orderCode} đã được tạo thành công trên hệ thống Velocity! Hệ thống sẽ điều phối tài xế đến lấy hàng ngay khi đơn sẵn sàng.`
+          : `Đơn hàng ${newOrder.orderCode} đã được tạo thành công trên hệ thống Velocity! Tài xế sẽ đến lấy hàng theo lịch trình.`,
         data: {
           orderId: newOrder.id,
           orderCode: newOrder.orderCode,

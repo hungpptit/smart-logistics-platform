@@ -28,7 +28,8 @@ import {
   RotateCcw,
   Banknote,
   Clock,
-  Pencil
+  Pencil,
+  Zap
 } from 'lucide-react';
 
 interface PackageItem {
@@ -126,6 +127,24 @@ interface Order {
   payment: OrderPayment;
   statusHistory?: OrderStatusHistory[];
   routeChecklist?: RouteChecklistStep[];
+  activeExpressDriver?: {
+    driverId?: string | null;
+    driverName: string;
+    driverPhone?: string | null;
+    vehiclePlate?: string | null;
+    routeCode?: string | null;
+    routeStatus?: string | null;
+    isReturnToSenderStop?: boolean;
+  } | null;
+  expressReturnFeeBreakdown?: {
+    outboundShippingTotal: number;
+    expressReturnShippingFee: number;
+    isOutboundShippingSettledOrCollected: boolean;
+    isExpressReturnSettledOrCollected: boolean;
+    outboundUnpaidToCollect: number;
+    expressReturnUnpaidToCollect: number;
+    totalReturnCashToCollect: number;
+  } | null;
   originFacility?: {
     id: string;
     facilityCode: string;
@@ -679,6 +698,63 @@ export const OrderTab: React.FC = () => {
         }
       }
     });
+  };
+
+  const handleDispatchExpressOrder = async (order: Order, ignorePreviousRejections = false) => {
+    if (!token) return;
+    setActionLoading(true);
+    try {
+      const response = await fetch(`${CONFIG.API_BASE_URL}/routes/dispatch-express/${order.id}`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          forceExtendRadius: true,
+          ignorePreviousRejections,
+        }),
+      });
+      const data = await response.json();
+      if (response.ok && data.success) {
+        showAlert(
+          'ĐIỀU PHỐI HỎA TỐC THÀNH CÔNG',
+          data.message || `Đã gán tài xế Hỏa tốc cho đơn ${order.orderCode}.`,
+          'success'
+        );
+        if (selectedOrder?.id === order.id) {
+          fetchOrderDetail(order.id);
+        }
+        fetchOrders(currentPage);
+      } else if (data?.data?.allDriversRejected && !ignorePreviousRejections) {
+        setConfirmDialog({
+          isOpen: true,
+          type: 'warning',
+          title: 'TẤT CẢ TÀI XẾ ĐÃ TỪ CHỐI ĐƠN NÀY',
+          message:
+            (data.message ||
+              `Tất cả tài xế Hỏa tốc đang trực tuyến đều đã từ chối nhận đơn ${order.orderCode} trước đó.`) +
+            ' Bạn có muốn ép gửi lại yêu cầu điều phối cho cả các tài xế đã từ chối không?',
+          confirmText: 'Gửi lại cho tất cả tài xế',
+          cancelText: 'Đóng',
+          onConfirm: () => {
+            setConfirmDialog((prev) => ({ ...prev, isOpen: false }));
+            void handleDispatchExpressOrder(order, true);
+          },
+        });
+      } else {
+        showAlert(
+          'CHƯA THỂ ĐIỀU PHỐI',
+          data.message || 'Hiện chưa tìm thấy tài xế Hỏa tốc (ON_DEMAND) khả dụng.',
+          'error'
+        );
+      }
+    } catch (err) {
+      console.error(err);
+      showAlert('LỖI KẾT NỐI', 'Không thể kết nối máy chủ khi điều phối Hỏa tốc.', 'error');
+    } finally {
+      setActionLoading(false);
+    }
   };
 
   const handleTransitionRecoveryStatus = (
@@ -1475,7 +1551,37 @@ export const OrderTab: React.FC = () => {
                 )}
 
                 {/* Delivery Failed / Returning Recovery & Refund Summary Banner */}
-                {(selectedOrder.status === 'DELIVERY_FAILED' ||
+                {selectedOrder.service?.serviceCode === 'EXPRESS' &&
+                (selectedOrder.status === 'DELIVERY_FAILED' ||
+                  selectedOrder.status === 'RETURNING' ||
+                  selectedOrder.status === 'RETURNED') ? (
+                  <div className="rounded-lg p-3 border bg-purple-50 border-purple-300 text-purple-950 flex flex-col gap-1.5">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <span className="font-extrabold text-[11px] uppercase tracking-wide flex items-center gap-1.5">
+                        <RotateCcw size={14} />
+                        <span>
+                          {selectedOrder.status === 'RETURNED'
+                            ? 'HỎA TỐC 2H — ĐÃ HOÀN TRẢ TRỰC TIẾP NGƯỜI GỬI'
+                            : 'HỎA TỐC 2H — ĐANG HOÀN TRẢ TRỰC TIẾP NGƯỜI GỬI'}
+                        </span>
+                      </span>
+                      {selectedOrder.expressReturnFeeBreakdown && (
+                        <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-white border border-purple-200">
+                          Phí hoàn 70%: {formatPrice(selectedOrder.expressReturnFeeBreakdown.expressReturnShippingFee)}
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-[11px] leading-relaxed text-purple-900">
+                      Đơn Hỏa tốc không quay về kho hay giao lại 3 lần như đơn thường. Shipper chạy thẳng về trả tận tay Người gửi
+                      {selectedOrder.expressReturnFeeBreakdown &&
+                      selectedOrder.expressReturnFeeBreakdown.outboundUnpaidToCollect > 0
+                        ? ` và thu từ Người gửi: ${formatPrice(selectedOrder.expressReturnFeeBreakdown.outboundUnpaidToCollect)} (100% cước chiều đi) + ${formatPrice(selectedOrder.expressReturnFeeBreakdown.expressReturnShippingFee)} (70% cước hoàn).`
+                        : selectedOrder.expressReturnFeeBreakdown
+                          ? ` và thu thêm ${formatPrice(selectedOrder.expressReturnFeeBreakdown.expressReturnShippingFee)} (70% cước hoàn về).`
+                          : '.'}
+                    </p>
+                  </div>
+                ) : (selectedOrder.status === 'DELIVERY_FAILED' ||
                   selectedOrder.status === 'RETURNING' ||
                   selectedOrder.status === 'RETURNED' ||
                   selectedOrder.hasSuccessfulRefund) && (
@@ -1544,7 +1650,54 @@ export const OrderTab: React.FC = () => {
                 </div>
 
                 {/* Pickup Schedule / Actual Pickup Time */}
-                {(selectedOrder.pickupType === 'PICKUP' || selectedOrder.scheduledPickupAt) && (() => {
+                {selectedOrder.service?.serviceCode === 'EXPRESS' ? (
+                  <div className="rounded-lg px-3.5 py-2.5 border bg-emerald-50/80 border-emerald-200 flex flex-col gap-1.5">
+                    <div className="flex items-center gap-2">
+                      <Zap size={14} className="shrink-0 text-emerald-600" />
+                      <div>
+                        <span className="text-[10px] font-bold uppercase tracking-wider block text-emerald-800">
+                          HỎA TỐC 2H — ĐIỀU PHỐI TỨC THỜI (POINT-TO-POINT)
+                        </span>
+                        <span className="font-bold text-[#161D25] text-xs">
+                          {selectedOrder.status === 'READY_FOR_PICKUP'
+                            ? 'Đang tìm tài xế Hỏa tốc gần nhất để lấy & giao thẳng'
+                            : selectedOrder.status === 'CREATED'
+                              ? 'Bấm Sẵn sàng lấy hàng để hệ thống điều phối tài xế ngay'
+                              : 'Lấy tận nơi và giao thẳng tới người nhận (không qua ca kho)'}
+                        </span>
+                      </div>
+                    </div>
+                    {selectedOrder.activeExpressDriver ? (
+                      <div className="mt-1 pt-1.5 border-t border-emerald-200/80 pl-5 text-xs text-emerald-950 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                        <span className="font-bold text-emerald-800">Tài xế phụ trách:</span>
+                        <span className="font-extrabold">
+                          {selectedOrder.activeExpressDriver.driverName}
+                        </span>
+                        {selectedOrder.activeExpressDriver.driverPhone && (
+                          <span className="text-emerald-900">
+                            ({selectedOrder.activeExpressDriver.driverPhone})
+                          </span>
+                        )}
+                        {selectedOrder.activeExpressDriver.vehiclePlate && (
+                          <span className="px-1.5 py-0.5 rounded bg-white border border-emerald-300 text-[10px] font-bold font-mono text-emerald-900">
+                            {selectedOrder.activeExpressDriver.vehiclePlate}
+                          </span>
+                        )}
+                        {selectedOrder.activeExpressDriver.routeCode && (
+                          <span className="text-[10px] font-mono text-emerald-700">
+                            • Chuyến {selectedOrder.activeExpressDriver.routeCode}
+                          </span>
+                        )}
+                      </div>
+                    ) : (
+                      selectedOrder.status === 'READY_FOR_PICKUP' && (
+                        <div className="mt-0.5 pl-5 text-[11px] text-amber-800 font-semibold">
+                          Chưa có tài xế nào nhận chuyến — đơn đang ở hàng chờ Sẵn sàng lấy hàng.
+                        </div>
+                      )
+                    )}
+                  </div>
+                ) : (selectedOrder.pickupType === 'PICKUP' || selectedOrder.scheduledPickupAt) && (() => {
                   const histories = selectedOrder.statusHistory || [];
                   const pickedUpEvent = histories.find((h) => h.status === 'PICKED_UP');
                   const hasPickFailedHistory = histories.some((h) => h.status === 'PICK_FAILED');
@@ -1816,6 +1969,12 @@ export const OrderTab: React.FC = () => {
 
               {/* Dispatcher Recovery & Manual Refund Actions for DELIVERY_FAILED / RETURNING / RETURNED (Physical Facility Lock) */}
               {isAdminOrStaff &&
+                !(
+                  selectedOrder.service?.serviceCode === 'EXPRESS' &&
+                  (selectedOrder.status === 'DELIVERY_FAILED' ||
+                    selectedOrder.status === 'RETURNING' ||
+                    selectedOrder.status === 'RETURNED')
+                ) &&
                 (selectedOrder.status === 'DELIVERY_FAILED' ||
                   selectedOrder.status === 'RETURNING' ||
                   selectedOrder.status === 'RETURNED' ||
@@ -1891,6 +2050,22 @@ export const OrderTab: React.FC = () => {
                         <span>Hoàn cước thủ công ({formatPrice(selectedOrder.refundableShippingAmount ?? 0)})</span>
                       </button>
                     )}
+                  </div>
+                )}
+
+              {/* Express On-Demand Re-Dispatch Button for Staff/Admin */}
+              {isAdminOrStaff &&
+                selectedOrder.service?.serviceCode === 'EXPRESS' &&
+                selectedOrder.status === 'READY_FOR_PICKUP' && (
+                  <div className="p-4 border-t border-emerald-200 bg-emerald-50/80 flex flex-wrap gap-2 shrink-0">
+                    <button
+                      onClick={() => handleDispatchExpressOrder(selectedOrder)}
+                      disabled={actionLoading}
+                      className="flex-1 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs py-2.5 px-4 rounded-lg flex items-center justify-center gap-2 shadow-sm transition-all cursor-pointer uppercase tracking-wider disabled:opacity-50"
+                    >
+                      <Zap size={16} />
+                      <span>Điều phối tài xế Hỏa tốc ngay</span>
+                    </button>
                   </div>
                 )}
             </>

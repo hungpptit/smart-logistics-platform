@@ -1,5 +1,16 @@
 import 'dart:math';
 
+const String kExpressReturnStopPrefix = '[HOÀN TRẢ NGƯỜI GỬI]';
+const String kExpressHandoffStopPrefix = '[NHẬN BÀN GIAO TÀI XẾ]';
+
+bool isExpressReturnAddressSnapshot(String? snapshot) {
+  return (snapshot ?? '').trim().startsWith(kExpressReturnStopPrefix);
+}
+
+bool isExpressHandoffAddressSnapshot(String? snapshot) {
+  return (snapshot ?? '').trim().startsWith(kExpressHandoffStopPrefix);
+}
+
 class DriverStopPaymentBreakdown {
   final String feePayer;
   final String? shippingPaymentTiming;
@@ -19,6 +30,11 @@ class DriverStopPaymentBreakdown {
   final bool isPickupOnlineSettled;
   final bool requiresDeliveryCollection;
   final bool isDeliveryOnlineSettled;
+  final bool isExpressReturnToSenderStop;
+  final bool isExpressDriverHandoffStop;
+  final double expressReturnShippingFee;
+  final double outboundUnpaidAtReturn;
+  final double totalExpressReturnToCollect;
 
   const DriverStopPaymentBreakdown({
     required this.feePayer,
@@ -39,6 +55,11 @@ class DriverStopPaymentBreakdown {
     required this.isPickupOnlineSettled,
     required this.requiresDeliveryCollection,
     required this.isDeliveryOnlineSettled,
+    this.isExpressReturnToSenderStop = false,
+    this.isExpressDriverHandoffStop = false,
+    this.expressReturnShippingFee = 0.0,
+    this.outboundUnpaidAtReturn = 0.0,
+    this.totalExpressReturnToCollect = 0.0,
   });
 }
 
@@ -123,6 +144,98 @@ DriverStopPaymentBreakdown resolveDriverStopPayment({
       (shippingPaymentStatus == 'PAID' ||
           shippingCollectionStatus == 'REMITTED') &&
       pickupShippingToCollect == 0;
+
+  final String addressSnap = (stop?['addressSnapshot'] ??
+          stop?['address'] ??
+          stop?['addressLine1'] ??
+          '')
+      .toString();
+  final String serviceCode =
+      (firstOrder?['service']?['serviceCode'] ?? stop?['serviceCode'] ?? '')
+          .toString()
+          .trim()
+          .toUpperCase();
+  final bool isExpressDriverHandoffStop =
+      stopType.toUpperCase() == 'PICKUP' &&
+      stop?['facilityId'] == null &&
+      isExpressHandoffAddressSnapshot(addressSnap);
+
+  if (isExpressDriverHandoffStop) {
+    return DriverStopPaymentBreakdown(
+      feePayer: feePayer,
+      shippingPaymentTiming: shippingPaymentTiming,
+      shippingPaymentStatus: shippingPaymentStatus,
+      codCollectionStatus: codCollectionStatus,
+      shippingCollectionStatus: shippingCollectionStatus,
+      codAmount: 0.0,
+      shippingFee: shippingFee.toDouble(),
+      isReceiverPayFee: isReceiverPayFee,
+      pickupShippingToCollect: 0.0,
+      deliveryCodToCollect: 0.0,
+      deliveryShippingToCollect: 0.0,
+      totalDeliveryToCollect: 0.0,
+      totalToCollect: 0.0,
+      requiresPickupCashCollection: false,
+      isUnpaidPrepaidPlanA: false,
+      isPickupOnlineSettled: false,
+      requiresDeliveryCollection: false,
+      isDeliveryOnlineSettled: false,
+      isExpressReturnToSenderStop: false,
+      isExpressDriverHandoffStop: true,
+    );
+  }
+
+  final bool isExpressReturnToSenderStop =
+      stopType.toUpperCase() == 'DELIVERY' &&
+      stop?['facilityId'] == null &&
+      isExpressReturnAddressSnapshot(addressSnap) &&
+      (serviceCode.isEmpty || serviceCode == 'EXPRESS');
+
+  if (isExpressReturnToSenderStop) {
+    final double baseShip =
+        double.tryParse(paymentInfo?['finalShippingFee']?.toString() ?? '') ??
+            shippingFee.toDouble();
+    final double storedRet =
+        double.tryParse(paymentInfo?['expressReturnShippingFee']?.toString() ?? '0') ?? 0.0;
+    final double retFee =
+        storedRet > 0 ? storedRet.roundToDouble() : (baseShip * 0.7).roundToDouble();
+    final String retStatus =
+        (paymentInfo?['expressReturnCollectionStatus'] ?? 'PENDING_COLLECTION')
+            .toString()
+            .trim()
+            .toUpperCase();
+    final bool isRetSettled =
+        retFee <= 0 || retStatus == 'COLLECTED' || retStatus == 'REMITTED';
+
+    final double outboundUnpaid = isShippingSettledOrCollected ? 0.0 : shippingFee.toDouble();
+    final double retUnpaid = isRetSettled ? 0.0 : retFee;
+    final double totalReturnCash = enableDriverCashCollection ? (outboundUnpaid + retUnpaid) : 0.0;
+
+    return DriverStopPaymentBreakdown(
+      feePayer: 'SENDER',
+      shippingPaymentTiming: shippingPaymentTiming,
+      shippingPaymentStatus: shippingPaymentStatus,
+      codCollectionStatus: codCollectionStatus,
+      shippingCollectionStatus: shippingCollectionStatus,
+      codAmount: 0.0,
+      shippingFee: shippingFee.toDouble(),
+      isReceiverPayFee: false,
+      pickupShippingToCollect: 0.0,
+      deliveryCodToCollect: 0.0,
+      deliveryShippingToCollect: 0.0,
+      totalDeliveryToCollect: 0.0,
+      totalToCollect: totalReturnCash,
+      requiresPickupCashCollection: false,
+      isUnpaidPrepaidPlanA: false,
+      isPickupOnlineSettled: false,
+      requiresDeliveryCollection: false,
+      isDeliveryOnlineSettled: false,
+      isExpressReturnToSenderStop: true,
+      expressReturnShippingFee: retUnpaid,
+      outboundUnpaidAtReturn: outboundUnpaid,
+      totalExpressReturnToCollect: totalReturnCash,
+    );
+  }
 
   // --- DELIVERY ---
   final bool hasCod = codAmount > 0;

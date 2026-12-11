@@ -4,7 +4,6 @@ import {
   QrCode,
   CheckCircle2,
   Building2,
-  Layers,
   RefreshCw,
   History,
   Truck,
@@ -20,6 +19,8 @@ import {
   X,
   ChevronDown,
   ChevronRight,
+  ArrowRight,
+  MapPin,
 } from 'lucide-react';
 import { CONFIG } from '../../../../config';
 import {
@@ -37,6 +38,10 @@ interface ScanHistoryItem {
   orderCount?: number;
   scannedAt: string;
   message: string;
+  vehiclePlate?: string;
+  driverName?: string;
+  originFacilityName?: string;
+  destinationFacilityName?: string;
 }
 
 interface ShipmentLoadSummaryData {
@@ -45,6 +50,16 @@ interface ShipmentLoadSummaryData {
   status: string;
   routeId: string | null;
   routeCode: string | null;
+  originFacility?: {
+    id: string;
+    facilityCode: string;
+    facilityName: string;
+  } | null;
+  destinationFacility?: {
+    id: string;
+    facilityCode: string;
+    facilityName: string;
+  } | null;
   vehicle: {
     id: string;
     vehicleCode: string;
@@ -53,6 +68,12 @@ interface ShipmentLoadSummaryData {
     maxVolumeM3: number | null;
     isRefrigerated: boolean;
     vehicleTypeName: string | null;
+  } | null;
+  driver: {
+    id: string;
+    employeeCode: string;
+    fullName: string;
+    phone: string;
   } | null;
   toteCount: number;
   totes: Array<{
@@ -117,6 +138,21 @@ const BLOCK_ERROR_TITLES: Record<string, string> = {
   OVERVOLUME: 'Thùng xe đã hết chỗ',
   TOTE_NOT_SEALED: 'Sọt đang mở',
   TOTE_ALREADY_LOADED: 'Sọt đã bốc lên xe',
+  INVALID_LINEHAUL_SCAN_CODE: 'Không phải mã chuyến xe tải',
+  WRONG_FACILITY_NOT_IN_ROUTE: 'Chuyến xe không đi qua kho này',
+  WRONG_MODE_USE_DISPATCH: 'Nhầm sang tab Nhập kho',
+  WRONG_MODE_USE_INBOUND: 'Nhầm sang tab Xuất kho',
+  ALREADY_IN_TRANSIT: 'Chuyến xe đã xuất bến',
+  ALREADY_AT_HUB: 'Chuyến xe đang ở kho',
+  ALREADY_AT_DESTINATION: 'Chuyến xe đã nhập kho đích',
+  ALREADY_ARRIVED_AT_HUB: 'Chuyến xe đã nhập kho',
+  SHIPMENT_ALREADY_FINISHED: 'Chuyến xe đã kết thúc',
+};
+
+const isLinehaulShipmentOrRouteCode = (raw: string): boolean => {
+  const clean = raw.trim().toUpperCase();
+  const isUuid = /^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$/i.test(clean);
+  return isUuid || clean.startsWith('SHP-') || clean.startsWith('RT-');
 };
 
 const SHIPMENT_STATUS_LABELS: Record<string, string> = {
@@ -131,7 +167,7 @@ const SHIPMENT_STATUS_LABELS: Record<string, string> = {
 export const ToteScanTab: React.FC = () => {
   const [scanCode, setScanCode] = useState('');
   const [loading, setLoading] = useState(false);
-  const [activeTab, setActiveTab] = useState<'AT_HUB' | 'ARRIVED_DEST_FACILITY' | 'IN_TRANSIT'>('IN_TRANSIT');
+  const [activeTab, setActiveTab] = useState<'AT_HUB' | 'IN_TRANSIT'>('IN_TRANSIT');
   const [error, setError] = useState<string | null>(null);
   const [errorCode, setErrorCode] = useState<string | null>(null);
   const [errorDetails, setErrorDetails] = useState<string | null>(null);
@@ -231,7 +267,15 @@ export const ToteScanTab: React.FC = () => {
 
   const fetchShipmentLoadSummary = useCallback(async (idOrCode: string) => {
     const clean = idOrCode.trim();
-    if (!clean || clean.toUpperCase().startsWith('ORD-')) return null;
+    if (!clean) return null;
+    if (!isLinehaulShipmentOrRouteCode(clean)) {
+      setErrorCode('INVALID_LINEHAUL_SCAN_CODE');
+      setError(
+        'Màn hình Nhập / Xuất kho chỉ nhận mã chuyến xe hoặc mã tuyến trung chuyển (SHP-LH-... / RT-LH-...).'
+      );
+      setErrorDetails('Thao tác quét đơn hàng lẻ (ORD-...) hoặc mã sọt vui lòng thực hiện ở tab Phân loại kho.');
+      return null;
+    }
 
     setLoadSummaryLoading(true);
     try {
@@ -267,12 +311,18 @@ export const ToteScanTab: React.FC = () => {
   const lastScanTimeRef = useRef<number>(0);
   const lastSubmittedCodeRef = useRef<string>('');
   const lastSubmittedTimeRef = useRef<number>(0);
+  const [lastAttemptedCode, setLastAttemptedCode] = useState<string>('');
 
   const performScanSubmission = useCallback(
-    async (codeToSubmit: string, confirmUnderloadOverride?: boolean) => {
+    async (
+      codeToSubmit: string,
+      confirmUnderloadOverride?: boolean,
+      tabOverride?: 'AT_HUB' | 'IN_TRANSIT'
+    ) => {
+      const targetMode = tabOverride ?? activeTab;
       const cleanCode = codeToSubmit.trim();
       if (!cleanCode) {
-        setError('Vui lòng quét hoặc nhập mã chuyến xe hoặc mã sọt.');
+        setError('Vui lòng quét hoặc nhập mã chuyến xe hoặc mã tuyến trung chuyển.');
         setErrorCode(null);
         setErrorDetails(null);
         return;
@@ -281,6 +331,7 @@ export const ToteScanTab: React.FC = () => {
       const now = Date.now();
       if (
         confirmUnderloadOverride === undefined &&
+        !tabOverride &&
         cleanCode === lastSubmittedCodeRef.current &&
         now - lastSubmittedTimeRef.current < 4000
       ) {
@@ -288,6 +339,7 @@ export const ToteScanTab: React.FC = () => {
       }
       lastSubmittedCodeRef.current = cleanCode;
       lastSubmittedTimeRef.current = now;
+      setLastAttemptedCode(cleanCode);
 
       setLoading(true);
       setError(null);
@@ -299,64 +351,29 @@ export const ToteScanTab: React.FC = () => {
       setShowDispatchWarnings(false);
 
       try {
+        if (!isLinehaulShipmentOrRouteCode(cleanCode)) {
+          lastSubmittedCodeRef.current = '';
+          setErrorCode('INVALID_LINEHAUL_SCAN_CODE');
+          setError(
+            'Màn hình Nhập / Xuất kho chỉ dùng cho mã chuyến xe hoặc mã tuyến trung chuyển (SHP-LH-... / RT-LH-...).'
+          );
+          setErrorDetails(
+            'Thao tác quét đơn hàng lẻ (ORD-...) hoặc quét mã sọt vui lòng thực hiện ở tab Phân loại kho.'
+          );
+          return;
+        }
+
         const token = localStorage.getItem('token');
         const headers = {
           'Content-Type': 'application/json',
           ...(token ? { Authorization: `Bearer ${token}` } : {}),
         };
 
-        const isOrder = cleanCode.toUpperCase().startsWith('ORD-');
-
-        if (isOrder) {
-          const targetStatus =
-            activeTab === 'ARRIVED_DEST_FACILITY' ? 'ARRIVED_DEST_FACILITY' : 'ARRIVED_ORIGIN_FACILITY';
-          const response = await fetch(`${CONFIG.API_BASE_URL}/orders/${encodeURIComponent(cleanCode)}/status`, {
-            method: 'PUT',
-            headers,
-            body: JSON.stringify({
-              status: targetStatus,
-              reason: `Nhân viên quét mã bưu kiện xác nhận nhập kho (${targetStatus})`,
-            }),
-          });
-
-          const res = await response.json().catch(() => ({}));
-
-          if (response.ok && res.success) {
-            setSuccessMsg(`Đã nhập kho đơn ${cleanCode}.`);
-            setLastScannedResult({
-              code: cleanCode,
-              type: 'ORDER',
-              status: targetStatus,
-              statusLabel: 'Đã lưu kho',
-              details: res.data,
-            });
-            setScanHistory((prev) => [
-              {
-                id: Date.now().toString(),
-                code: cleanCode,
-                type: 'ORDER',
-                status: targetStatus,
-                orderCount: 1,
-                scannedAt: new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }),
-                message: `Đã nhập kho đơn ${cleanCode}`,
-              },
-              ...prev.filter((i) => i.code !== cleanCode),
-            ]);
-            setScanCode('');
-            fetchScanHistory();
-          } else {
-            setErrorCode(res.errorCode || null);
-            setError(res.message || WAREHOUSE_UNKNOWN_ERROR_MSG);
-            setErrorDetails(res.details || null);
-          }
-          return;
-        }
-
-        const targetShipmentStatus = activeTab === 'IN_TRANSIT' ? 'IN_TRANSIT' : 'AT_HUB';
+        const targetShipmentStatus = targetMode === 'IN_TRANSIT' ? 'IN_TRANSIT' : 'AT_HUB';
         // Web Kho ALWAYS sends explicit `confirmUnderload` when dispatching IN_TRANSIT (false first, true after user confirms 409 modal)
         const requestBody: Record<string, any> = {
           status: targetShipmentStatus,
-          notes: `Nhân viên kho quét ${cleanCode} xác nhận ${activeTab === 'IN_TRANSIT' ? 'xuất bến' : 'nhập kho'}`,
+          notes: `Nhân viên kho quét ${cleanCode} xác nhận ${targetMode === 'IN_TRANSIT' ? 'xuất bến' : 'nhập kho'}`,
         };
         if (targetShipmentStatus === 'IN_TRANSIT') {
           requestBody.confirmUnderload = confirmUnderloadOverride === true;
@@ -392,10 +409,11 @@ export const ToteScanTab: React.FC = () => {
 
         if (response.ok && res.success) {
           setPendingUnderloadConfirm(null);
-          if (res.data?.loadSummary) {
-            setLoadSummary(res.data.loadSummary);
+          let resolvedSummary: ShipmentLoadSummaryData | null = res.data?.loadSummary || null;
+          if (resolvedSummary) {
+            setLoadSummary(resolvedSummary);
           } else {
-            fetchShipmentLoadSummary(res.data?.id || cleanCode);
+            resolvedSummary = await fetchShipmentLoadSummary(res.data?.id || cleanCode);
           }
 
           const shipCode = res.data?.shipmentCode || cleanCode;
@@ -404,7 +422,7 @@ export const ToteScanTab: React.FC = () => {
           setShowDispatchWarnings(false);
 
           setSuccessMsg(
-            activeTab === 'IN_TRANSIT'
+            targetMode === 'IN_TRANSIT'
               ? res.message || `Đã xuất bến chuyến ${shipCode}.`
               : `Đã nhập kho chuyến ${shipCode}.`
           );
@@ -412,7 +430,7 @@ export const ToteScanTab: React.FC = () => {
             code: shipCode,
             type: 'SHIPMENT',
             status: targetShipmentStatus,
-            statusLabel: activeTab === 'IN_TRANSIT' ? 'Đang vận chuyển' : 'Đã về kho',
+            statusLabel: targetMode === 'IN_TRANSIT' ? 'Đang vận chuyển' : 'Đã về kho',
             details: res.data,
           });
 
@@ -420,7 +438,7 @@ export const ToteScanTab: React.FC = () => {
             res.data?.shipmentPackages?.length ||
             res.data?.packages?.length ||
             res.data?.packageCount ||
-            res.data?.loadSummary?.toteCount ||
+            resolvedSummary?.toteCount ||
             1;
           setScanHistory((prev) => [
             {
@@ -430,19 +448,25 @@ export const ToteScanTab: React.FC = () => {
               status: targetShipmentStatus,
               orderCount: pkgCount,
               scannedAt: new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }),
-              message: activeTab === 'IN_TRANSIT' ? `Đã xuất bến chuyến ${shipCode}` : `Đã nhập kho chuyến ${shipCode}`,
+              message: targetMode === 'IN_TRANSIT' ? `Đã xuất bến chuyến ${shipCode}` : `Đã nhập kho chuyến ${shipCode}`,
+              vehiclePlate: resolvedSummary?.vehicle?.plateNumber,
+              driverName: resolvedSummary?.driver?.fullName,
+              originFacilityName: resolvedSummary?.originFacility?.facilityName,
+              destinationFacilityName: resolvedSummary?.destinationFacility?.facilityName,
             },
             ...prev.filter((i) => i.code !== shipCode),
           ]);
           setScanCode('');
         } else {
+          lastSubmittedCodeRef.current = '';
           setErrorCode(res.errorCode || null);
           setError(res.message || WAREHOUSE_UNKNOWN_ERROR_MSG);
           setErrorDetails(res.details || null);
-          // Refresh load summary so staff sees exact blocking reason visually
+          // Refresh load summary so staff sees exact route/truck info visually
           fetchShipmentLoadSummary(cleanCode);
         }
       } catch {
+        lastSubmittedCodeRef.current = '';
         setErrorCode(null);
         setErrorDetails(null);
         setError(WAREHOUSE_CONNECTION_ERROR_MSG);
@@ -450,7 +474,7 @@ export const ToteScanTab: React.FC = () => {
         setLoading(false);
       }
     },
-    [activeTab, fetchScanHistory, fetchShipmentLoadSummary]
+    [activeTab, fetchShipmentLoadSummary]
   );
 
   // Automatic Continuous Camera Barcode & QR Detector Engine
@@ -720,6 +744,18 @@ export const ToteScanTab: React.FC = () => {
               <span className="text-xs font-bold text-slate-500 uppercase tracking-wider mr-1">Chế độ:</span>
               <button
                 type="button"
+                onClick={() => setActiveTab('AT_HUB')}
+                className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition flex items-center gap-1.5 cursor-pointer ${
+                  activeTab === 'AT_HUB'
+                    ? 'bg-emerald-50 text-emerald-800 border border-emerald-300 shadow-xs'
+                    : 'text-slate-600 hover:bg-slate-50'
+                }`}
+              >
+                <Building2 size={14} />
+                Nhập kho
+              </button>
+              <button
+                type="button"
                 onClick={() => setActiveTab('IN_TRANSIT')}
                 className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition flex items-center gap-1.5 cursor-pointer ${
                   activeTab === 'IN_TRANSIT'
@@ -728,38 +764,14 @@ export const ToteScanTab: React.FC = () => {
                 }`}
               >
                 <Truck size={14} />
-                Xuất kho trung chuyển
-              </button>
-              <button
-                type="button"
-                onClick={() => setActiveTab('AT_HUB')}
-                className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition flex items-center gap-1.5 cursor-pointer ${
-                  activeTab === 'AT_HUB'
-                    ? 'bg-red-50 text-[#bc0100] border border-red-200 shadow-xs'
-                    : 'text-slate-600 hover:bg-slate-50'
-                }`}
-              >
-                <Building2 size={14} />
-                Nhập kho gốc
-              </button>
-              <button
-                type="button"
-                onClick={() => setActiveTab('ARRIVED_DEST_FACILITY')}
-                className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition flex items-center gap-1.5 cursor-pointer ${
-                  activeTab === 'ARRIVED_DEST_FACILITY'
-                    ? 'bg-blue-50 text-blue-700 border border-blue-200 shadow-xs'
-                    : 'text-slate-600 hover:bg-slate-50'
-                }`}
-              >
-                <Layers size={14} />
-                Nhập kho đích
+                Xuất kho
               </button>
             </div>
 
             {/* Input Form */}
             <form onSubmit={handleScanSubmit} className="space-y-3">
               <label className="block text-xs font-bold text-slate-700 uppercase">
-                Quét hoặc nhập mã chuyến xe / mã sọt:
+                Quét hoặc nhập mã chuyến xe trung chuyển (SHP-LH-... / RT-LH-...):
               </label>
               <div className="flex flex-col sm:flex-row gap-2.5">
                 <div className="relative flex-1">
@@ -789,10 +801,14 @@ export const ToteScanTab: React.FC = () => {
                 <button
                   type="submit"
                   disabled={loading || !scanCode.trim()}
-                  className="px-5 py-3 bg-[#bc0100] hover:bg-red-700 disabled:opacity-50 text-white rounded-xl text-xs font-black transition shadow flex items-center justify-center gap-2 cursor-pointer shrink-0"
+                  className={`px-5 py-3 disabled:opacity-50 text-white rounded-xl text-xs font-black transition shadow flex items-center justify-center gap-2 cursor-pointer shrink-0 ${
+                    activeTab === 'IN_TRANSIT'
+                      ? 'bg-[#bc0100] hover:bg-red-700'
+                      : 'bg-emerald-600 hover:bg-emerald-700'
+                  }`}
                 >
                   {loading ? <RefreshCw size={14} className="animate-spin" /> : <CheckCircle2 size={14} />}
-                  {activeTab === 'IN_TRANSIT' ? 'XUẤT CHUYẾN XE' : 'XÁC NHẬN NHẬP KHO'}
+                  {activeTab === 'IN_TRANSIT' ? 'XÁC NHẬN XUẤT KHO' : 'XÁC NHẬN NHẬP KHO'}
                 </button>
               </div>
             </form>
@@ -809,6 +825,35 @@ export const ToteScanTab: React.FC = () => {
                   </span>
                 </div>
                 <p className="font-semibold leading-relaxed">{error}</p>
+                {(errorCode === 'WRONG_MODE_USE_DISPATCH' || errorCode === 'WRONG_MODE_USE_INBOUND') &&
+                  lastAttemptedCode && (
+                    <div className="pt-1">
+                      <button
+                        type="button"
+                        disabled={loading}
+                        onClick={() => {
+                          const targetTab: 'IN_TRANSIT' | 'AT_HUB' =
+                            errorCode === 'WRONG_MODE_USE_DISPATCH' ? 'IN_TRANSIT' : 'AT_HUB';
+                          setActiveTab(targetTab);
+                          setScanCode(lastAttemptedCode);
+                          lastSubmittedCodeRef.current = '';
+                          performScanSubmission(lastAttemptedCode, undefined, targetTab);
+                        }}
+                        className={`px-3.5 py-2 rounded-lg text-xs font-extrabold text-white shadow-xs transition flex items-center gap-1.5 cursor-pointer ${
+                          errorCode === 'WRONG_MODE_USE_DISPATCH'
+                            ? 'bg-[#bc0100] hover:bg-red-700'
+                            : 'bg-emerald-600 hover:bg-emerald-700'
+                        }`}
+                      >
+                        {errorCode === 'WRONG_MODE_USE_DISPATCH' ? <Truck size={14} /> : <Building2 size={14} />}
+                        <span>
+                          {errorCode === 'WRONG_MODE_USE_DISPATCH'
+                            ? 'Chuyển sang tab Xuất kho & Thực hiện'
+                            : 'Chuyển sang tab Nhập kho & Thực hiện'}
+                        </span>
+                      </button>
+                    </div>
+                  )}
                 {errorDetails && (
                   <div className="pt-1">
                     <button
@@ -900,6 +945,13 @@ export const ToteScanTab: React.FC = () => {
                       <p className="text-[11px] text-slate-400 mt-0.5">
                         {loadSummary.toteCount} sọt trên xe ·{' '}
                         {SHIPMENT_STATUS_LABELS[loadSummary.status] || 'Đang xử lý'}
+                        {loadSummary.driver && (
+                          <>
+                            {' · '}Tài xế:{' '}
+                            <span className="text-slate-200 font-bold">{loadSummary.driver.fullName}</span>
+                            {loadSummary.driver.phone ? ` (${loadSummary.driver.phone})` : ''}
+                          </>
+                        )}
                       </p>
                     </div>
                   </div>
@@ -913,6 +965,27 @@ export const ToteScanTab: React.FC = () => {
                     Cập nhật
                   </button>
                 </div>
+
+                {/* Shipment Origin -> Destination Strip */}
+                {(loadSummary.originFacility || loadSummary.destinationFacility) && (
+                  <div className="px-3.5 py-2.5 rounded-xl bg-slate-950/70 border border-slate-800 flex flex-wrap items-center gap-2 text-xs">
+                    <span className="inline-flex items-center gap-1 text-slate-400 font-bold uppercase text-[10px]">
+                      <MapPin size={12} className="text-amber-400 shrink-0" />
+                      {activeTab === 'IN_TRANSIT' ? 'Tuyến xuất kho:' : 'Từ kho tới:'}
+                    </span>
+                    <span className="font-bold text-slate-200">
+                      {loadSummary.originFacility?.facilityName || 'Kho xuất phát'}
+                    </span>
+                    <ArrowRight size={13} className="text-amber-400 shrink-0" />
+                    <span
+                      className={`font-extrabold ${
+                        activeTab === 'IN_TRANSIT' ? 'text-amber-300' : 'text-emerald-300'
+                      }`}
+                    >
+                      {loadSummary.destinationFacility?.facilityName || 'Bưu cục đích'}
+                    </span>
+                  </div>
+                )}
 
                 {/* Weight & Volume Progress Bars */}
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -1142,6 +1215,22 @@ export const ToteScanTab: React.FC = () => {
                       <span className="text-[10px] font-semibold text-slate-400">{item.scannedAt}</span>
                     </div>
                     <p className="text-[11px] text-slate-600 line-clamp-1">{item.message}</p>
+                    {(item.vehiclePlate || item.driverName || item.originFacilityName || item.destinationFacilityName) && (
+                      <div className="text-[10px] text-slate-500 space-y-0.5 pt-0.5">
+                        {(item.vehiclePlate || item.driverName) && (
+                          <div className="truncate font-semibold text-slate-700">
+                            {item.vehiclePlate ? `Xe ${item.vehiclePlate}` : ''}
+                            {item.vehiclePlate && item.driverName ? ' · ' : ''}
+                            {item.driverName || ''}
+                          </div>
+                        )}
+                        {(item.originFacilityName || item.destinationFacilityName) && (
+                          <div className="truncate">
+                            {item.originFacilityName || 'Kho nguồn'} → {item.destinationFacilityName || 'Kho đích'}
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </button>
                 ))}
               </div>

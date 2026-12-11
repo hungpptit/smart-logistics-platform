@@ -76,13 +76,25 @@ export const AddressFormFields: React.FC<AddressFormFieldsProps> = ({
   // Resolve provinceCode from provinceName if provinceCode is empty but provinceName exists
   useEffect(() => {
     if (!provinceCode && provinceName && provinces.length > 0) {
-      const matched = provinces.find(
-        (p) =>
-          p.fullName?.toLowerCase() === provinceName.toLowerCase() ||
-          p.name?.toLowerCase() === provinceName.toLowerCase() ||
-          provinceName.toLowerCase().includes(p.name?.toLowerCase()) ||
-          provinceName.toLowerCase().includes(p.fullName?.toLowerCase())
-      );
+      const normalizeProv = (s: string) =>
+        s
+          .toLowerCase()
+          .replace(/\btp\.?\s*hcm\b|\bhcm\b/g, 'hồ chí minh')
+          .replace(/^(thành phố|tỉnh|tp\.?)\s+/i, '')
+          .trim();
+      const target = normalizeProv(provinceName);
+      const matched =
+        provinces.find(
+          (p) =>
+            normalizeProv(p.fullName || '') === target ||
+            normalizeProv(p.name || '') === target
+        ) ||
+        [...provinces]
+          .sort((a, b) => (b.name?.length || 0) - (a.name?.length || 0))
+          .find((p) => {
+            const pNorm = normalizeProv(p.name || '');
+            return pNorm.length >= 2 && target.includes(pNorm);
+          });
       if (matched) {
         onChange({
           province: matched.fullName || matched.name,
@@ -125,13 +137,28 @@ export const AddressFormFields: React.FC<AddressFormFieldsProps> = ({
     if (provinceCode && wards.length > 0) {
       const currentWardMatched = wards.find((w) => w.code === wardCode);
       if (!currentWardMatched && wardName) {
-        const matchedW = wards.find(
-          (w) =>
-            w.fullName?.toLowerCase() === wardName.toLowerCase() ||
-            w.name?.toLowerCase() === wardName.toLowerCase() ||
-            wardName.toLowerCase().includes(w.name?.toLowerCase()) ||
-            wardName.toLowerCase().includes(w.fullName?.toLowerCase())
-        );
+        const cleanWard = (s: string) =>
+          s
+            .toLowerCase()
+            .replace(/^(phường|xã|thị trấn|p\.|x\.)\s+/i, '')
+            .trim();
+        const rawTarget = cleanWard(wardName);
+        const withoutTrailingUnit = rawTarget.replace(/\s+[a-z0-9]$/i, '').trim();
+        const matchedW =
+          wards.find(
+            (w) =>
+              w.fullName?.toLowerCase() === wardName.toLowerCase() ||
+              cleanWard(w.name || '') === rawTarget
+          ) ||
+          (withoutTrailingUnit !== rawTarget
+            ? wards.find((w) => cleanWard(w.name || '') === withoutTrailingUnit)
+            : undefined) ||
+          [...wards]
+            .sort((a, b) => (b.name?.length || 0) - (a.name?.length || 0))
+            .find((w) => {
+              const wClean = cleanWard(w.name || '');
+              return wClean.length >= 3 && rawTarget.includes(wClean);
+            });
         if (matchedW) {
           const currentProvince = provinces.find((p) => p.code === provinceCode)?.fullName || provinceName || '';
           onChange({

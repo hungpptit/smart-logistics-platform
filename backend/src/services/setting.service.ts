@@ -22,6 +22,7 @@ const WAREHOUSE_RATIO_01_10_KEYS = new Set([
   'CRATE_FILL_RATIO_NORMAL',
   'TRUCK_MIN_LOAD_RATIO',
   'TRUCK_BULKY_VOLUME_RATIO',
+  'EXPRESS_RETURN_FEE_RATE',
 ]);
 const WAREHOUSE_RATIO_05_10_KEYS = new Set(['CRATE_AUTO_SEAL_RATIO']);
 const POSITIVE_SETTING_KEYS = new Set([
@@ -43,6 +44,8 @@ const POSITIVE_SETTING_KEYS = new Set([
   'CRATE_MAX_WEIGHT_KG',
   'CRATE_TARE_WEIGHT_KG',
   'FROZEN_CRATE_MAX_OPEN_MINUTES',
+  'EXPRESS_INCIDENT_WAIT_MINUTES',
+  'EXPRESS_INCIDENT_SEARCH_RADIUS_KM',
 ]);
 
 const CRATE_OUTER_INNER_PAIRS: ReadonlyArray<{
@@ -70,6 +73,47 @@ export class SettingService {
 
     const parsed = parseInt(setting.settingValue, 10);
     return Number.isNaN(parsed) || parsed <= 0 ? 10 : parsed;
+  }
+
+  /**
+   * Đọc cấu hình xử lý sự cố Hỏa tốc (EXPRESS):
+   * - waitMinutes: thời gian chờ tìm tài xế B (mặc định 5 phút)
+   * - searchRadiusKm: bán kính tìm tài xế B (mặc định 8 km)
+   * - returnFeeRate: tỷ lệ phí hoàn (mặc định 0.7 = 70%)
+   */
+  public async getExpressIncidentConfig(): Promise<{
+    waitMinutes: number;
+    searchRadiusKm: number;
+    returnFeeRate: number;
+  }> {
+    try {
+      const rows = await prisma.systemSetting.findMany({
+        where: {
+          settingKey: {
+            in: [
+              'EXPRESS_INCIDENT_WAIT_MINUTES',
+              'EXPRESS_INCIDENT_SEARCH_RADIUS_KM',
+              'EXPRESS_RETURN_FEE_RATE',
+            ],
+          },
+          isActive: true,
+        },
+        select: { settingKey: true, settingValue: true },
+      });
+
+      const map = new Map(rows.map((r) => [r.settingKey, r.settingValue]));
+      const rawWait = Number(map.get('EXPRESS_INCIDENT_WAIT_MINUTES'));
+      const rawRadius = Number(map.get('EXPRESS_INCIDENT_SEARCH_RADIUS_KM'));
+      const rawRate = Number(map.get('EXPRESS_RETURN_FEE_RATE'));
+
+      return {
+        waitMinutes: Number.isFinite(rawWait) && rawWait > 0 ? rawWait : 5,
+        searchRadiusKm: Number.isFinite(rawRadius) && rawRadius > 0 ? rawRadius : 8,
+        returnFeeRate: Number.isFinite(rawRate) && rawRate > 0 && rawRate <= 1 ? rawRate : 0.7,
+      };
+    } catch {
+      return { waitMinutes: 5, searchRadiusKm: 8, returnFeeRate: 0.7 };
+    }
   }
 
   /**

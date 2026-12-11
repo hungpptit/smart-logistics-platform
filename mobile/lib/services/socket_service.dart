@@ -242,6 +242,19 @@ class SocketService {
     }
   }
 
+  /// Phát GPS định kỳ khi tài xế bật trực tuyến rảnh (chưa có chuyến) để điều phối Hỏa tốc gần nhất
+  void emitIdleLocation({
+    required double latitude,
+    required double longitude,
+  }) {
+    if (_socket != null && _socket!.connected) {
+      _socket!.emit('driver:update_idle_location', {
+        'latitude': latitude,
+        'longitude': longitude,
+      });
+    }
+  }
+
   /// Ngắt kết nối Socket
   void disconnect() {
     if (_socket != null) {

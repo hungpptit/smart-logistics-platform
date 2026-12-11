@@ -471,6 +471,21 @@ export async function estimateShippingFee(
     const isFragile = Boolean(args?.isFragile);
     const codAmount = Math.max(Number(args?.codAmount) || 0, 0);
 
+    if (serviceCode === 'EXPRESS') {
+      if (distanceKm > 20) {
+        return {
+          success: false,
+          message: `Dịch vụ Giao hàng Hỏa tốc 2h chỉ áp dụng cho quãng đường tối đa 20 km (hiện tại: ${distanceKm} km). Quý khách vui lòng chọn gói Giao hàng Tiêu chuẩn (STANDARD) hoặc Giao hàng Tiết kiệm (SAVING).`,
+        };
+      }
+      if (weightKg > 30) {
+        return {
+          success: false,
+          message: `Dịch vụ Giao hàng Hỏa tốc 2h vận chuyển bằng xe máy chuyên dụng chỉ hỗ trợ tối đa 30 kg (hiện tại: ${weightKg} kg). Quý khách vui lòng chọn gói Giao hàng Tiêu chuẩn (STANDARD) hoặc Giao hàng Tiết kiệm (SAVING).`,
+        };
+      }
+    }
+
     const priceResult = await pricingService.calculatePrice(
       serviceCode,
       distanceKm,
