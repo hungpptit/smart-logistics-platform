@@ -1,0 +1,164 @@
+%%{init: {'theme': 'base', 'themeVariables': {'background': '#ffffff', 'primaryColor': '#ffffff', 'primaryTextColor': '#000000', 'primaryBorderColor': '#000000', 'secondaryColor': '#f2f2f2', 'secondaryTextColor': '#000000', 'secondaryBorderColor': '#000000', 'tertiaryColor': '#ffffff', 'tertiaryTextColor': '#000000', 'tertiaryBorderColor': '#000000', 'lineColor': '#000000', 'textColor': '#000000', 'attributeBackgroundColorOdd': '#ffffff', 'attributeBackgroundColorEven': '#f5f5f5', 'edgeLabelBackground': '#ffffff'}}}%%
+erDiagram
+    direction LR
+    %% =========================================================
+    %% PHAN HE 9, 10, 11: CAU HINH, DIA GIOI, CAMERA & AI CHATBOT
+    %% =========================================================
+
+    SystemSetting {
+        uuid id PK
+        varchar setting_key UK
+        text setting_value
+        enum value_type "SettingValueType"
+        enum category "SettingCategory"
+        text description
+        boolean is_editable
+        boolean is_active
+        uuid updated_by FK
+        timestamptz updated_at
+        timestamptz created_at
+    }
+
+    AdministrativeRegion {
+        int id PK
+        varchar name
+        varchar name_en
+        varchar code_name
+        varchar code_name_en
+    }
+
+    AdministrativeUnit {
+        int id PK
+        varchar full_name
+        varchar full_name_en
+        varchar short_name
+        varchar short_name_en
+        varchar code_name
+        varchar code_name_en
+    }
+
+    Province {
+        varchar code PK
+        varchar name
+        varchar name_en
+        varchar full_name
+        varchar full_name_en
+        varchar code_name
+        int administrative_unit_id FK
+        int administrative_region_id FK
+    }
+
+    Ward {
+        varchar code PK
+        varchar name
+        varchar name_en
+        varchar full_name
+        varchar full_name_en
+        varchar code_name
+        varchar province_code FK
+        int administrative_unit_id FK
+    }
+
+    TrafficCamera {
+        uuid id PK
+        varchar code UK
+        varchar name
+        varchar address
+        double latitude
+        double longitude
+        int warning_distance
+        double bearing
+        varchar district
+        varchar city
+        varchar camera_type
+        int speed_limit_kmh
+        varchar description
+        boolean is_active
+        timestamptz created_at
+        timestamptz updated_at
+    }
+
+    DriverViolation {
+        uuid id PK
+        uuid route_id FK
+        uuid driver_id FK
+        uuid camera_id FK
+        varchar violation_type
+        varchar severity
+        double recorded_speed_kmh
+        int speed_limit_kmh
+        double latitude
+        double longitude
+        varchar address_text
+        varchar description
+        boolean is_simulated
+        timestamptz occurred_at
+    }
+
+    ChatConversation {
+        uuid id PK
+        uuid user_id FK
+        varchar title
+        varchar status
+        timestamptz closed_at
+        timestamptz created_at
+        timestamptz updated_at
+    }
+
+    ChatMessage {
+        uuid id PK
+        uuid conversation_id FK
+        enum role "ChatRole"
+        text content
+        text image_url
+        varchar tool_call_id
+        varchar tool_name
+        json tool_args
+        json tool_result
+        varchar status
+        timestamptz created_at
+    }
+
+    %% Bang tham chieu
+    User {
+        uuid id PK
+        varchar username UK
+    }
+
+    Address {
+        uuid id PK
+        varchar address_line_1
+    }
+
+    Facility {
+        uuid id PK
+        varchar facility_code UK
+    }
+
+    Route {
+        uuid id PK
+        varchar route_code UK
+    }
+
+    Staff {
+        uuid id PK
+        varchar employee_code UK
+    }
+
+    %% Quan he Module 9: Cau hinh & Dia gioi hanh chinh
+    User o|--o{ SystemSetting : "cap nhat boi"
+    AdministrativeRegion o|--o{ Province : "phan vung"
+    AdministrativeUnit o|--o{ Province : "cap hanh chinh"
+    AdministrativeUnit o|--o{ Ward : "cap hanh chinh"
+    Province o|--o{ Ward : "gom phuong/xa"
+    Province o|--o{ Facility : "buu cuc thuoc tinh"
+    Ward o|--o{ Address : "dia chi thuoc xa"
+
+    %% Quan he Module 10: Camera & Vi pham giao thong
+    TrafficCamera o|--o{ DriverViolation : "ghi nhan boi"
+    Route ||--o{ DriverViolation : "phat sinh tren tuyen"
+    Staff o|--o{ DriverViolation : "tai xe vi pham"
+
+    %% Quan he Module 11: AI Chatbot & Hoi thoai
+    User ||--o{ ChatConversation : "tao hoi thoai"
+    ChatConversation ||--o{ ChatMessage : "chua tin nhan"

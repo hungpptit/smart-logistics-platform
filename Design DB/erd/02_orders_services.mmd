@@ -1,0 +1,134 @@
+%%{init: {'theme': 'base', 'themeVariables': {'background': '#ffffff', 'primaryColor': '#ffffff', 'primaryTextColor': '#000000', 'primaryBorderColor': '#000000', 'secondaryColor': '#f2f2f2', 'secondaryTextColor': '#000000', 'secondaryBorderColor': '#000000', 'tertiaryColor': '#ffffff', 'tertiaryTextColor': '#000000', 'tertiaryBorderColor': '#000000', 'lineColor': '#000000', 'textColor': '#000000', 'attributeBackgroundColorOdd': '#ffffff', 'attributeBackgroundColorEven': '#f5f5f5', 'edgeLabelBackground': '#ffffff'}}}%%
+erDiagram
+    direction LR
+    %% =========================================================
+    %% PHAN HE 4a: DICH VU, DON HANG & KIEN HANG
+    %% =========================================================
+
+    Service {
+        uuid id PK
+        varchar service_code UK
+        varchar service_name
+        decimal base_price
+        double free_distance_km
+        decimal price_per_km
+        double free_weight_kg
+        decimal price_per_kg
+        int estimated_delivery_hours
+        boolean is_active
+        timestamptz created_at
+    }
+
+    Order {
+        uuid id PK
+        uuid customer_id FK
+        varchar order_code UK
+        enum status "OrderStatus"
+        uuid service_id FK
+        timestamptz scheduled_pickup_at
+        uuid pickup_address_id FK
+        text pickup_address_text
+        double pickup_latitude
+        double pickup_longitude
+        uuid delivery_address_id FK
+        varchar receiver_name
+        varchar receiver_phone
+        text delivery_address_text
+        double delivery_latitude
+        double delivery_longitude
+        decimal estimated_shipping_fee
+        decimal estimated_insurance_fee
+        decimal estimated_cod_amount
+        decimal estimated_distance
+        int estimated_duration
+        timestamptz estimated_delivery_date
+        enum pickup_type "PickupType"
+        uuid origin_facility_id FK
+        uuid destination_facility_id FK
+        int delivery_failed_count
+        uuid created_by FK
+        uuid updated_by FK
+        timestamptz created_at
+        timestamptz updated_at
+    }
+
+    Package {
+        uuid id PK
+        uuid order_id FK,UK
+        varchar package_code UK
+        text description
+        decimal declared_value
+        decimal weight
+        decimal length
+        decimal width
+        decimal height
+        decimal volume
+        boolean is_fragile
+        varchar temperature_requirement
+        enum storage_type "StorageType"
+        boolean keep_upright
+        boolean place_on_top
+        uuid required_vehicle_type_id FK
+        uuid current_facility_id FK
+        uuid current_zone_id FK
+        timestamptz created_at
+        timestamptz updated_at
+    }
+
+    OrderStatusHistory {
+        uuid id PK
+        uuid order_id FK
+        enum status "OrderStatus"
+        uuid changed_by_user_id FK
+        text reason
+        timestamptz created_at
+    }
+
+    %% Bang tham chieu (xem day du o cac phan he tuong ung)
+    Customer {
+        uuid id PK
+        varchar customer_code UK
+    }
+
+    Address {
+        uuid id PK
+        varchar address_line_1
+    }
+
+    Facility {
+        uuid id PK
+        varchar facility_code UK
+    }
+
+    FacilityZone {
+        uuid id PK
+        varchar zone_code
+    }
+
+    VehicleType {
+        uuid id PK
+        varchar type_code UK
+    }
+
+    User {
+        uuid id PK
+        varchar username UK
+    }
+
+    %% Quan he
+    Customer ||--o{ Order : "tao don"
+    Service ||--o{ Order : "ap dung dich vu"
+    Address o|--o{ Order : "diem lay hang"
+    Address o|--o{ Order : "diem giao hang"
+    Facility o|--o{ Order : "buu cuc gui"
+    Facility o|--o{ Order : "buu cuc nhan"
+    User o|--o{ Order : "tao boi"
+    User o|--o{ Order : "cap nhat boi"
+
+    Order ||--o| Package : "chua kien hang"
+    VehicleType o|--o{ Package : "yeu cau loai xe"
+    Facility o|--o{ Package : "kho hien tai"
+    FacilityZone o|--o{ Package : "khu vuc hien tai"
+
+    Order ||--o{ OrderStatusHistory : "ghi lich su"
+    User o|--o{ OrderStatusHistory : "thay doi boi"

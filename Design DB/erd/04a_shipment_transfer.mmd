@@ -1,0 +1,73 @@
+%%{init: {'theme': 'base', 'themeVariables': {'background': '#ffffff', 'primaryColor': '#ffffff', 'primaryTextColor': '#000000', 'primaryBorderColor': '#000000', 'secondaryColor': '#f2f2f2', 'secondaryTextColor': '#000000', 'secondaryBorderColor': '#000000', 'tertiaryColor': '#ffffff', 'tertiaryTextColor': '#000000', 'tertiaryBorderColor': '#000000', 'lineColor': '#000000', 'textColor': '#000000', 'attributeBackgroundColorOdd': '#ffffff', 'attributeBackgroundColorEven': '#f5f5f5', 'edgeLabelBackground': '#ffffff'}}}%%
+erDiagram
+    direction LR
+    %% =========================================================
+    %% PHAN HE 5: QUAN LY VAN DON & CHUYEN TUYEN TRUNG CHUYEN
+    %% =========================================================
+
+    Shipment {
+        uuid id PK
+        varchar shipment_code UK
+        enum status "ShipmentStatus"
+        uuid route_id FK
+        uuid origin_facility_id FK
+        uuid destination_facility_id FK
+        uuid created_by FK
+        uuid updated_by FK
+        timestamptz created_at
+        timestamptz updated_at
+    }
+
+    ShipmentPackage {
+        uuid id PK
+        uuid shipment_id FK
+        uuid package_id FK,UK
+        timestamptz created_at
+    }
+
+    ShipmentTransfer {
+        uuid id PK
+        uuid shipment_id FK
+        uuid from_facility_id FK
+        uuid to_facility_id FK
+        enum status "TransferStatus"
+        timestamptz dispatched_at
+        timestamptz arrived_at
+        uuid received_by FK
+    }
+
+    %% Bang tham chieu
+    Route {
+        uuid id PK
+        varchar route_code UK
+    }
+
+    Facility {
+        uuid id PK
+        varchar facility_code UK
+    }
+
+    Package {
+        uuid id PK
+        varchar package_code UK
+    }
+
+    User {
+        uuid id PK
+        varchar username UK
+    }
+
+    %% Quan he
+    Route o|--o{ Shipment : "gan vao lo trinh"
+    Facility o|--o{ Shipment : "buu cuc xuat phat"
+    Facility o|--o{ Shipment : "buu cuc dich"
+    User o|--o{ Shipment : "tao boi"
+    User o|--o{ Shipment : "cap nhat boi"
+
+    Shipment ||--o{ ShipmentPackage : "chua kien"
+    Package ||--o| ShipmentPackage : "thuoc 1 van don"
+
+    Shipment ||--o{ ShipmentTransfer : "luan chuyen"
+    Facility ||--o{ ShipmentTransfer : "tu kho"
+    Facility ||--o{ ShipmentTransfer : "den kho"
+    User o|--o{ ShipmentTransfer : "nhan boi"

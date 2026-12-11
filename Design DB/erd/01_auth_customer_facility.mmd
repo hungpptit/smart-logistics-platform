@@ -1,0 +1,119 @@
+%%{init: {'theme': 'base', 'themeVariables': {'background': '#ffffff', 'primaryColor': '#ffffff', 'primaryTextColor': '#000000', 'primaryBorderColor': '#000000', 'secondaryColor': '#f2f2f2', 'secondaryTextColor': '#000000', 'secondaryBorderColor': '#000000', 'tertiaryColor': '#ffffff', 'tertiaryTextColor': '#000000', 'tertiaryBorderColor': '#000000', 'lineColor': '#000000', 'textColor': '#000000', 'attributeBackgroundColorOdd': '#ffffff', 'attributeBackgroundColorEven': '#f5f5f5', 'edgeLabelBackground': '#ffffff'}}}%%
+erDiagram
+    direction LR
+    %% =========================================================
+    %% PHAN HE 1, 2, 3: XAC THUC, KHACH HANG & MANG LUOI BUU CUC
+    %% =========================================================
+
+    Role {
+        uuid id PK
+        varchar role_code UK
+        varchar role_name
+        timestamptz created_at
+    }
+
+    Permission {
+        uuid id PK
+        varchar permission_code UK
+        varchar permission_name
+        timestamptz created_at
+    }
+
+    RolePermission {
+        uuid role_id PK,FK
+        uuid permission_id PK,FK
+    }
+
+    User {
+        uuid id PK
+        varchar username UK
+        text password_hash
+        enum status "UserStatus"
+        timestamptz created_at
+        uuid role_id FK
+    }
+
+    Customer {
+        uuid id PK
+        uuid user_id FK,UK
+        varchar customer_code UK
+        varchar full_name
+        varchar phone
+        varchar email
+        enum customer_type "CustomerType"
+        varchar company_name
+        varchar tax_code
+        timestamptz created_at
+    }
+
+    Address {
+        uuid id PK
+        varchar address_line_1
+        varchar ward_code FK
+        varchar country
+        varchar place_id
+        double latitude
+        double longitude
+        timestamptz created_at
+    }
+
+    CustomerAddress {
+        uuid id PK
+        uuid customer_id FK
+        uuid address_id FK
+        enum address_type "CustomerAddressType"
+        boolean is_default
+        varchar contact_name
+        varchar contact_phone
+        timestamptz created_at
+    }
+
+    FacilityType {
+        uuid id PK
+        varchar type_code UK
+        varchar type_name
+        timestamptz created_at
+    }
+
+    Facility {
+        uuid id PK
+        varchar facility_code UK
+        varchar facility_name
+        uuid facility_type_id FK
+        uuid parent_facility_id FK
+        uuid manager_user_id FK
+        varchar province_code FK
+        uuid address_id FK
+        enum operating_status "FacilityStatus"
+        int region_sequence
+        date opened_at
+        date closed_at
+        timestamptz created_at
+    }
+
+    FacilityZone {
+        uuid id PK
+        uuid facility_id FK
+        varchar zone_code
+        varchar zone_name
+        enum zone_type "FacilityZoneType"
+        int capacity
+        timestamptz created_at
+    }
+
+    %% Quan he Module 1: Xac thuc & Phan quyen
+    Role ||--o{ User : "co nhieu"
+    Role ||--o{ RolePermission : "gan quyen"
+    Permission ||--o{ RolePermission : "thuoc vai tro"
+
+    %% Quan he Module 2: Khach hang & Dia chi
+    User ||--o| Customer : "lien ket tai khoan"
+    Customer ||--o{ CustomerAddress : "so huu"
+    Address ||--o{ CustomerAddress : "duoc luu boi"
+
+    %% Quan he Module 3: Mang luoi buu cuc & Kho bai
+    FacilityType ||--o{ Facility : "phan loai"
+    Facility o|--o{ Facility : "buu cuc cha-con"
+    User o|--o{ Facility : "quan ly"
+    Address o|--o{ Facility : "vi tri"
+    Facility ||--o{ FacilityZone : "chia khu vuc"

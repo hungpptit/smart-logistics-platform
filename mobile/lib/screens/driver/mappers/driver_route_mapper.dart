@@ -499,16 +499,53 @@ _ToteAndPackages _extractToteAndPackages(
   final Set<String> allToteCodes = {};
   int totalPkgCount = 0;
 
-  // Chuyến có điểm dừng khách hàng Last-Mile (PICKUP/DELIVERY có orderId, không phải facility/HUB)
-  // KHÔNG bao giờ được tự coi là chuyến TRUNG CHUYỂN chỉ vì đơn đó đã có WarehouseScan phân loại vào sọt.
+  final String routeCodeUpper =
+      (firstRoute['routeCode']?.toString() ?? '').trim().toUpperCase();
+  final bool hasLinehaulRouteCode = routeCodeUpper.startsWith('RT-LH-');
+
+  bool hasLinehaulShipmentCode = false;
+  final routeShipmentsCheck = firstRoute['shipments'] as List?;
+  if (routeShipmentsCheck != null) {
+    for (final sh in routeShipmentsCheck) {
+      final code = (sh?['shipmentCode']?.toString() ?? '').trim().toUpperCase();
+      if (code.startsWith('SHP-LH-')) {
+        hasLinehaulShipmentCode = true;
+        break;
+      }
+    }
+  }
+  if (!hasLinehaulShipmentCode) {
+    for (final s in stopsRaw) {
+      final code =
+          (s?['shipment']?['shipmentCode']?.toString() ?? '').trim().toUpperCase();
+      if (code.startsWith('SHP-LH-')) {
+        hasLinehaulShipmentCode = true;
+        break;
+      }
+    }
+  }
+
+  final bool hasFacilityOrHubStop = stopsRaw.any((s) {
+    final st = (s?['stopType']?.toString() ?? '').trim().toUpperCase();
+    return st == 'HUB' || s?['facilityId'] != null || s?['facility'] != null;
+  });
+
+  // Chuyến có điểm dừng khách hàng Last-Mile (PICKUP/DELIVERY không gắn facility/HUB)
+  // KHÔNG bao giờ bị ép thành Linehaul chỉ vì hồ sơ tài xế có LINEHAUL_TRANSFER
+  // hoặc vì đơn hàng đó đã từng có WarehouseScan phân loại vào sọt.
   final bool isExplicitLastMileCustomerRoute = stopsRaw.isNotEmpty &&
+      !hasLinehaulRouteCode &&
+      !hasLinehaulShipmentCode &&
       stopsRaw.every((s) {
-        final st = (s['stopType']?.toString() ?? '').toUpperCase();
-        final bool hasFacility = s['facilityId'] != null || s['facility'] != null;
+        final st = (s?['stopType']?.toString() ?? '').trim().toUpperCase();
+        final bool hasFacility = s?['facilityId'] != null || s?['facility'] != null;
         return !hasFacility && (st == 'PICKUP' || st == 'DELIVERY');
       });
 
-  bool isLinehaul = isLinehaulDriverProfile;
+  final bool hasExplicitLinehaulSignal =
+      hasLinehaulRouteCode || hasLinehaulShipmentCode || hasFacilityOrHubStop;
+
+  bool isLinehaul = false;
 
   // 1. Accumulate from firstRoute shipments
   final routeShipments = firstRoute['shipments'] as List?;
@@ -520,7 +557,8 @@ _ToteAndPackages _extractToteAndPackages(
       if (scans != null) {
         for (final scan in scans) {
           final tote = scan['toteBag'];
-          if (tote != null && tote['toteCode'] != null) {
+          final toteStatus = (tote?['status']?.toString() ?? '').trim().toUpperCase();
+          if (tote != null && tote['toteCode'] != null && toteStatus != 'OPEN') {
             allToteCodes.add(tote['toteCode'].toString());
           }
         }
@@ -540,7 +578,8 @@ _ToteAndPackages _extractToteAndPackages(
       if (scans != null) {
         for (final scan in scans) {
           final tote = scan['toteBag'];
-          if (tote != null && tote['toteCode'] != null) {
+          final toteStatus = (tote?['status']?.toString() ?? '').trim().toUpperCase();
+          if (tote != null && tote['toteCode'] != null && toteStatus != 'OPEN') {
             allToteCodes.add(tote['toteCode'].toString());
           }
         }
@@ -548,7 +587,9 @@ _ToteAndPackages _extractToteAndPackages(
     }
   }
 
-  if (!isExplicitLastMileCustomerRoute && allToteCodes.isNotEmpty) {
+  if (isExplicitLastMileCustomerRoute) {
+    isLinehaul = false;
+  } else if (hasExplicitLinehaulSignal || allToteCodes.isNotEmpty) {
     isLinehaul = true;
   }
 

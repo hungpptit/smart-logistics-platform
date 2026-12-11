@@ -1,0 +1,182 @@
+%%{init: {'theme': 'base', 'themeVariables': {'background': '#ffffff', 'primaryColor': '#ffffff', 'primaryTextColor': '#000000', 'primaryBorderColor': '#000000', 'secondaryColor': '#f2f2f2', 'secondaryTextColor': '#000000', 'secondaryBorderColor': '#000000', 'tertiaryColor': '#ffffff', 'tertiaryTextColor': '#000000', 'tertiaryBorderColor': '#000000', 'lineColor': '#000000', 'textColor': '#000000', 'attributeBackgroundColorOdd': '#ffffff', 'attributeBackgroundColorEven': '#f5f5f5', 'edgeLabelBackground': '#ffffff'}}}%%
+erDiagram
+    direction LR
+    %% =========================================================
+    %% PHAN HE 6 & 7: DOI XE, TAI XE, DIEU HANH & TOI UU LO TRINH
+    %% =========================================================
+
+    Staff {
+        uuid id PK
+        uuid user_id FK,UK
+        varchar employee_code UK
+        varchar full_name
+        varchar phone
+        varchar email
+        varchar citizen_id UK
+        varchar position
+        uuid assigned_facility_id FK
+        varchar driver_license_number UK
+        varchar driver_license_class
+        enum employment_status "DriverEmploymentStatus"
+        date hire_date
+        timestamptz created_at
+    }
+
+    StaffDriverType {
+        uuid id PK
+        uuid staff_id FK
+        enum driver_type "DriverType"
+        timestamptz created_at
+    }
+
+    VehicleType {
+        uuid id PK
+        varchar type_code UK
+        varchar type_name
+        timestamptz created_at
+    }
+
+    Vehicle {
+        uuid id PK
+        varchar vehicle_code UK
+        varchar plate_number UK
+        uuid vehicle_type_id FK
+        uuid assigned_facility_id FK
+        decimal max_weight
+        decimal max_volume
+        decimal max_length
+        boolean is_refrigerated
+        enum operating_status "VehicleOperatingStatus"
+        timestamptz created_at
+    }
+
+    DriverVehicleAssignment {
+        uuid id PK
+        uuid driver_id FK
+        uuid vehicle_id FK
+        timestamptz assigned_from
+        timestamptz assigned_to
+        boolean is_active
+    }
+
+    DriverLocation {
+        uuid driver_id PK,FK
+        double latitude
+        double longitude
+        timestamptz recorded_at
+    }
+
+    RouteOptimization {
+        uuid id PK
+        varchar algorithm_name
+        int input_shipment_count
+        int output_route_count
+        enum optimization_status "OptimizationStatus"
+        timestamptz created_at
+    }
+
+    Route {
+        uuid id PK
+        varchar route_code UK
+        uuid driver_vehicle_assignment_id FK
+        uuid start_facility_id FK
+        uuid end_facility_id FK
+        uuid optimization_id FK
+        decimal planned_distance_km
+        int planned_duration_min
+        int total_stops
+        enum status "RouteStatus"
+        timestamptz actual_start_at
+        timestamptz completed_at
+        timestamptz incident_fallback_deadline_at
+        uuid incident_handoff_from_route_id
+        timestamptz created_at
+        timestamptz updated_at
+    }
+
+    RouteStop {
+        uuid id PK
+        uuid route_id FK
+        uuid shipment_id FK
+        uuid order_id FK
+        uuid facility_id FK
+        enum stop_type "RouteStopType"
+        int sequence
+        text address_snapshot
+        double latitude
+        double longitude
+        enum status "RouteStopStatus"
+        timestamptz arrived_at
+        timestamptz departed_at
+    }
+
+    DispatchTask {
+        uuid id PK
+        varchar task_code UK
+        uuid route_id FK
+        uuid assigned_by FK
+        uuid assigned_to FK
+        enum task_type "DispatchTaskType"
+        smallint priority
+        enum status "DispatchTaskStatus"
+        timestamptz created_at
+        timestamptz completed_at
+    }
+
+    RouteAdjustmentLog {
+        uuid id PK
+        uuid route_id FK
+        uuid adjusted_by_user_id
+        uuid old_driver_id
+        uuid new_driver_id
+        varchar adjustment_type
+        text reason
+        double latitude
+        double longitude
+        timestamptz adjusted_at
+    }
+
+    %% Bang tham chieu
+    User {
+        uuid id PK
+        varchar username UK
+    }
+
+    Facility {
+        uuid id PK
+        varchar facility_code UK
+    }
+
+    Order {
+        uuid id PK
+        varchar order_code UK
+    }
+
+    Shipment {
+        uuid id PK
+        varchar shipment_code UK
+    }
+
+    %% Quan he Module 6: Doi xe & Tai xe
+    User ||--o| Staff : "ho so nhan su"
+    Facility o|--o{ Staff : "lam viec tai"
+    Staff ||--o{ StaffDriverType : "loai tai xe"
+    Staff ||--o| DriverLocation : "vi tri GPS"
+    VehicleType ||--o{ Vehicle : "phan loai xe"
+    Facility o|--o{ Vehicle : "thuoc buu cuc"
+    Staff ||--o{ DriverVehicleAssignment : "phan cong lai"
+    Vehicle ||--o{ DriverVehicleAssignment : "duoc giao cho"
+
+    %% Quan he Module 7: Dieu hanh & Toi uu lo trinh
+    DriverVehicleAssignment o|--o{ Route : "chay lo trinh"
+    Facility ||--o{ Route : "buu cuc xuat phat"
+    Facility o|--o{ Route : "buu cuc ket thuc"
+    RouteOptimization o|--o{ Route : "sinh ra tu AI"
+    Route ||--o{ RouteStop : "co cac diem dung"
+    Shipment o|--o{ RouteStop : "phuc vu van don"
+    Order o|--o{ RouteStop : "lay/giao don"
+    Facility o|--o{ RouteStop : "ghe qua kho"
+    Route ||--o{ DispatchTask : "tao nhiem vu"
+    User ||--o{ DispatchTask : "giao boi"
+    Staff ||--o{ DispatchTask : "giao cho tai xe"
+    Route ||--o{ RouteAdjustmentLog : "ghi nhan su co"

@@ -1,0 +1,69 @@
+{
+  "benchmark": "02_realtime_gps_benchmark",
+  "executedAt": "2026-12-11T05:45:48.414Z",
+  "serverUrl": "http://localhost:5000",
+  "backendPid": 17016,
+  "hardware": {
+    "cpu": "12th Gen Intel(R) Core(TM) i5-12500H",
+    "threads": 16,
+    "totalRamGb": 15.7
+  },
+  "results": [
+    {
+      "drivers": 50,
+      "intervalMs": 3000,
+      "durationSec": 12,
+      "sentEvents": 200,
+      "receivedEvents": 200,
+      "redisPersistedKeys": 50,
+      "serverCpuPct": 0.26,
+      "serverRamMb": 104,
+      "avgLatencyMs": 11.2,
+      "p95LatencyMs": 18.78,
+      "maxLatencyMs": 25.04,
+      "packetLossPct": 0
+    },
+    {
+      "drivers": 100,
+      "intervalMs": 3000,
+      "durationSec": 12,
+      "sentEvents": 400,
+      "receivedEvents": 400,
+      "redisPersistedKeys": 100,
+      "serverCpuPct": 0.27,
+      "serverRamMb": 105.2,
+      "avgLatencyMs": 15.27,
+      "p95LatencyMs": 58.2,
+      "maxLatencyMs": 87.07,
+      "packetLossPct": 0
+    },
+    {
+      "drivers": 500,
+      "intervalMs": 3000,
+      "durationSec": 12,
+      "sentEvents": 2000,
+      "receivedEvents": 2000,
+      "redisPersistedKeys": 500,
+      "serverCpuPct": 0.33,
+      "serverRamMb": 124.3,
+      "avgLatencyMs": 15.12,
+      "p95LatencyMs": 22.35,
+      "maxLatencyMs": 30.58,
+      "packetLossPct": 0
+    },
+    {
+      "drivers": 1000,
+      "intervalMs": 3000,
+      "durationSec": 12,
+      "sentEvents": 4000,
+      "receivedEvents": 4000,
+      "redisPersistedKeys": 1000,
+      "serverCpuPct": 0.69,
+      "serverRamMb": 140.5,
+      "avgLatencyMs": 23.07,
+      "p95LatencyMs": 51.61,
+      "maxLatencyMs": 85.07,
+      "packetLossPct": 0
+    }
+  ]
+}

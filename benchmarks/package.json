@@ -1,0 +1,15 @@
+{
+  "name": "smart-logistics-benchmarks",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Isolated performance, real-time GPS load, and AI Assistant benchmarks for Smart Logistics Platform",
+  "scripts": {
+    "bench:vrp": "node ../backend/node_modules/tsx/dist/cli.mjs -r ../backend/node_modules/dotenv/config 01_vrp_benchmark.ts dotenv_config_path=../backend/.env",
+    "bench:gps": "node ../backend/node_modules/tsx/dist/cli.mjs -r ../backend/node_modules/dotenv/config 02_realtime_gps_benchmark.ts dotenv_config_path=../backend/.env",
+    "bench:ai": "node ../backend/node_modules/tsx/dist/cli.mjs -r ../backend/node_modules/dotenv/config 03_ai_assistant_benchmark.ts dotenv_config_path=../backend/.env",
+    "bench:all": "node ../backend/node_modules/tsx/dist/cli.mjs -r ../backend/node_modules/dotenv/config run_all.ts dotenv_config_path=../backend/.env"
+  },
+  "dependencies": {
+    "socket.io-client": "^4.7.5"
+  }
+}

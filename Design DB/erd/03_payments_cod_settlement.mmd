@@ -1,0 +1,243 @@
+%%{init: {'theme': 'base', 'themeVariables': {'background': '#ffffff', 'primaryColor': '#ffffff', 'primaryTextColor': '#000000', 'primaryBorderColor': '#000000', 'secondaryColor': '#f2f2f2', 'secondaryTextColor': '#000000', 'secondaryBorderColor': '#000000', 'tertiaryColor': '#ffffff', 'tertiaryTextColor': '#000000', 'tertiaryBorderColor': '#000000', 'lineColor': '#000000', 'textColor': '#000000', 'attributeBackgroundColorOdd': '#ffffff', 'attributeBackgroundColorEven': '#f5f5f5', 'edgeLabelBackground': '#ffffff'}}}%%
+erDiagram
+    direction LR
+    %% =========================================================
+    %% PHAN HE 4b: THANH TOAN, HOAN TIEN, NOP COD & DOI SOAT SHOP
+    %% =========================================================
+
+    OrderPayment {
+        uuid id PK
+        uuid order_id FK,UK
+        decimal final_shipping_fee
+        decimal final_insurance_fee
+        decimal final_cod_amount
+        decimal actual_cod_collected
+        timestamptz cod_collected_at
+        text cod_collection_note
+        uuid cod_collected_by_driver_id FK
+        uuid remittance_id FK
+        enum fee_payer "FeePayer"
+        enum shipping_payment_timing "ShippingPaymentTiming"
+        decimal actual_shipping_collected
+        enum shipping_collection_status "CodCollectionStatus"
+        timestamptz shipping_collected_at
+        text shipping_collection_note
+        uuid shipping_collected_by_driver_id FK
+        uuid shipping_remittance_id FK
+        enum payment_method "PaymentMethod"
+        enum payment_status "PaymentStatus"
+        enum shipping_payment_status "PaymentStatus"
+        enum cod_collection_status "CodCollectionStatus"
+        enum cod_collection_source "CashCollectionSource"
+        enum shipping_collection_source "CashCollectionSource"
+        decimal express_return_shipping_fee
+        decimal express_return_shipping_collected
+        enum express_return_collection_status "CodCollectionStatus"
+        timestamptz express_return_collected_at
+        uuid express_return_collected_by_driver_id FK
+        uuid express_return_remittance_id FK
+        enum shop_settlement_status "CodShopSettlementStatus"
+        uuid shop_settlement_id FK
+        int version
+        timestamptz created_at
+        timestamptz updated_at
+    }
+
+    OrderPaymentAudit {
+        uuid id PK
+        uuid order_payment_id FK
+        varchar field
+        text old_value
+        text new_value
+        uuid changed_by_user_id FK
+        text reason
+        timestamptz created_at
+    }
+
+    PaymentTransaction {
+        uuid id PK
+        uuid order_payment_id FK
+        enum gateway_provider "GatewayProvider"
+        varchar merchant_trans_code
+        varchar gateway_trans_code
+        decimal amount
+        decimal shipping_amount
+        decimal cod_amount
+        varchar currency
+        enum transaction_type "TransactionType"
+        enum transaction_status "TransactionStatus"
+        text payment_url
+        text qr_code_url
+        uuid collected_by_driver_id FK
+        timestamptz expires_at
+        timestamptz gateway_transaction_date
+        varchar failure_code
+        text failure_message
+        json provider_metadata
+        json raw_callback_payload
+        timestamptz paid_at
+        timestamptz created_at
+        timestamptz updated_at
+    }
+
+    RefundTransaction {
+        uuid id PK
+        uuid payment_transaction_id FK
+        varchar merchant_refund_code UK
+        varchar gateway_refund_code
+        decimal amount
+        enum reason_code "RefundReason"
+        text reason
+        enum refund_status "RefundStatus"
+        int retry_count
+        timestamptz next_retry_at
+        varchar failure_code
+        uuid requested_by_user_id FK
+        json raw_gateway_response
+        timestamptz refunded_at
+        timestamptz created_at
+        timestamptz updated_at
+    }
+
+    CodRemittance {
+        uuid id PK
+        varchar code UK
+        uuid shipper_id FK
+        uuid facility_id FK
+        decimal expected_amount
+        decimal actual_amount
+        decimal difference
+        enum status "RemittanceStatus"
+        uuid confirmed_by_id FK
+        timestamptz confirmed_at
+        text note
+        text reject_reason
+        timestamptz created_at
+        timestamptz updated_at
+    }
+
+    CodRemittanceItem {
+        uuid id PK
+        uuid remittance_id FK
+        uuid order_payment_id FK
+        decimal amount
+        decimal cod_amount
+        decimal shipping_amount
+        decimal express_return_amount
+        timestamptz created_at
+    }
+
+    CustomerBankAccount {
+        uuid id PK
+        uuid customer_id FK
+        varchar bank_code
+        varchar bank_name
+        varchar account_number
+        varchar account_holder
+        varchar branch_name
+        boolean is_default
+        enum verification_status "BankAccountVerificationStatus"
+        boolean name_matches_customer
+        uuid verified_by_user_id FK
+        timestamptz verified_at
+        text reject_reason
+        timestamptz created_at
+        timestamptz updated_at
+    }
+
+    ShopSettlement {
+        uuid id PK
+        varchar code UK
+        uuid customer_id FK
+        uuid bank_account_id FK
+        varchar bank_code_snapshot
+        varchar bank_name_snapshot
+        varchar account_number_snapshot
+        varchar account_holder_snapshot
+        decimal gross_cod_amount
+        decimal deducted_shipping_amount
+        decimal carry_forward_in_amount
+        decimal carry_forward_out_amount
+        decimal adjustment_amount
+        decimal net_payout_amount
+        enum status "ShopSettlementStatus"
+        varchar bank_transfer_ref
+        text note
+        text cancel_reason
+        uuid created_by_user_id FK
+        uuid paid_by_user_id FK
+        timestamptz paid_at
+        timestamptz cancelled_at
+        timestamptz created_at
+        timestamptz updated_at
+    }
+
+    ShopSettlementItem {
+        uuid id PK
+        uuid settlement_id FK
+        uuid order_payment_id FK
+        decimal gross_cod_amount
+        decimal deducted_shipping_amount
+        decimal net_amount
+        timestamptz delivered_at
+        boolean is_active
+        timestamptz created_at
+    }
+
+    %% Bang tham chieu
+    Order {
+        uuid id PK
+        varchar order_code UK
+    }
+
+    Customer {
+        uuid id PK
+        varchar customer_code UK
+    }
+
+    Staff {
+        uuid id PK
+        varchar employee_code UK
+    }
+
+    Facility {
+        uuid id PK
+        varchar facility_code UK
+    }
+
+    User {
+        uuid id PK
+        varchar username UK
+    }
+
+    %% Quan he
+    Order ||--o| OrderPayment : "co thong tin thanh toan"
+    Staff o|--o{ OrderPayment : "thu COD boi tai xe"
+    Staff o|--o{ OrderPayment : "thu ship boi tai xe"
+    Staff o|--o{ OrderPayment : "thu phi hoan boi tai xe"
+    OrderPayment ||--o{ OrderPaymentAudit : "nhat ky sua doi"
+    User o|--o{ OrderPaymentAudit : "thuc hien boi"
+
+    OrderPayment o|--o{ PaymentTransaction : "giao dich cong/tai xe"
+    Staff o|--o{ PaymentTransaction : "thu boi tai xe"
+    PaymentTransaction ||--o{ RefundTransaction : "hoan tien"
+    User o|--o{ RefundTransaction : "yeu cau boi"
+
+    Staff ||--o{ CodRemittance : "nop tien"
+    Staff o|--o{ CodRemittance : "xac nhan boi"
+    Facility ||--o{ CodRemittance : "tai buu cuc"
+    CodRemittance ||--o{ CodRemittanceItem : "chi tiet nop"
+    OrderPayment ||--o{ CodRemittanceItem : "doi chieu"
+    CodRemittance o|--o{ OrderPayment : "phieu nop COD"
+    CodRemittance o|--o{ OrderPayment : "phieu nop ship"
+    CodRemittance o|--o{ OrderPayment : "phieu nop phi hoan"
+
+    Customer ||--o{ CustomerBankAccount : "tai khoan ngan hang"
+    User o|--o{ CustomerBankAccount : "xac minh boi"
+    Customer ||--o{ ShopSettlement : "doi soat COD"
+    CustomerBankAccount o|--o{ ShopSettlement : "nhan chuyen khoan"
+    User o|--o{ ShopSettlement : "lap phieu"
+    User o|--o{ ShopSettlement : "chi tra boi"
+    ShopSettlement ||--o{ ShopSettlementItem : "gom don"
+    OrderPayment ||--o{ ShopSettlementItem : "thuoc ky doi soat"
+    ShopSettlement o|--o{ OrderPayment : "trang thai quyet toan"

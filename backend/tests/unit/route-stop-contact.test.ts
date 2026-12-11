@@ -175,6 +175,20 @@ test('resolveStopContactInfo returns null contact for HUB/facility, handoff, and
   };
   assert.equal(resolveStopContactInfo(handoffStop).contactPhone, null);
 
+  const handoffWithDriver = resolveStopContactInfo(handoffStop, {
+    name: 'Nguyễn Văn A',
+    phone: '+84 912 345 678',
+  });
+  assert.equal(handoffWithDriver.contactName, 'Nguyễn Văn A');
+  assert.equal(handoffWithDriver.contactPhone, '0912345678');
+
+  const handoffWithInvalidDriverPhone = resolveStopContactInfo(handoffStop, {
+    name: 'Nguyễn Văn A',
+    phone: '02838123456',
+  });
+  assert.equal(handoffWithInvalidDriverPhone.contactName, 'Nguyễn Văn A');
+  assert.equal(handoffWithInvalidDriverPhone.contactPhone, null);
+
   const invalidPhoneDelivery = {
     id: 'stop-bad-phone',
     stopType: 'DELIVERY',

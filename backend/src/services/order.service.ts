@@ -37,6 +37,10 @@ import {
   UNPICKED_BLOCKED_STATUSES,
 } from '../utils/pickup-handover.util';
 import { expressDispatchService } from './routing/express_dispatch.service';
+import {
+  canTransitionStandardReturnToReturned,
+  resolveReturnRoutingTarget,
+} from './returns/standard-return.util';
 import { canPrepayShipping, hasPaymentLockedOrderEdit, resolveAndValidateShippingPaymentTiming } from '../utils/payment-eligibility';
 import {
   assertImmutableCollectorDriverId,
@@ -1896,6 +1900,26 @@ export class OrderService {
             );
           }
         }
+        if (
+          dto.status === OrderStatus.RETURNED &&
+          !isExpressServiceCode(order.service?.serviceCode)
+        ) {
+          const returnCheck = canTransitionStandardReturnToReturned({
+            orderStatus: order.status,
+            serviceCode: order.service?.serviceCode,
+            deliveryFailedCount: order.deliveryFailedCount,
+            originFacilityId: order.originFacilityId,
+            currentFacilityId: order.package?.currentFacilityId ?? null,
+            isAdmin: false,
+            allowedFacilityIds: staffScope.allowedFacilityIds,
+          });
+          if (!returnCheck.allowed) {
+            throw new ForbiddenException(
+              returnCheck.reason || 'Không đủ điều kiện xác nhận hoàn trả đơn hàng thường.',
+              'STANDARD_RETURN_NOT_AT_ORIGIN'
+            );
+          }
+        }
         const physicalFacilityId =
           order.package?.currentFacilityId ?? order.destinationFacilityId;
         if (
@@ -3135,13 +3159,10 @@ export class OrderService {
         });
       }
 
-      // Hook hàng đợi hoàn tiền Admin sau CANCELLED / DELIVERY_FAILED / RETURNED (Phase A.3)
-      // Cô lập Hỏa tốc: khi đơn Hỏa tốc đã chạy giao thất bại -> trả về Người gửi (DELIVERY_FAILED / RETURNED),
-      // KHÔNG đưa vào hàng đợi hoàn cước chiều đi vì Người gửi phải thanh toán chiều đi + 70% chiều hoàn.
-      const shouldEnqueueRefund =
-        dto.status === OrderStatus.CANCELLED ||
-        (!isExpressOrder &&
-          (dto.status === OrderStatus.DELIVERY_FAILED || dto.status === OrderStatus.RETURNED));
+      // Hook hàng đợi hoàn tiền Admin sau CANCELLED (Phase A.3)
+      // Không hoàn cước chiều đi khi đơn đã chạy giao thất bại / chuyển hoàn (DELIVERY_FAILED / RETURNED):
+      // cả đơn Hỏa tốc lẫn đơn thường đều không hoàn cước chiều đi và tính thêm 70% phí hoàn chiều về.
+      const shouldEnqueueRefund = dto.status === OrderStatus.CANCELLED;
       if (shouldEnqueueRefund) {
         await enqueueOrderRefundIfApplicable(tx, {
           orderId: freshOrder.id,
@@ -4614,33 +4635,59 @@ export class OrderService {
       order.deliveryAddress?.wardRelation?.province?.administrativeRegionId ||
       order.destinationFacility?.province?.administrativeRegionId ||
       order.destinationFacility?.address?.wardRelation?.province?.administrativeRegionId;
+    const originProvinceCodeName =
+      order.pickupAddress?.wardRelation?.province?.codeName ||
+      order.originFacility?.province?.codeName ||
+      order.originFacility?.address?.wardRelation?.province?.codeName;
+    const originRegionId =
+      order.pickupAddress?.wardRelation?.province?.administrativeRegionId ||
+      order.originFacility?.province?.administrativeRegionId ||
+      order.originFacility?.address?.wardRelation?.province?.administrativeRegionId;
 
-    const isIntraWard = Boolean(
-      (order.destinationFacilityId && order.destinationFacilityId === currentFacility.id) ||
-        (currentFacilityWardCode && destWardCode && currentFacilityWardCode === destWardCode) ||
-        (originWardCode && destWardCode && originWardCode === destWardCode)
-    );
-    const isIntraProvince = Boolean(
-      (currentFacilityProvinceCode && destProvinceCode && currentFacilityProvinceCode === destProvinceCode) ||
-        (order.destinationFacility?.provinceCode &&
-          currentFacilityProvinceCode &&
-          order.destinationFacility.provinceCode === currentFacilityProvinceCode)
-    );
+    const destProvinceName =
+      order.deliveryAddress?.wardRelation?.province?.name ||
+      order.destinationFacility?.province?.name;
+    const originProvinceName =
+      order.pickupAddress?.wardRelation?.province?.name ||
+      order.originFacility?.province?.name;
+
+    const routingTarget = resolveReturnRoutingTarget({
+      orderStatus: order.status,
+      serviceCode: order.service?.serviceCode,
+      currentFacilityId: currentFacility.id,
+      currentFacilityProvinceCode,
+      currentFacilityWardCode,
+      originFacilityId: order.originFacilityId,
+      originWardCode,
+      originProvinceCode,
+      originProvinceCodeName,
+      originProvinceName,
+      originRegionId,
+      originFacilityName: order.originFacility?.facilityName,
+      destFacilityId: order.destinationFacilityId,
+      destWardCode,
+      destProvinceCode,
+      destProvinceCodeName,
+      destProvinceName,
+      destRegionId,
+      destFacilityName: order.destinationFacility?.facilityName,
+    });
+
+    const isIntraWard = routingTarget.isIntraWard;
+    const isIntraProvince = routingTarget.isIntraProvince;
 
     const matchedZone = matchFacilityZoneByAdminHierarchy(currentFacility.facilityZones, {
       originWardCode,
       destWardCode,
       originProvinceCode,
-      destProvinceCode,
-      destProvinceCodeName,
-      destRegionId,
+      destProvinceCode: routingTarget.targetProvinceCode,
+      destProvinceCodeName: routingTarget.targetProvinceCodeName,
+      destRegionId: routingTarget.targetRegionId,
       isIntraWard,
       isIntraProvince,
       isReturnOrder: order.status === OrderStatus.RETURNING,
-      destFacilityName: order.destinationFacility?.facilityName,
-      destProvinceName:
-        order.deliveryAddress?.wardRelation?.province?.name ||
-        order.destinationFacility?.province?.name,
+      destFacilityName: routingTarget.targetFacilityName,
+      destProvinceName: routingTarget.targetProvinceName,
     });
 
     if (!matchedZone) {
@@ -4726,14 +4773,13 @@ export class OrderService {
             );
 
             // Preserve safety guard when a RETURNING order is explicitly scanned into a delivery/dispatch zone
+            // (allow automatic reverse-return routing at intermediate hubs without a RETURN zone)
             if (
               !validationRes.isDeliveryReturn &&
               freshOrder.status === OrderStatus.RETURNING &&
-              ((providedZone &&
-                (providedZone.zoneCode === 'ZONE-W-LOCAL-DELIVERY' ||
-                  providedZone.zoneCode === 'ZONE-W-PROVINCE-DISPATCH')) ||
-                resolvedZone.zoneCode === 'ZONE-W-LOCAL-DELIVERY' ||
-                resolvedZone.zoneCode === 'ZONE-W-PROVINCE-DISPATCH')
+              providedZone &&
+              (providedZone.zoneCode === 'ZONE-W-LOCAL-DELIVERY' ||
+                providedZone.zoneCode === 'ZONE-W-PROVINCE-DISPATCH')
             ) {
               throw new BadRequestException(
                 `Đơn hàng ${freshOrder.orderCode} đang chuyển hoàn, không thể phân loại vào khu xuất đi giao.`
@@ -5083,8 +5129,8 @@ export class OrderService {
       if (!uniqueMap.has(s.packageId!)) {
         const zoneCode = s.package.currentZone?.zoneCode || s.toteBag?.zoneCode || 'ZONE-P-INBOUND';
         const zoneName = s.package.currentZone?.zoneName || 'Bãi Nhập Hàng Xe Tải Bưu Cục';
-        const toteCode = s.toteBag?.toteCode || `TOTE-${zoneCode}-001`;
-        const shortCode = extractShortToteCode(toteCode);
+        const toteCode = s.toteBag?.toteCode || null;
+        const shortCode = toteCode ? extractShortToteCode(toteCode) : 'Chờ xếp sọt';
         const storageType = (s.toteBag?.storageType || s.package.storageType || 'NORMAL') as StorageType;
 
         uniqueMap.set(s.packageId!, {
@@ -5094,10 +5140,12 @@ export class OrderService {
           type: 'ORDER',
           status: 'SUCCESS',
           scannedAt: new Date(s.scannedAt).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }),
-          message: WarehouseMessages.sortInstruction(shortCode),
+          message: toteCode
+            ? WarehouseMessages.sortInstruction(shortCode)
+            : 'Đã hạ bãi nhập kho — chờ quét phân loại vào sọt',
           zoneCode,
           zoneName,
-          toteCode,
+          toteCode: toteCode || '',
           shortCode,
           storageType,
           storageTypeLabel: STORAGE_TYPE_LABEL_VI[storageType] || 'Thường',
@@ -5339,9 +5387,170 @@ export class OrderService {
       );
     }
 
-    const result: Array<{ zoneCode: string; totes: any[] }> = [];
+    // Load loose packages waiting in this facility's zones without a toteBag at THIS facility.
+    // If they arrived inside an original ToteBag from another hub (e.g. truck unloaded at ZONE-P-INBOUND),
+    // project that original ToteBag directly into the zone's DL/DV/TH column without mutating origin DB history.
+    const pendingPackagesByZone = new Map<string, any[]>();
+    if (targetFacilityId) {
+      const loosePackages = await prisma.package.findMany({
+        where: {
+          currentFacilityId: targetFacilityId,
+          currentZoneId: { not: null },
+          order: {
+            status: { in: ['AT_HUB', 'ARRIVED_ORIGIN_FACILITY'] },
+          },
+          warehouseScans: {
+            none: {
+              facilityId: targetFacilityId,
+              toteBagId: { not: null },
+            },
+          },
+        },
+        include: {
+          currentZone: { select: { zoneCode: true } },
+          order: {
+            select: {
+              orderCode: true,
+              receiverName: true,
+              destinationFacility: { select: { facilityName: true } },
+            },
+          },
+          warehouseScans: {
+            where: {
+              facilityId: { not: targetFacilityId },
+              toteBagId: { not: null },
+            },
+            orderBy: { scannedAt: 'desc' },
+            take: 1,
+            include: {
+              toteBag: true,
+              facility: { select: { facilityName: true } },
+            },
+          },
+        },
+        orderBy: { updatedAt: 'desc' },
+        take: 200,
+      });
+
+      const inboundToteGroups = new Map<
+        string,
+        {
+          zoneCode: string;
+          tote: any;
+          originFacilityName: string;
+          remainingPackageCount: number;
+          scannedAt: Date;
+        }
+      >();
+
+      for (const pkg of loosePackages) {
+        const zCode = pkg.currentZone?.zoneCode;
+        if (!zCode) continue;
+
+        const originScan = pkg.warehouseScans?.[0];
+        const originTote = originScan?.toteBag;
+
+        if (originTote) {
+          const groupKey = `${zCode}::${originTote.id}`;
+          const existingGroup = inboundToteGroups.get(groupKey);
+          if (existingGroup) {
+            existingGroup.remainingPackageCount += 1;
+          } else {
+            inboundToteGroups.set(groupKey, {
+              zoneCode: zCode,
+              tote: originTote,
+              originFacilityName: originScan.facility?.facilityName || '',
+              remainingPackageCount: 1,
+              scannedAt: pkg.updatedAt,
+            });
+          }
+          continue;
+        }
+
+        if (!pendingPackagesByZone.has(zCode)) {
+          pendingPackagesByZone.set(zCode, []);
+        }
+        const stType = (pkg.storageType || 'NORMAL') as StorageType;
+        pendingPackagesByZone.get(zCode)!.push({
+          id: pkg.id,
+          packageCode: pkg.packageCode,
+          orderCode: pkg.order?.orderCode || pkg.packageCode,
+          weightKg: Number(pkg.weight || 0),
+          storageType: stType,
+          storageTypeLabel: STORAGE_TYPE_LABEL_VI[stType] || 'Thường',
+          receiverName: pkg.order?.receiverName || '',
+          destinationFacilityName: pkg.order?.destinationFacility?.facilityName || '',
+          updatedAt: new Date(pkg.updatedAt).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }),
+        });
+      }
+
+      for (const group of inboundToteGroups.values()) {
+        const { zoneCode, tote, originFacilityName, remainingPackageCount, scannedAt } = group;
+        if (!zoneTotesMap.has(zoneCode)) {
+          zoneTotesMap.set(zoneCode, []);
+        }
+        // Avoid duplicating if the tote was somehow already listed in this zone
+        if (zoneTotesMap.get(zoneCode)!.some((existing: any) => existing.id === tote.id)) {
+          continue;
+        }
+        const storageType = (tote.storageType || 'NORMAL') as StorageType;
+        const shortCode = extractShortToteCode(tote.toteCode);
+        const currentWeightKg = Number(tote.currentWeightKg || 0);
+        const currentVolumeCm3 = Number(tote.currentVolumeCm3 || 0);
+        const maxWeightKg = tote.maxWeightKg !== null ? Number(tote.maxWeightKg) : null;
+        const tareWeightKg = tote.tareWeightKg !== null ? Number(tote.tareWeightKg) : null;
+        const maxFillRatio = tote.maxFillRatio !== null ? Number(tote.maxFillRatio) : null;
+        const innerL = tote.innerLengthCm !== null ? Number(tote.innerLengthCm) : null;
+        const innerW = tote.innerWidthCm !== null ? Number(tote.innerWidthCm) : null;
+        const innerH = tote.innerHeightCm !== null ? Number(tote.innerHeightCm) : null;
+        const innerVol = innerL && innerW && innerH ? innerL * innerW * innerH : null;
+        const maxUsableVolumeCm3 =
+          innerVol && maxFillRatio ? Math.round(innerVol * maxFillRatio * 100) / 100 : null;
+        const weightRatio =
+          maxWeightKg && maxWeightKg > 0 ? Math.round((currentWeightKg / maxWeightKg) * 10000) / 10000 : null;
+        const fillRatio =
+          innerVol && innerVol > 0 ? Math.round((currentVolumeCm3 / innerVol) * 10000) / 10000 : null;
+
+        zoneTotesMap.get(zoneCode)!.push({
+          toteCode: tote.toteCode,
+          status: 'INBOUND_ARRIVED',
+          isInboundTote: true,
+          originFacilityName,
+          packageCount: remainingPackageCount,
+          sealedAt: tote.sealedAt
+            ? new Date(tote.sealedAt).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })
+            : null,
+          createdAt: new Date(scannedAt).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }),
+          id: tote.id,
+          shortCode,
+          storageType,
+          storageTypeLabel: STORAGE_TYPE_LABEL_VI[storageType] || 'Thường',
+          isLegacy: false,
+          openedAt: tote.openedAt.toISOString(),
+          openMinutes: 0,
+          maxOpenMinutes: runtimeConfig.frozenMaxOpenMinutes,
+          isFrozenOverdue: false,
+          frozenWarning: null,
+          currentWeightKg,
+          maxWeightKg,
+          tareWeightKg,
+          weightRatio,
+          currentVolumeCm3,
+          maxUsableVolumeCm3,
+          maxFillRatio,
+          fillRatio,
+          transportInfo: null,
+        });
+      }
+    }
+
+    const result: Array<{ zoneCode: string; totes: any[]; pendingPackages: any[] }> = [];
     for (const [zoneCode, totes] of zoneTotesMap.entries()) {
-      result.push({ zoneCode, totes });
+      result.push({
+        zoneCode,
+        totes,
+        pendingPackages: pendingPackagesByZone.get(zoneCode) || [],
+      });
     }
 
     return result;

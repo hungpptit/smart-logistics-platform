@@ -1,0 +1,144 @@
+%%{init: {'theme': 'base', 'themeVariables': {'background': '#ffffff', 'primaryColor': '#ffffff', 'primaryTextColor': '#000000', 'primaryBorderColor': '#000000', 'secondaryColor': '#f2f2f2', 'secondaryTextColor': '#000000', 'secondaryBorderColor': '#000000', 'tertiaryColor': '#ffffff', 'tertiaryTextColor': '#000000', 'tertiaryBorderColor': '#000000', 'lineColor': '#000000', 'textColor': '#000000', 'attributeBackgroundColorOdd': '#ffffff', 'attributeBackgroundColorEven': '#f5f5f5', 'edgeLabelBackground': '#ffffff'}}}%%
+erDiagram
+    direction TB
+    %% =========================================================
+    %% PHAN HE 8: THEO DOI, QUET KHO, SOT HANG & KY NHAN (POD)
+    %% =========================================================
+
+    TrackingEvent {
+        uuid id PK
+        uuid shipment_id FK
+        uuid route_stop_id FK
+        enum event_type "TrackingEventType"
+        text description
+        double latitude
+        double longitude
+        uuid created_by FK
+        timestamptz created_at
+    }
+
+    WarehouseScan {
+        uuid id PK
+        uuid facility_id FK
+        uuid shipment_id FK
+        uuid package_id FK
+        uuid scanned_by FK
+        uuid tote_bag_id FK
+        int placement_order
+        boolean place_on_top
+        json rotated_dims
+        timestamptz scanned_at
+    }
+
+    ToteBag {
+        uuid id PK
+        varchar tote_code UK
+        varchar zone_code
+        uuid facility_id FK
+        enum storage_type "StorageType"
+        enum status "ToteStatus"
+        decimal inner_length_cm
+        decimal inner_width_cm
+        decimal inner_height_cm
+        decimal outer_length_cm
+        decimal outer_width_cm
+        decimal outer_height_cm
+        decimal max_weight_kg
+        decimal tare_weight_kg
+        decimal max_fill_ratio
+        decimal current_weight_kg
+        decimal current_volume_cm3
+        timestamptz opened_at
+        timestamptz frozen_alert_sent_at
+        timestamptz sealed_at
+        timestamptz created_at
+        timestamptz updated_at
+    }
+
+    ToteCodeCounter {
+        uuid id PK
+        uuid facility_id FK
+        varchar zone_code
+        enum storage_type "StorageType"
+        int last_seq
+        timestamptz updated_at
+    }
+
+    PackingException {
+        uuid id PK
+        varchar raw_code
+        varchar reason_code
+        text message
+        uuid facility_id FK
+        uuid order_id FK
+        uuid package_id FK
+        boolean resolved
+        int occurrence_count
+        timestamptz last_seen_at
+        timestamptz created_at
+    }
+
+    DeliveryProof {
+        uuid id PK
+        uuid shipment_id FK
+        uuid route_stop_id FK,UK
+        enum delivery_result "DeliveryResult"
+        decimal actual_cod_collected
+        varchar file_url
+        enum failure_reason "DeliveryFailureReason"
+        double verified_latitude
+        double verified_longitude
+        timestamptz created_at
+    }
+
+    %% Bang tham chieu
+    Shipment {
+        uuid id PK
+        varchar shipment_code UK
+    }
+
+    RouteStop {
+        uuid id PK
+        int sequence
+    }
+
+    Facility {
+        uuid id PK
+        varchar facility_code UK
+    }
+
+    Order {
+        uuid id PK
+        varchar order_code UK
+    }
+
+    Package {
+        uuid id PK
+        varchar package_code UK
+    }
+
+    User {
+        uuid id PK
+        varchar username UK
+    }
+
+    %% Quan he
+    Shipment ||--o{ TrackingEvent : "ghi nhan hanh trinh"
+    RouteStop o|--o{ TrackingEvent : "tai diem dung"
+    User o|--o{ TrackingEvent : "tao boi"
+
+    Facility o|--o{ WarehouseScan : "quet tai kho"
+    Shipment o|--o{ WarehouseScan : "quet van don"
+    Package o|--o{ WarehouseScan : "quet kien hang"
+    User ||--o{ WarehouseScan : "nguoi quet"
+    ToteBag o|--o{ WarehouseScan : "dong vao sot"
+
+    Facility o|--o{ ToteBag : "thuoc buu cuc"
+    Facility ||--o{ ToteCodeCounter : "dem ma sot"
+
+    Facility ||--o{ PackingException : "xay ra tai"
+    Order o|--o{ PackingException : "lien quan don"
+    Package o|--o{ PackingException : "lien quan kien"
+
+    Shipment o|--o{ DeliveryProof : "bang chung giao"
+    RouteStop ||--o| DeliveryProof : "ky nhan diem dung"

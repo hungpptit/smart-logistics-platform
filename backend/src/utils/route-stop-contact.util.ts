@@ -172,13 +172,22 @@ function sanitizeEnrichedOrder(order: any): any {
   };
 }
 
+export interface HandoffDriverContact {
+  name?: string | null;
+  phone?: string | null;
+}
+
 /**
  * Resolves contact info for a single route stop:
  * - PICKUP (or Express return-to-sender): sender / shop contact (customerAddresses -> customer fallback)
  * - DELIVERY: receiver contact
- * - HUB / facility / street driver handoff: null (no customer call target)
+ * - Street driver handoff: Driver A's contact when provided (never falls back to customer phone)
+ * - HUB / facility: null (no customer call target)
  */
-export function resolveStopContactInfo(stop: any): StopContactInfo {
+export function resolveStopContactInfo(
+  stop: any,
+  handoffDriverContact?: HandoffDriverContact | null
+): StopContactInfo {
   const order = extractOrderFromStop(stop);
   const { senderName, senderPhone } = resolveOrderSenderInfo(order);
   const receiverName = trimOrNull(order?.receiverName);
@@ -187,7 +196,7 @@ export function resolveStopContactInfo(stop: any): StopContactInfo {
   const stopType = String(stop?.stopType || '').trim().toUpperCase();
   const isFacilityOrHub = stopType === 'HUB' || Boolean(stop?.facilityId);
 
-  if (isFacilityOrHub || isExpressDriverHandoffStop(stop)) {
+  if (isFacilityOrHub) {
     return {
       senderName,
       senderPhone,
@@ -195,6 +204,17 @@ export function resolveStopContactInfo(stop: any): StopContactInfo {
       receiverPhone,
       contactName: null,
       contactPhone: null,
+    };
+  }
+
+  if (isExpressDriverHandoffStop(stop)) {
+    return {
+      senderName,
+      senderPhone,
+      receiverName,
+      receiverPhone,
+      contactName: trimOrNull(handoffDriverContact?.name),
+      contactPhone: normalizeVietnamPhone(handoffDriverContact?.phone),
     };
   }
 
@@ -234,11 +254,14 @@ export function resolveStopContactInfo(stop: any): StopContactInfo {
  * Attaches `contactName` / `contactPhone` to each stop and `senderName` / `senderPhone`
  * to embedded order objects while removing raw `pickupAddress.customerAddresses`.
  */
-export function enrichRouteStopsWithContact<T extends { stops?: any[] }>(route: T): T {
+export function enrichRouteStopsWithContact<T extends { stops?: any[] }>(
+  route: T,
+  handoffDriverContact?: HandoffDriverContact | null
+): T {
   if (!route || !Array.isArray(route.stops)) return route;
 
   const enrichedStops = route.stops.map((stop) => {
-    const contact = resolveStopContactInfo(stop);
+    const contact = resolveStopContactInfo(stop, handoffDriverContact);
     const enrichedOrder = stop.order ? sanitizeEnrichedOrder(stop.order) : stop.order;
 
     let enrichedShipment = stop.shipment;
