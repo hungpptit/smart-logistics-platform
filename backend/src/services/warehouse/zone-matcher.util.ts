@@ -87,7 +87,7 @@ export function matchFacilityZoneByAdminHierarchy<T extends FacilityZoneCandidat
       if (pCode === '75' && zCode.includes('DONGNAI')) return true;
       if (pCode === '74' && zCode.includes('BINHDUONG')) return true;
       if (pCode === '77' && zCode.includes('VUNGTAU')) return true;
-      if (pCode === '01' && (zCode.includes('DISPATCH-HANOI') || zCode.includes('NORTH-DISPATCH'))) return true;
+      if (pCode === '01' && zCode.includes('DISPATCH-HANOI')) return true;
       if (pCode === '31' && zCode.includes('HAIPHONG')) return true;
       if (pCode === '22' && zCode.includes('QUANGNINH')) return true;
       if (pCode === '30' && zCode.includes('HAIDUONG')) return true;
@@ -106,7 +106,13 @@ export function matchFacilityZoneByAdminHierarchy<T extends FacilityZoneCandidat
       if (destRegionId === 2 && (zCode.includes('REGION2') || zCode.includes('NORTH-DISPATCH') || zCode.includes('NORTH'))) return true;
       if (destRegionId === 3 && (zCode.includes('REGION3') || zCode.includes('NORTH-CENTRAL'))) return true;
       if (destRegionId === 4 && (zCode.includes('REGION4') || zCode.includes('CENTRAL-DISPATCH') || zCode.includes('CENTRAL'))) return true;
-      if (destRegionId === 5 && (zCode.includes('REGION5') || zCode.includes('SOUTH-DISPATCH') || zCode.includes('SOUTH'))) return true;
+      if (
+        destRegionId === 5 &&
+        (zCode.includes('REGION5') ||
+          zCode.includes('SOUTH-DISPATCH') ||
+          (zCode.includes('SOUTH') && !zCode.includes('REGION4') && !zCode.includes('SOUTH-CENTRAL')))
+      )
+        return true;
       if (destRegionId === 6 && (zCode.includes('REGION6') || zCode.includes('MEKONG'))) return true;
       return false;
     });

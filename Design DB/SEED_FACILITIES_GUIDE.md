@@ -43,11 +43,12 @@ Hoặc chạy gộp cả 6 miền bằng PowerShell:
 
 ---
 
-### Bước 3 — Bổ sung Nhân viên & Tài xế trung chuyển cho Kho Cấp 1 & Cấp 2
-Tạo bổ sung **Nhân viên kho (`STAFF`)** và **Tài xế trung chuyển (`LINEHAUL_TRANSFER`)** kèm xe `CONTAINER` (Cấp 1, bằng `FC`) / `TRUCK_1T5` (Cấp 2, bằng `C`), phân công xe và GPS cho tất cả kho Cấp 1 & Cấp 2 còn thiếu:
+### Bước 3 — Bổ sung Nhân viên, Tài xế trung chuyển & Zone phân luồng Cấp 1 / Cấp 2
+Tạo bổ sung **Nhân viên kho (`STAFF`)**, **Tài xế trung chuyển (`LINEHAUL_TRANSFER`)** kèm xe `CONTAINER` / `TRUCK_1T5`, và **Zone xuất tỉnh nội miền + liên miền** cho 6 Kho Tổng Miền:
 
 ```powershell
 npx tsx prisma/seeds/tier1_2_staff_drivers.seed.ts
+npx tsx prisma/seeds/tier1_zones.seed.ts
 ```
 
 ---
