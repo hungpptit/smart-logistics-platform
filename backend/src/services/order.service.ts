@@ -37,6 +37,10 @@ import {
   UNPICKED_BLOCKED_STATUSES,
 } from '../utils/pickup-handover.util';
 import { expressDispatchService } from './routing/express_dispatch.service';
+import {
+  canTransitionStandardReturnToReturned,
+  resolveReturnRoutingTarget,
+} from './returns/standard-return.util';
 import { canPrepayShipping, hasPaymentLockedOrderEdit, resolveAndValidateShippingPaymentTiming } from '../utils/payment-eligibility';
 import {
   assertImmutableCollectorDriverId,
@@ -1896,6 +1900,26 @@ export class OrderService {
             );
           }
         }
+        if (
+          dto.status === OrderStatus.RETURNED &&
+          !isExpressServiceCode(order.service?.serviceCode)
+        ) {
+          const returnCheck = canTransitionStandardReturnToReturned({
+            orderStatus: order.status,
+            serviceCode: order.service?.serviceCode,
+            deliveryFailedCount: order.deliveryFailedCount,
+            originFacilityId: order.originFacilityId,
+            currentFacilityId: order.package?.currentFacilityId ?? null,
+            isAdmin: false,
+            allowedFacilityIds: staffScope.allowedFacilityIds,
+          });
+          if (!returnCheck.allowed) {
+            throw new ForbiddenException(
+              returnCheck.reason || 'Không đủ điều kiện xác nhận hoàn trả đơn hàng thường.',
+              'STANDARD_RETURN_NOT_AT_ORIGIN'
+            );
+          }
+        }
         const physicalFacilityId =
           order.package?.currentFacilityId ?? order.destinationFacilityId;
         if (
@@ -3135,13 +3159,10 @@ export class OrderService {
         });
       }
 
-      // Hook hàng đợi hoàn tiền Admin sau CANCELLED / DELIVERY_FAILED / RETURNED (Phase A.3)
-      // Cô lập Hỏa tốc: khi đơn Hỏa tốc đã chạy giao thất bại -> trả về Người gửi (DELIVERY_FAILED / RETURNED),
-      // KHÔNG đưa vào hàng đợi hoàn cước chiều đi vì Người gửi phải thanh toán chiều đi + 70% chiều hoàn.
-      const shouldEnqueueRefund =
-        dto.status === OrderStatus.CANCELLED ||
-        (!isExpressOrder &&
-          (dto.status === OrderStatus.DELIVERY_FAILED || dto.status === OrderStatus.RETURNED));
+      // Hook hàng đợi hoàn tiền Admin sau CANCELLED (Phase A.3)
+      // Không hoàn cước chiều đi khi đơn đã chạy giao thất bại / chuyển hoàn (DELIVERY_FAILED / RETURNED):
+      // cả đơn Hỏa tốc lẫn đơn thường đều không hoàn cước chiều đi và tính thêm 70% phí hoàn chiều về.
+      const shouldEnqueueRefund = dto.status === OrderStatus.CANCELLED;
       if (shouldEnqueueRefund) {
         await enqueueOrderRefundIfApplicable(tx, {
           orderId: freshOrder.id,
@@ -4614,33 +4635,59 @@ export class OrderService {
       order.deliveryAddress?.wardRelation?.province?.administrativeRegionId ||
       order.destinationFacility?.province?.administrativeRegionId ||
       order.destinationFacility?.address?.wardRelation?.province?.administrativeRegionId;
+    const originProvinceCodeName =
+      order.pickupAddress?.wardRelation?.province?.codeName ||
+      order.originFacility?.province?.codeName ||
+      order.originFacility?.address?.wardRelation?.province?.codeName;
+    const originRegionId =
+      order.pickupAddress?.wardRelation?.province?.administrativeRegionId ||
+      order.originFacility?.province?.administrativeRegionId ||
+      order.originFacility?.address?.wardRelation?.province?.administrativeRegionId;
 
-    const isIntraWard = Boolean(
-      (order.destinationFacilityId && order.destinationFacilityId === currentFacility.id) ||
-        (currentFacilityWardCode && destWardCode && currentFacilityWardCode === destWardCode) ||
-        (originWardCode && destWardCode && originWardCode === destWardCode)
-    );
-    const isIntraProvince = Boolean(
-      (currentFacilityProvinceCode && destProvinceCode && currentFacilityProvinceCode === destProvinceCode) ||
-        (order.destinationFacility?.provinceCode &&
-          currentFacilityProvinceCode &&
-          order.destinationFacility.provinceCode === currentFacilityProvinceCode)
-    );
+    const destProvinceName =
+      order.deliveryAddress?.wardRelation?.province?.name ||
+      order.destinationFacility?.province?.name;
+    const originProvinceName =
+      order.pickupAddress?.wardRelation?.province?.name ||
+      order.originFacility?.province?.name;
+
+    const routingTarget = resolveReturnRoutingTarget({
+      orderStatus: order.status,
+      serviceCode: order.service?.serviceCode,
+      currentFacilityId: currentFacility.id,
+      currentFacilityProvinceCode,
+      currentFacilityWardCode,
+      originFacilityId: order.originFacilityId,
+      originWardCode,
+      originProvinceCode,
+      originProvinceCodeName,
+      originProvinceName,
+      originRegionId,
+      originFacilityName: order.originFacility?.facilityName,
+      destFacilityId: order.destinationFacilityId,
+      destWardCode,
+      destProvinceCode,
+      destProvinceCodeName,
+      destProvinceName,
+      destRegionId,
+      destFacilityName: order.destinationFacility?.facilityName,
+    });
+
+    const isIntraWard = routingTarget.isIntraWard;
+    const isIntraProvince = routingTarget.isIntraProvince;
 
     const matchedZone = matchFacilityZoneByAdminHierarchy(currentFacility.facilityZones, {
       originWardCode,
       destWardCode,
       originProvinceCode,
-      destProvinceCode,
-      destProvinceCodeName,
-      destRegionId,
+      destProvinceCode: routingTarget.targetProvinceCode,
+      destProvinceCodeName: routingTarget.targetProvinceCodeName,
+      destRegionId: routingTarget.targetRegionId,
       isIntraWard,
       isIntraProvince,
       isReturnOrder: order.status === OrderStatus.RETURNING,
-      destFacilityName: order.destinationFacility?.facilityName,
-      destProvinceName:
-        order.deliveryAddress?.wardRelation?.province?.name ||
-        order.destinationFacility?.province?.name,
+      destFacilityName: routingTarget.targetFacilityName,
+      destProvinceName: routingTarget.targetProvinceName,
     });
 
     if (!matchedZone) {
@@ -4726,14 +4773,13 @@ export class OrderService {
             );
 
             // Preserve safety guard when a RETURNING order is explicitly scanned into a delivery/dispatch zone
+            // (allow automatic reverse-return routing at intermediate hubs without a RETURN zone)
             if (
               !validationRes.isDeliveryReturn &&
               freshOrder.status === OrderStatus.RETURNING &&
-              ((providedZone &&
-                (providedZone.zoneCode === 'ZONE-W-LOCAL-DELIVERY' ||
-                  providedZone.zoneCode === 'ZONE-W-PROVINCE-DISPATCH')) ||
-                resolvedZone.zoneCode === 'ZONE-W-LOCAL-DELIVERY' ||
-                resolvedZone.zoneCode === 'ZONE-W-PROVINCE-DISPATCH')
+              providedZone &&
+              (providedZone.zoneCode === 'ZONE-W-LOCAL-DELIVERY' ||
+                providedZone.zoneCode === 'ZONE-W-PROVINCE-DISPATCH')
             ) {
               throw new BadRequestException(
                 `Đơn hàng ${freshOrder.orderCode} đang chuyển hoàn, không thể phân loại vào khu xuất đi giao.`
