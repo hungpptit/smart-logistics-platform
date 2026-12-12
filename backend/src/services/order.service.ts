@@ -5169,6 +5169,11 @@ export class OrderService {
       }),
       prisma.toteBag.findMany({
         where: targetFacilityId ? { facilityId: targetFacilityId } : {},
+        include: {
+          destinationFacility: {
+            select: { id: true, facilityCode: true, facilityName: true },
+          },
+        },
         orderBy: [{ createdAt: 'desc' }],
       }),
       warehouseConfigService.getRuntimeConfig(),
@@ -5327,6 +5332,9 @@ export class OrderService {
         maxUsableVolumeCm3,
         maxFillRatio,
         fillRatio,
+        destinationFacilityId: tote.destinationFacilityId ?? null,
+        destinationFacilityCode: tote.destinationFacility?.facilityCode ?? null,
+        destinationFacilityName: tote.destinationFacility?.facilityName ?? null,
         transportInfo:
           tote.status === 'LOADED'
             ? transportInfoByShipmentId.get(loadedToteShipmentIdMap.get(tote.id) || '') || null

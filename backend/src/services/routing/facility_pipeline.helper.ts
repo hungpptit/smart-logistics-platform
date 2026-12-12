@@ -1,4 +1,5 @@
 import { prisma } from '../../config/prisma';
+import { isStandardReturningOrder } from '../returns/standard-return.util';
 
 export interface OrderFacilityPipelineResult {
   validPipeline: any[];
@@ -156,5 +157,221 @@ export async function resolveOrderFacilityPipeline(sampleOrder: any): Promise<Or
     receiverProvCode,
     senderWardCode,
     receiverWardCode,
+  };
+}
+
+export interface ResolveNextFacilityOptions {
+  zoneCode?: string | null;
+  facilityTypeCode?: string | null;
+  facilityProvinceCode?: string | null;
+  parentFacilityId?: string | null;
+  dbClient?: { order: typeof prisma.order; facility: typeof prisma.facility };
+}
+
+export interface NextFacilityResolution {
+  nextFacilityId: string | null;
+  nextFacilityName: string | null;
+  isLocalDelivery: boolean;
+  isReturning: boolean;
+  pipeline: any[];
+}
+
+const ORDER_ROUTING_INCLUDE = {
+  service: { select: { serviceCode: true } },
+  destinationFacility: {
+    include: {
+      address: true,
+      facilityType: true,
+      parentFacility: { include: { facilityType: true, parentFacility: true } },
+    },
+  },
+  originFacility: {
+    include: {
+      address: true,
+      facilityType: true,
+      parentFacility: { include: { facilityType: true, parentFacility: true } },
+    },
+  },
+  pickupAddress: {
+    include: { wardRelation: { include: { province: { include: { administrativeRegion: true } } } } },
+  },
+  deliveryAddress: {
+    include: { wardRelation: { include: { province: { include: { administrativeRegion: true } } } } },
+  },
+} as const;
+
+/**
+ * Resolves the SINGLE next-hop facility ID for an order currently at `currentFacilityId`.
+ * Supports forward (3-2-1-1-2-3) and reverse RETURNING paths, and returns `nextFacilityId = null`
+ * when the order is at its final delivery/return-to-shop station (or in a LOCAL zone).
+ */
+export async function resolveOrderNextFacilityId(
+  orderInput: any,
+  currentFacilityId: string | null | undefined,
+  options: ResolveNextFacilityOptions = {}
+): Promise<NextFacilityResolution> {
+  const zCodeUpper = (options.zoneCode || '').toUpperCase();
+  const isReturning = isStandardReturningOrder({
+    status: orderInput?.status,
+    serviceCode: orderInput?.service?.serviceCode ?? orderInput?.serviceCode ?? null,
+  });
+
+  if (zCodeUpper.includes('LOCAL')) {
+    return {
+      nextFacilityId: null,
+      nextFacilityName: null,
+      isLocalDelivery: true,
+      isReturning,
+      pipeline: [],
+    };
+  }
+
+  let fullOrder = orderInput;
+  const hasOriginDetails =
+    !orderInput?.originFacilityId || Boolean(orderInput?.originFacility?.facilityType);
+  const hasDestDetails =
+    !orderInput?.destinationFacilityId || Boolean(orderInput?.destinationFacility?.facilityType);
+  const hasRoutingRelations =
+    Boolean(fullOrder) &&
+    hasOriginDetails &&
+    hasDestDetails &&
+    ('pickupAddress' in (fullOrder || {})) &&
+    ('deliveryAddress' in (fullOrder || {}));
+
+  if (!hasRoutingRelations && orderInput?.id) {
+    const db = options.dbClient ?? prisma;
+    const loaded = await db.order.findUnique({
+      where: { id: orderInput.id },
+      include: ORDER_ROUTING_INCLUDE,
+    });
+    if (loaded) {
+      fullOrder = orderInput?.status ? { ...loaded, status: orderInput.status } : loaded;
+    }
+  }
+
+  if (!fullOrder || !currentFacilityId) {
+    return {
+      nextFacilityId: null,
+      nextFacilityName: null,
+      isLocalDelivery: false,
+      isReturning,
+      pipeline: [],
+    };
+  }
+
+  const pipelineRes = await resolveOrderFacilityPipeline(fullOrder);
+  const {
+    validPipeline,
+    wsOrigin,
+    hubOrigin,
+    scOrigin,
+    wsDest,
+    hubDest,
+    scDest,
+    senderProvCode,
+    receiverProvCode,
+  } = pipelineRes;
+
+  const effectivePipeline = isReturning ? [...validPipeline].reverse() : validPipeline;
+
+  if (effectivePipeline.length === 0) {
+    return {
+      nextFacilityId: null,
+      nextFacilityName: null,
+      isLocalDelivery: false,
+      isReturning,
+      pipeline: [],
+    };
+  }
+
+  let currentIdx = effectivePipeline.findIndex((node) => node.id === currentFacilityId);
+
+  // Fallback by facility tier & province when the exact facility ID is not in the nominal chain
+  if (currentIdx === -1) {
+    let facType = options.facilityTypeCode;
+    let facProv = options.facilityProvinceCode;
+    if (!facType) {
+      const db = options.dbClient ?? prisma;
+      const fac = await db.facility.findUnique({
+        where: { id: currentFacilityId },
+        include: { facilityType: true },
+      });
+      facType = fac?.facilityType?.typeCode;
+      facProv = fac?.provinceCode;
+    }
+
+    if (facType === 'WARD_STATION' || facType === 'LAST_MILE_STATION' || facType === 'MICRO_HUB') {
+      const targetWs = isReturning ? wsDest : wsOrigin;
+      currentIdx = effectivePipeline.findIndex((p) => p.id === targetWs?.id);
+    } else if (facType === 'PROVINCIAL_HUB') {
+      const isAtOriginProv = facProv === senderProvCode;
+      const isAtDestProv = facProv === receiverProvCode;
+      const targetHub = isReturning
+        ? isAtDestProv
+          ? hubDest
+          : hubOrigin
+        : isAtOriginProv
+          ? hubOrigin
+          : hubDest;
+      currentIdx = effectivePipeline.findIndex((p) => p.id === targetHub?.id);
+    } else if (facType === 'SORTING_CENTER') {
+      const targetSc = isReturning
+        ? facProv === receiverProvCode
+          ? scDest
+          : scOrigin
+        : facProv === receiverProvCode
+          ? scDest
+          : scOrigin;
+      currentIdx = effectivePipeline.findIndex((p) => p.id === targetSc?.id);
+    }
+  }
+
+  if (currentIdx === -1) {
+    if (options.parentFacilityId && options.parentFacilityId !== currentFacilityId) {
+      return {
+        nextFacilityId: options.parentFacilityId,
+        nextFacilityName: null,
+        isLocalDelivery: false,
+        isReturning,
+        pipeline: effectivePipeline,
+      };
+    }
+    return {
+      nextFacilityId: null,
+      nextFacilityName: null,
+      isLocalDelivery: false,
+      isReturning,
+      pipeline: effectivePipeline,
+    };
+  }
+
+  // Already at the final station in the pipeline (final ward delivery or return-to-shop origin station)
+  if (currentIdx === effectivePipeline.length - 1) {
+    return {
+      nextFacilityId: null,
+      nextFacilityName: null,
+      isLocalDelivery: true,
+      isReturning,
+      pipeline: effectivePipeline,
+    };
+  }
+
+  const nextNode = effectivePipeline[currentIdx + 1];
+  if (!nextNode || nextNode.id === currentFacilityId) {
+    return {
+      nextFacilityId: null,
+      nextFacilityName: null,
+      isLocalDelivery: true,
+      isReturning,
+      pipeline: effectivePipeline,
+    };
+  }
+
+  return {
+    nextFacilityId: nextNode.id,
+    nextFacilityName: nextNode.facilityName || null,
+    isLocalDelivery: false,
+    isReturning,
+    pipeline: effectivePipeline,
   };
 }

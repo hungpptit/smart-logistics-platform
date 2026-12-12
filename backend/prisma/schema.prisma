@@ -507,9 +507,10 @@ model Facility {
   province          Province?         @relation(fields: [provinceCode], references: [code], onDelete: SetNull)
   manager           User?             @relation("FacilityManager", fields: [managerUserId], references: [id], onDelete: SetNull)
   address           Address?          @relation(fields: [addressId], references: [id], onDelete: SetNull)
-  facilityZones     FacilityZone[]
-  toteBags          ToteBag[]
-  toteCodeCounters  ToteCodeCounter[]
+  facilityZones        FacilityZone[]
+  toteBags             ToteBag[]          @relation("ToteOriginFacility")
+  destinationToteBags  ToteBag[]          @relation("ToteDestinationFacility")
+  toteCodeCounters     ToteCodeCounter[]
   packingExceptions PackingException[]
   transfersFrom     ShipmentTransfer[] @relation("TransferFromFacility")
   transfersTo       ShipmentTransfer[] @relation("TransferToFacility")
@@ -1314,8 +1315,9 @@ model ToteBag {
   id               String          @id @default(uuid()) @db.Uuid
   toteCode         String          @unique @map("tote_code") @db.VarChar(100)
   zoneCode         String          @map("zone_code") @db.VarChar(50)
-  facilityId       String?         @map("facility_id") @db.Uuid
-  storageType      StorageType     @default(NORMAL) @map("storage_type")
+  facilityId            String?         @map("facility_id") @db.Uuid
+  destinationFacilityId String?         @map("destination_facility_id") @db.Uuid
+  storageType           StorageType     @default(NORMAL) @map("storage_type")
   status           ToteStatus      @default(OPEN)
   innerLengthCm    Decimal?        @map("inner_length_cm") @db.Decimal(6, 2)
   innerWidthCm     Decimal?        @map("inner_width_cm") @db.Decimal(6, 2)
@@ -1335,12 +1337,14 @@ model ToteBag {
   createdAt        DateTime        @default(now()) @map("created_at") @db.Timestamptz
   updatedAt        DateTime        @updatedAt @map("updated_at") @db.Timestamptz
 
-  facility         Facility?       @relation(fields: [facilityId], references: [id], onDelete: SetNull)
-  warehouseScans   WarehouseScan[]
+  facility            Facility?       @relation("ToteOriginFacility", fields: [facilityId], references: [id], onDelete: SetNull)
+  destinationFacility Facility?       @relation("ToteDestinationFacility", fields: [destinationFacilityId], references: [id], onDelete: SetNull)
+  warehouseScans      WarehouseScan[]
 
   @@index([toteCode], name: "idx_tote_bags_code")
   @@index([facilityId, zoneCode], name: "idx_tote_bags_facility_zone")
   @@index([facilityId, zoneCode, storageType, status], name: "idx_tote_bags_fac_zone_type_status")
+  @@index([facilityId, zoneCode, storageType, destinationFacilityId, status], name: "idx_tote_bags_fac_zone_type_dest_status")
   @@map("tote_bags")
 }
 

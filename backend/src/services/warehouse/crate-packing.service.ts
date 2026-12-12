@@ -24,6 +24,7 @@ import {
 } from './packing.types';
 import { warehouseConfigService, WarehouseRuntimeConfig } from './warehouse-config.service';
 import { formatWarehouseErrorMessage, WarehouseMessages } from './warehouse-messages';
+import { resolveOrderNextFacilityId } from '../routing/facility_pipeline.helper';
 
 export const DEPARTED_FROM_OPEN_TOTE_ORDER_STATUSES: ReadonlySet<OrderStatus> = new Set([
   OrderStatus.OUT_FOR_DELIVERY,
@@ -506,8 +507,16 @@ export class CratePackingService {
     const storageType: StorageType = resolved.storageType;
     const placeOnTop: boolean = resolved.placeOnTop;
 
-    // 1. Serialize concurrent packing operations on the same (facilityId, zoneCode, storageType) bucket
-    const lockKey = `crate_pack:${facilityId}:${zone.zoneCode}:${storageType}`;
+    // 0. Resolve next-hop facility so totes never mix packages going to different next facilities
+    const nextFacilityRes = await resolveOrderNextFacilityId(order, facilityId, {
+      zoneCode: zone.zoneCode,
+      dbClient: tx as any,
+    });
+    const destinationFacilityId: string | null = nextFacilityRes.nextFacilityId;
+    const destBucketKey = destinationFacilityId ?? 'LOCAL';
+
+    // 1. Serialize concurrent packing operations on the same (facilityId, zoneCode, storageType, destinationFacilityId) bucket
+    const lockKey = `crate_pack:${facilityId}:${zone.zoneCode}:${storageType}:${destBucketKey}`;
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${lockKey}))`;
 
     // 2. Check if package is already placed in any tote at THIS facility
@@ -536,7 +545,7 @@ export class CratePackingService {
       }
     }
 
-    // Check idempotent re-scan: already inside an eligible OPEN standard tote of the exact same (facility, zone, storageType)
+    // Check idempotent re-scan: already inside an eligible OPEN standard tote of the exact same (facility, zone, storageType, destinationFacilityId)
     const sameBucketScan = existingFacilityScans.find(
       (s) =>
         s.toteBag &&
@@ -544,6 +553,7 @@ export class CratePackingService {
         s.toteBag.facilityId === facilityId &&
         s.toteBag.zoneCode === zone.zoneCode &&
         s.toteBag.storageType === storageType &&
+        (s.toteBag.destinationFacilityId ?? null) === destinationFacilityId &&
         isValidStandardToteCode(s.toteBag.toteCode, storageType) &&
         s.toteBag.maxWeightKg !== null
     );
@@ -631,16 +641,28 @@ export class CratePackingService {
       )
     );
 
-    // 4. Row-lock all OPEN totes for (facilityId, zoneCode, storageType) via FOR UPDATE
-    const lockedRows = await tx.$queryRaw<Array<{ id: string }>>`
-      SELECT id FROM "tote_bags"
-      WHERE "facility_id" = ${facilityId}::uuid
-        AND "zone_code" = ${zone.zoneCode}
-        AND "storage_type" = ${storageType}::"StorageType"
-        AND "status" = 'OPEN'::"ToteStatus"
-      ORDER BY "created_at" ASC
-      FOR UPDATE
-    `;
+    // 4. Row-lock all OPEN totes for (facilityId, zoneCode, storageType, destinationFacilityId) via FOR UPDATE
+    const lockedRows = destinationFacilityId
+      ? await tx.$queryRaw<Array<{ id: string }>>`
+          SELECT id FROM "tote_bags"
+          WHERE "facility_id" = ${facilityId}::uuid
+            AND "zone_code" = ${zone.zoneCode}
+            AND "storage_type" = ${storageType}::"StorageType"
+            AND "destination_facility_id" = ${destinationFacilityId}::uuid
+            AND "status" = 'OPEN'::"ToteStatus"
+          ORDER BY "created_at" ASC
+          FOR UPDATE
+        `
+      : await tx.$queryRaw<Array<{ id: string }>>`
+          SELECT id FROM "tote_bags"
+          WHERE "facility_id" = ${facilityId}::uuid
+            AND "zone_code" = ${zone.zoneCode}
+            AND "storage_type" = ${storageType}::"StorageType"
+            AND "destination_facility_id" IS NULL
+            AND "status" = 'OPEN'::"ToteStatus"
+          ORDER BY "created_at" ASC
+          FOR UPDATE
+        `;
     const lockedIds = lockedRows.map((r) => r.id);
 
     const openTotesDb =
@@ -864,6 +886,7 @@ export class CratePackingService {
           toteCode: persistedToteCode,
           zoneCode: zone.zoneCode,
           facilityId,
+          destinationFacilityId,
           storageType: storageType as PrismaStorageType,
           status: persistedStatus,
           innerLengthCm: createdSpec.innerLengthCm ?? runtimeConfig.crateSpec.innerLengthCm,

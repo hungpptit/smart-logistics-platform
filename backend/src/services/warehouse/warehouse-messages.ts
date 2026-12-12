@@ -18,6 +18,9 @@ export type WarehouseMessageErrorCode =
   | 'TOTE_ALREADY_LOADED'
   | 'TOTE_NOT_FOUND'
   | 'TOTE_EMPTY'
+  | 'TOTE_LOCAL_NOT_FOR_LINEHAUL'
+  | 'TOTE_MIXED_DESTINATION'
+  | 'TOTE_DESTINATION_MISMATCH'
   | 'UNDERLOAD_CONFIRM_REQUIRED'
   | 'TRUCK_LOAD_BLOCKED'
   | 'PACKING_EXCEPTION'
@@ -53,6 +56,8 @@ export interface WarehouseMessageParams {
   suggestedMaxWeightKg?: number;
   openMinutes?: number;
   shipmentCode?: string;
+  toteDestName?: string;
+  shipmentDestName?: string;
 }
 
 function roundKg(n: number): number {
@@ -194,6 +199,25 @@ export function formatWarehouseErrorMessage(
         message: `Sọt ${code} chưa có kiện hàng nào.`,
       };
 
+    case 'TOTE_LOCAL_NOT_FOR_LINEHAUL':
+      return {
+        message: `Sọt ${code} là hàng giao nội phường, không thể bốc lên xe tải trung chuyển.`,
+      };
+
+    case 'TOTE_MIXED_DESTINATION':
+      return {
+        message: `Sọt ${code} chứa các kiện hàng đi nhiều kho khác nhau. Vui lòng mở sọt phân loại lại trước khi bốc xe.`,
+      };
+
+    case 'TOTE_DESTINATION_MISMATCH': {
+      const toteDest = params.toteDestName || 'kho khác';
+      const shipDest = params.shipmentDestName || 'tuyến hiện tại';
+      return {
+        message: `Sọt ${code} đi ${toteDest}, không khớp với chuyến xe đang đi ${shipDest}.`,
+        details: 'Không thể bốc sọt khác hướng lên cùng một chuyến xe.',
+      };
+    }
+
     case 'UNDERLOAD_CONFIRM_REQUIRED': {
       const pct = params.weightRatio != null ? roundPct(params.weightRatio) : 0;
       const minPct = params.minLoadRatio != null ? roundPct(params.minLoadRatio) : 80;
@@ -282,6 +306,12 @@ export const WarehouseMessages = {
         return `Sọt ${shortCode} chưa được nạp: sọt đang mở, chưa đóng.`;
       case 'TOTE_ALREADY_LOADED':
         return `Sọt ${shortCode} chưa được nạp: sọt đã bốc lên xe khác.`;
+      case 'TOTE_LOCAL_NOT_FOR_LINEHAUL':
+        return `Sọt ${shortCode} chưa được nạp: là sọt giao nội phường, không đi trung chuyển.`;
+      case 'TOTE_MIXED_DESTINATION':
+        return `Sọt ${shortCode} chưa được nạp: chứa hàng đi nhiều kho khác nhau.`;
+      case 'TOTE_DESTINATION_MISMATCH':
+        return `Sọt ${shortCode} chưa được nạp: điểm đến của sọt khác với điểm đến của chuyến xe.`;
       default:
         return `Sọt ${shortCode} chưa được nạp thêm do không đủ điều kiện lên xe.`;
     }
@@ -300,6 +330,12 @@ export const WarehouseMessages = {
         return 'chưa đóng sọt';
       case 'TOTE_ALREADY_LOADED':
         return 'đã lên xe khác';
+      case 'TOTE_LOCAL_NOT_FOR_LINEHAUL':
+        return 'hàng nội phường';
+      case 'TOTE_MIXED_DESTINATION':
+        return 'lẫn nhiều hướng';
+      case 'TOTE_DESTINATION_MISMATCH':
+        return 'khác điểm đến chuyến xe';
       default:
         return 'không đủ điều kiện';
     }

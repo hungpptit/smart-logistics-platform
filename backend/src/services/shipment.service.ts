@@ -5,7 +5,7 @@ import { Prisma, ShipmentStatus, TrackingEventType, OrderStatus, RouteStatus, Ro
 import { TRACKING_EVENT_CONFIG } from '../constants/tracking.constant';
 import { SHIPMENT_TO_TRACKING_EVENT_MAP, SHIPMENT_TO_ORDER_SYNC_MAP } from '../constants/status.constant';
 import { getTrackingGateway } from '../gateways/tracking.gateway';
-import { resolveOrderFacilityPipeline } from './routing/facility_pipeline.helper';
+import { resolveOrderNextFacilityId } from './routing/facility_pipeline.helper';
 import { cratePackingService, EffectiveToteLoad, withDbRetry } from './warehouse/crate-packing.service';
 import { extractShortToteCode } from './warehouse/packing.engine';
 import {
@@ -631,9 +631,134 @@ export class ShipmentService {
     return result;
   }
 
+  private async resolveToteRoutingDestination(
+    tx: Prisma.TransactionClient | typeof prisma,
+    tote: {
+      id: string;
+      zoneCode: string;
+      facilityId?: string | null;
+      destinationFacilityId?: string | null;
+    },
+    originFacContext?: {
+      facilityTypeCode?: string | null;
+      provinceCode?: string | null;
+      parentFacilityId?: string | null;
+    }
+  ): Promise<{
+    isLocalOnly: boolean;
+    isMixed: boolean;
+    nextFacilityId: string | null;
+  }> {
+    if ((tote.zoneCode || '').toUpperCase().includes('LOCAL')) {
+      return { isLocalOnly: true, isMixed: false, nextFacilityId: null };
+    }
+
+    let facType = originFacContext?.facilityTypeCode ?? null;
+    let facProv = originFacContext?.provinceCode ?? null;
+    let facParentId = originFacContext?.parentFacilityId ?? null;
+
+    if (!facType && tote.facilityId) {
+      const originFac = await tx.facility.findUnique({
+        where: { id: tote.facilityId },
+        include: { facilityType: true },
+      });
+      facType = originFac?.facilityType?.typeCode ?? null;
+      facProv = originFac?.provinceCode ?? null;
+      facParentId = originFac?.parentFacilityId ?? null;
+    }
+
+    const scans = await tx.warehouseScan.findMany({
+      where: { toteBagId: tote.id, packageId: { not: null } },
+      select: {
+        package: {
+          select: {
+            id: true,
+            orderId: true,
+          },
+        },
+      },
+    });
+
+    const uniqueOrderIds = Array.from(
+      new Set(scans.map((s) => s.package?.orderId).filter((id): id is string => Boolean(id)))
+    );
+
+    if (uniqueOrderIds.length === 0) {
+      return {
+        isLocalOnly: false,
+        isMixed: false,
+        nextFacilityId: tote.destinationFacilityId ?? null,
+      };
+    }
+
+    const orders = await tx.order.findMany({
+      where: { id: { in: uniqueOrderIds } },
+      include: {
+        service: { select: { serviceCode: true } },
+        destinationFacility: {
+          include: {
+            address: true,
+            facilityType: true,
+            parentFacility: { include: { facilityType: true, parentFacility: true } },
+          },
+        },
+        originFacility: {
+          include: {
+            address: true,
+            facilityType: true,
+            parentFacility: { include: { facilityType: true, parentFacility: true } },
+          },
+        },
+        pickupAddress: {
+          include: { wardRelation: { include: { province: { include: { administrativeRegion: true } } } } },
+        },
+        deliveryAddress: {
+          include: { wardRelation: { include: { province: { include: { administrativeRegion: true } } } } },
+        },
+      },
+    });
+
+    const destIds = new Set<string>();
+    let hasLocalPkg = false;
+
+    for (const ord of orders) {
+      const res = await resolveOrderNextFacilityId(ord, tote.facilityId, {
+        zoneCode: tote.zoneCode,
+        facilityTypeCode: facType,
+        facilityProvinceCode: facProv,
+        parentFacilityId: facParentId,
+      });
+      if (res.isLocalDelivery) {
+        hasLocalPkg = true;
+      } else if (res.nextFacilityId) {
+        destIds.add(res.nextFacilityId);
+      }
+    }
+
+    if (destIds.size > 1 || (hasLocalPkg && destIds.size > 0)) {
+      return { isLocalOnly: false, isMixed: true, nextFacilityId: null };
+    }
+
+    if (hasLocalPkg && destIds.size === 0) {
+      return { isLocalOnly: true, isMixed: false, nextFacilityId: null };
+    }
+
+    const pkgDestId = destIds.size === 1 ? Array.from(destIds)[0] : null;
+    if (tote.destinationFacilityId && pkgDestId && tote.destinationFacilityId !== pkgDestId) {
+      return { isLocalOnly: false, isMixed: true, nextFacilityId: null };
+    }
+
+    return {
+      isLocalOnly: false,
+      isMixed: false,
+      nextFacilityId: tote.destinationFacilityId ?? pkgDestId ?? null,
+    };
+  }
+
   /**
    * Shared guard (C2) for ALL paths loading a tote onto a truck:
    * - Locks ToteBag row (FOR UPDATE) & verifies status === SEALED
+   * - Enforces destination homogeneity inside tote & alignment with shipment.destinationFacilityId
    * - Computes effective tote load (goods + tare) & outer physical volume (m³)
    * - Enforces refrigeration, <=100% weight, and <=100% outer volume via validateAddToteToTruck
    */
@@ -643,6 +768,9 @@ export class ShipmentService {
       tote: {
         id: string;
         toteCode: string;
+        zoneCode: string;
+        facilityId?: string | null;
+        destinationFacilityId?: string | null;
         storageType: any;
         status: ToteStatus;
         innerLengthCm: any;
@@ -660,17 +788,34 @@ export class ShipmentService {
       currentlyLoadedTotes: TruckToteInput[];
       runtimeConfig: WarehouseRuntimeConfig;
       availableVehicles: CandidateVehicleInput[];
+      expectedDestinationFacilityId?: string | null;
+      preResolvedDestinationId?: string | null;
     }
   ): Promise<{
     allowed: boolean;
-    blockReasonCode?: TruckBlockReasonCode | 'TOTE_ALREADY_LOADED' | 'TOTE_NOT_SEALED';
+    blockReasonCode?:
+      | TruckBlockReasonCode
+      | 'TOTE_ALREADY_LOADED'
+      | 'TOTE_NOT_SEALED'
+      | 'TOTE_LOCAL_NOT_FOR_LINEHAUL'
+      | 'TOTE_MIXED_DESTINATION'
+      | 'TOTE_DESTINATION_MISMATCH';
     blockMessage?: string;
     blockDetails?: string;
     incomingEff: EffectiveToteLoad;
     incomingToteInput: TruckToteInput;
     evaluation: TruckLoadEvaluation;
+    resolvedDestinationFacilityId?: string | null;
   }> {
-    const { tote, vehicleInput, currentlyLoadedTotes, runtimeConfig, availableVehicles } = params;
+    const {
+      tote,
+      vehicleInput,
+      currentlyLoadedTotes,
+      runtimeConfig,
+      availableVehicles,
+      expectedDestinationFacilityId,
+      preResolvedDestinationId,
+    } = params;
     const shortCode = extractShortToteCode(tote.toteCode);
 
     const lockedTotes = await tx.$queryRaw<Array<{ id: string; status: string }>>`
@@ -730,6 +875,98 @@ export class ShipmentService {
       };
     }
 
+    // Destination homogeneity & linehaul-vs-LOCAL guard
+    let resolvedDestId = preResolvedDestinationId ?? tote.destinationFacilityId ?? null;
+    if (!resolvedDestId || (tote.zoneCode || '').toUpperCase().includes('LOCAL')) {
+      const routingCheck = await this.resolveToteRoutingDestination(tx, tote);
+      if (routingCheck.isLocalOnly || (!routingCheck.isMixed && !routingCheck.nextFacilityId)) {
+        const evalCurrent = evaluateTruckLoad(
+          vehicleInput,
+          currentlyLoadedTotes,
+          runtimeConfig.truckLoadConfig,
+          availableVehicles
+        );
+        const formatted = formatWarehouseErrorMessage('TOTE_LOCAL_NOT_FOR_LINEHAUL', { shortCode });
+        return {
+          allowed: false,
+          blockReasonCode: 'TOTE_LOCAL_NOT_FOR_LINEHAUL',
+          blockMessage: formatted.message,
+          blockDetails: formatted.details,
+          incomingEff,
+          incomingToteInput,
+          evaluation: evalCurrent,
+        };
+      }
+      if (routingCheck.isMixed) {
+        const evalCurrent = evaluateTruckLoad(
+          vehicleInput,
+          currentlyLoadedTotes,
+          runtimeConfig.truckLoadConfig,
+          availableVehicles
+        );
+        const formatted = formatWarehouseErrorMessage('TOTE_MIXED_DESTINATION', { shortCode });
+        return {
+          allowed: false,
+          blockReasonCode: 'TOTE_MIXED_DESTINATION',
+          blockMessage: formatted.message,
+          blockDetails: formatted.details,
+          incomingEff,
+          incomingToteInput,
+          evaluation: evalCurrent,
+        };
+      }
+      resolvedDestId = routingCheck.nextFacilityId;
+    } else if (!preResolvedDestinationId) {
+      // Even when ToteBag.destinationFacilityId is set, verify no legacy mixed-destination scan slipped in
+      const routingCheck = await this.resolveToteRoutingDestination(tx, tote);
+      if (routingCheck.isMixed) {
+        const evalCurrent = evaluateTruckLoad(
+          vehicleInput,
+          currentlyLoadedTotes,
+          runtimeConfig.truckLoadConfig,
+          availableVehicles
+        );
+        const formatted = formatWarehouseErrorMessage('TOTE_MIXED_DESTINATION', { shortCode });
+        return {
+          allowed: false,
+          blockReasonCode: 'TOTE_MIXED_DESTINATION',
+          blockMessage: formatted.message,
+          blockDetails: formatted.details,
+          incomingEff,
+          incomingToteInput,
+          evaluation: evalCurrent,
+        };
+      }
+    }
+
+    if (expectedDestinationFacilityId && resolvedDestId && resolvedDestId !== expectedDestinationFacilityId) {
+      const evalCurrent = evaluateTruckLoad(
+        vehicleInput,
+        currentlyLoadedTotes,
+        runtimeConfig.truckLoadConfig,
+        availableVehicles
+      );
+      const facs = await tx.facility.findMany({
+        where: { id: { in: [resolvedDestId, expectedDestinationFacilityId] } },
+        select: { id: true, facilityName: true },
+      });
+      const facMap = new Map(facs.map((f) => [f.id, f.facilityName]));
+      const formatted = formatWarehouseErrorMessage('TOTE_DESTINATION_MISMATCH', {
+        shortCode,
+        toteDestName: facMap.get(resolvedDestId),
+        shipmentDestName: facMap.get(expectedDestinationFacilityId),
+      });
+      return {
+        allowed: false,
+        blockReasonCode: 'TOTE_DESTINATION_MISMATCH',
+        blockMessage: formatted.message,
+        blockDetails: formatted.details,
+        incomingEff,
+        incomingToteInput,
+        evaluation: evalCurrent,
+      };
+    }
+
     const truckCheck = validateAddToteToTruck(
       vehicleInput,
       currentlyLoadedTotes,
@@ -756,6 +993,7 @@ export class ShipmentService {
       incomingEff,
       incomingToteInput,
       evaluation: truckCheck.evaluation,
+      resolvedDestinationFacilityId: resolvedDestId,
     };
   }
 
@@ -1211,10 +1449,22 @@ export class ShipmentService {
             });
 
             // Nếu kho đang quét là trạm ghé trung chuyển (hoặc có sọt SEALED chờ bốc tại kho),
-            // tự động nạp các sọt SEALED qua CÙNG 1 guard (assertToteCanBeLoaded + applyToteLoad).
+            // chỉ tự động nạp các sọt SEALED CÙNG ĐIỂM ĐẾN với chuyến xe (bỏ qua LOCAL và sọt khác hướng).
             // Sọt bị chặn (FROZEN lên xe thường, vượt tải, vượt thể tích) -> BỎ QUA + ghi warnings/audit, KHÔNG làm fail cả chuyến.
             const localSealedTotes = await tx.toteBag.findMany({
-              where: { facilityId: targetFacilityId, status: 'SEALED' },
+              where: {
+                facilityId: targetFacilityId,
+                status: 'SEALED',
+                NOT: { zoneCode: { contains: 'LOCAL' } },
+                ...(shipment.destinationFacilityId
+                  ? {
+                      OR: [
+                        { destinationFacilityId: shipment.destinationFacilityId },
+                        { destinationFacilityId: null },
+                      ],
+                    }
+                  : {}),
+              },
               include: { warehouseScans: { include: { package: true } } },
               orderBy: { createdAt: 'asc' },
             });
@@ -1258,10 +1508,18 @@ export class ShipmentService {
                   currentlyLoadedTotes: cumulativeLoadedTotes,
                   runtimeConfig,
                   availableVehicles: availableVehiclesForAutoLoad,
+                  expectedDestinationFacilityId: shipment.destinationFacilityId ?? null,
                 });
 
                 if (!check.allowed) {
                   const reasonCode = check.blockReasonCode || 'TRUCK_LOAD_BLOCKED';
+                  // Sọt thuộc hướng/tuyến khác hoặc giao nội phường chỉ đơn giản là không thuộc chuyến này -> bỏ qua êm, không cảnh báo nhầm
+                  if (
+                    reasonCode === 'TOTE_DESTINATION_MISMATCH' ||
+                    reasonCode === 'TOTE_LOCAL_NOT_FOR_LINEHAUL'
+                  ) {
+                    continue;
+                  }
                   const msg = WarehouseMessages.autoLoadSkippedSingle(
                     check.incomingEff.shortCode,
                     reasonCode
@@ -1690,9 +1948,19 @@ export class ShipmentService {
 
     // =========================================================================
     // THUẬT TOÁN PHÂN GIẢI ĐIỂM ĐẾN TRUNG CHUYỂN LINH HOẠT THEO 4 KỊCH BẢN (3-2-1-1-2-3)
-    // Pipeline tự động tính chuỗi kho [Cấp 3 -> Cấp 2 -> Cấp 1 -> Cấp 1 -> Cấp 2 -> Cấp 3]
+    // Kiểm tra đồng nhất chặng kế tiếp của TẤT CẢ các đơn trong sọt (kể cả chiều RETURNING)
     // =========================================================================
-    let targetDestFacilityId: string | null = null;
+    if ((tote.zoneCode || '').toUpperCase().includes('LOCAL')) {
+      const formatted = formatWarehouseErrorMessage('TOTE_LOCAL_NOT_FOR_LINEHAUL', {
+        shortCode: shortToteCode,
+      });
+      throw new BadRequestException(
+        formatted.message,
+        [],
+        'TOTE_LOCAL_NOT_FOR_LINEHAUL',
+        formatted.details
+      );
+    }
 
     const originFacIdForRouting = tote.facilityId || staff?.assignedFacilityId;
     const originFac = originFacIdForRouting
@@ -1702,89 +1970,77 @@ export class ShipmentService {
         })
       : null;
 
-    const samplePkg = packages[0];
-    const sampleOrder = samplePkg?.order;
-
-    if (sampleOrder && originFac) {
-      const {
-        validPipeline,
-        wsOrigin,
-        hubOrigin,
-        scOrigin,
-        wsDest,
-        hubDest,
-        scDest,
-        senderProvCode,
-        receiverProvCode,
-      } = await resolveOrderFacilityPipeline(sampleOrder);
-
-      // 5. Tìm vị trí của Kho hiện tại (originFac) trong Pipeline để xác định trạm tiếp theo theo chiều tịnh tiến (Forward progression):
-      let currentIdx = -1;
-      const matchingIndices: number[] = [];
-      validPipeline.forEach((node, idx) => {
-        if (node.id === originFac.id) matchingIndices.push(idx);
-      });
-
-      if (matchingIndices.length === 1) {
-        currentIdx = matchingIndices[0];
-      } else if (matchingIndices.length > 1) {
-        currentIdx = matchingIndices[0];
-      } else {
-        const originType = originFac.facilityType?.typeCode;
-        if (originType === 'WARD_STATION' || originType === 'LAST_MILE_STATION' || originType === 'MICRO_HUB') {
-          currentIdx = validPipeline.findIndex(p => p.id === wsOrigin?.id);
-        } else if (originType === 'PROVINCIAL_HUB') {
-          currentIdx = (senderProvCode === originFac.provinceCode)
-            ? validPipeline.findIndex(p => p.id === hubOrigin?.id)
-            : validPipeline.findIndex(p => p.id === hubDest?.id);
-        } else if (originType === 'SORTING_CENTER') {
-          currentIdx = (receiverProvCode === originFac.provinceCode || originFac.facilityCode?.includes('NORTH'))
-            ? validPipeline.findIndex(p => p.id === scDest?.id)
-            : validPipeline.findIndex(p => p.id === scOrigin?.id);
-        }
-      }
-
-      if (currentIdx !== -1 && currentIdx < validPipeline.length - 1) {
-        targetDestFacilityId = validPipeline[currentIdx + 1].id;
-      } else if (currentIdx === validPipeline.length - 1) {
-        targetDestFacilityId = validPipeline[currentIdx].id;
+    const uniqueOrdersMap = new Map<string, NonNullable<(typeof packages)[number]['order']>>();
+    for (const pkg of packages) {
+      if (pkg.order && !uniqueOrdersMap.has(pkg.order.id)) {
+        uniqueOrdersMap.set(pkg.order.id, pkg.order);
       }
     }
 
-    // Fallback: Nếu vẫn chưa có targetDestFacilityId
-    if (!targetDestFacilityId && originFac?.parentFacilityId) {
-      targetDestFacilityId = originFac.parentFacilityId;
+    const resolvedDestIds = new Set<string>();
+    let hasLocalPkg = false;
+    for (const ord of uniqueOrdersMap.values()) {
+      const res = await resolveOrderNextFacilityId(ord, originFacIdForRouting, {
+        zoneCode: tote.zoneCode,
+        facilityTypeCode: originFac?.facilityType?.typeCode,
+        facilityProvinceCode: originFac?.provinceCode,
+        parentFacilityId: originFac?.parentFacilityId,
+      });
+      if (res.isLocalDelivery) {
+        hasLocalPkg = true;
+      } else if (res.nextFacilityId) {
+        resolvedDestIds.add(res.nextFacilityId);
+      }
     }
 
-    if (!targetDestFacilityId && originFacIdForRouting) {
-      const otherFacs = await prisma.facility.findMany({
-        where: {
-          id: { not: originFacIdForRouting },
-          operatingStatus: 'ACTIVE',
-          addressId: { not: null },
-        },
-        include: { address: true },
+    if (resolvedDestIds.size > 1 || (hasLocalPkg && resolvedDestIds.size > 0)) {
+      const formatted = formatWarehouseErrorMessage('TOTE_MIXED_DESTINATION', {
+        shortCode: shortToteCode,
       });
+      throw new BadRequestException(
+        formatted.message,
+        [],
+        'TOTE_MIXED_DESTINATION',
+        formatted.details
+      );
+    }
 
-      if (originFac?.address?.latitude && originFac?.address?.longitude) {
-        let minDistance = Infinity;
-        let closestFacId: string | null = null;
-        const oLat = Number(originFac.address.latitude);
-        const oLng = Number(originFac.address.longitude);
+    if (hasLocalPkg && resolvedDestIds.size === 0) {
+      const formatted = formatWarehouseErrorMessage('TOTE_LOCAL_NOT_FOR_LINEHAUL', {
+        shortCode: shortToteCode,
+      });
+      throw new BadRequestException(
+        formatted.message,
+        [],
+        'TOTE_LOCAL_NOT_FOR_LINEHAUL',
+        formatted.details
+      );
+    }
 
-        for (const f of otherFacs) {
-          if (f.address?.latitude && f.address?.longitude) {
-            const fLat = Number(f.address.latitude);
-            const fLng = Number(f.address.longitude);
-            const dist = (fLat - oLat) * (fLat - oLat) + (fLng - oLng) * (fLng - oLng);
-            if (dist < minDistance) {
-              minDistance = dist;
-              closestFacId = f.id;
-            }
-          }
-        }
-        targetDestFacilityId = closestFacId;
-      }
+    const pkgDestId = resolvedDestIds.size === 1 ? Array.from(resolvedDestIds)[0] : null;
+    if (tote.destinationFacilityId && pkgDestId && tote.destinationFacilityId !== pkgDestId) {
+      const formatted = formatWarehouseErrorMessage('TOTE_MIXED_DESTINATION', {
+        shortCode: shortToteCode,
+      });
+      throw new BadRequestException(
+        formatted.message,
+        [],
+        'TOTE_MIXED_DESTINATION',
+        formatted.details
+      );
+    }
+
+    const targetDestFacilityId: string | null = tote.destinationFacilityId ?? pkgDestId ?? null;
+    if (!targetDestFacilityId) {
+      const formatted = formatWarehouseErrorMessage('TRUCK_LOAD_BLOCKED', {
+        shortCode: shortToteCode,
+      });
+      throw new BadRequestException(
+        'Không xác định được kho đích cho sọt hàng này.',
+        [],
+        'TRUCK_LOAD_BLOCKED',
+        formatted.details
+      );
     }
 
     const runtimeConfig = await warehouseConfigService.getRuntimeConfig();
@@ -1875,6 +2131,8 @@ export class ShipmentService {
             currentlyLoadedTotes: currentlyLoadedToteInputs,
             runtimeConfig,
             availableVehicles,
+            expectedDestinationFacilityId: shipment?.destinationFacilityId ?? null,
+            preResolvedDestinationId: targetDestFacilityId,
           });
           const incomingEff = truckCheck.incomingEff;
 
@@ -1907,7 +2165,8 @@ export class ShipmentService {
             if (shipment.status === ShipmentStatus.CREATED) {
               updateData.status = ShipmentStatus.ASSIGNED;
             }
-            if (targetDestFacilityId && shipment.destinationFacilityId !== targetDestFacilityId) {
+            // Chỉ gán destinationFacilityId nếu chuyến xe chưa có điểm đến; tuyệt đối không ghi đè tuyến đã chốt
+            if (targetDestFacilityId && !shipment.destinationFacilityId) {
               updateData.destinationFacilityId = targetDestFacilityId;
             }
             if (Object.keys(updateData).length > 0) {
@@ -1920,7 +2179,7 @@ export class ShipmentService {
 
       // Create or update assigned Route for Linehaul Transfer Driver
       const originFacId = tote.facilityId || staff?.assignedFacilityId || shipment.originFacilityId;
-      const destFacId = targetDestFacilityId || shipment.destinationFacilityId;
+      const destFacId = shipment.destinationFacilityId || targetDestFacilityId;
 
       const originFac = originFacId
         ? await tx.facility.findUnique({ where: { id: originFacId }, include: { address: true } })
@@ -1978,7 +2237,7 @@ export class ShipmentService {
           where: { id: route.id },
           data: {
             driverVehicleAssignmentId: dva?.id || route.driverVehicleAssignmentId,
-            endFacilityId: destFacId || route.endFacilityId,
+            endFacilityId: route.endFacilityId || destFacId,
             plannedDistanceKm,
             plannedDurationMin,
           },
@@ -2035,9 +2294,9 @@ export class ShipmentService {
           data: { totalStops: 2 },
         });
       } else {
-        // Update destination stop sequence 2 if destFac changed
+        // Chỉ điền facilityId cho trạm cuối nếu chưa có, không ghi đè điểm đến đã chốt
         const lastStop = existingStops[existingStops.length - 1];
-        if (lastStop && destFac && lastStop.facilityId !== destFac.id) {
+        if (lastStop && destFac && !lastStop.facilityId) {
           await tx.routeStop.update({
             where: { id: lastStop.id },
             data: {
