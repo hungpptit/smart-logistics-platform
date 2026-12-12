@@ -63,8 +63,12 @@ async function main() {
         const userId = crypto.randomUUID();
         const staffId = crypto.randomUUID();
         const username = `stf_${codeSuffix}`;
-        const existingUser = await tx.user.findUnique({ where: { username } });
-        if (!existingUser) {
+        const employeeCode = `STF-${isTier1 ? 'SC' : 'P'}-${codeSuffix.toUpperCase()}`;
+        const [existingUser, existingEmp] = await Promise.all([
+          tx.user.findUnique({ where: { username } }),
+          tx.staff.findUnique({ where: { employeeCode } }),
+        ]);
+        if (!existingUser && !existingEmp) {
           const digits = String(70000000 + seq++).padStart(8, '0');
           await tx.user.create({
             data: {
@@ -79,7 +83,7 @@ async function main() {
             data: {
               id: staffId,
               userId,
-              employeeCode: `STF-${isTier1 ? 'SC' : 'P'}-${hub.provinceCode || codeSuffix.toUpperCase()}`,
+              employeeCode,
               fullName: `Thủ kho ${hub.facilityName}`,
               phone: `08${digits}`,
               email: `${username}@velocity.vn`,
@@ -99,10 +103,16 @@ async function main() {
         const driverId = crypto.randomUUID();
         const vehicleId = crypto.randomUUID();
         const username = `drv_lh_${codeSuffix}`;
-        const existingUser = await tx.user.findUnique({ where: { username } });
-        if (!existingUser) {
+        const tag = `${isTier1 ? 'SC' : 'P'}-${codeSuffix.toUpperCase()}`;
+        const driverEmpCode = `DRV-LH-${tag}`;
+        const vehicleCode = `VEH-LH-${tag}`;
+        const [existingUser, existingDriverEmp, existingVehicle] = await Promise.all([
+          tx.user.findUnique({ where: { username } }),
+          tx.staff.findUnique({ where: { employeeCode: driverEmpCode } }),
+          tx.vehicle.findUnique({ where: { vehicleCode } }),
+        ]);
+        if (!existingUser && !existingDriverEmp && !existingVehicle) {
           const digits = String(80000000 + seq++).padStart(8, '0');
-          const tag = `${isTier1 ? 'SC' : 'P'}-${(hub.provinceCode || codeSuffix).toUpperCase()}`;
           await tx.user.create({
             data: {
               id: userId,
@@ -116,7 +126,7 @@ async function main() {
             data: {
               id: driverId,
               userId,
-              employeeCode: `DRV-LH-${tag}`,
+              employeeCode: driverEmpCode,
               fullName: `Tài xế Trung Chuyển ${hub.facilityName}`,
               phone: `08${digits}`,
               email: `${username}@velocity.vn`,
@@ -138,7 +148,7 @@ async function main() {
           await tx.vehicle.create({
             data: {
               id: vehicleId,
-              vehicleCode: `VEH-LH-${tag}`,
+              vehicleCode,
               plateNumber: `${hub.provinceCode || '50'}H-LH${String(seq).padStart(3, '0')}`,
               vehicleTypeId: isTier1 ? containerType.id : truckType.id,
               assignedFacilityId: hub.id,
