@@ -18,7 +18,7 @@ async function seedCase1TestOrder() {
   }) || await prisma.service.findFirst();
 
   const tangNhonPhuFac = await prisma.facility.findUnique({
-    where: { facilityCode: 'FAC-TD-TANGNHONPHU' },
+    where: { facilityCode: 'FAC-W-26842' },
   });
 
   if (!tangNhonPhuFac) {
