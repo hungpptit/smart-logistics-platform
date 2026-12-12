@@ -10,11 +10,16 @@ import {
   Loader2,
   ArrowRight,
   AlertTriangle,
+  ChevronDown,
+  MapPin,
+  Plus,
+  Check,
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { CONFIG } from '../../../config';
 import { formatCurrency } from '../../../lib/utils';
 import { useAuth } from '../../../context/AuthContext';
+import { AddressModal } from './customer/AddressModal';
 import {
   parseBulkOrderSheetRows,
   resolveReceiverAdminFromDb,
@@ -41,12 +46,36 @@ interface SavedSenderAddress {
   contactPhone: string;
   isDefault: boolean;
   addressText: string;
+  wardCode?: string;
+  latitude?: number;
+  longitude?: number;
+}
+
+function haversineKm(lat1: number, lon1: number, lat2: number, lon2: number): number {
+  const R = 6371;
+  const dLat = ((lat2 - lat1) * Math.PI) / 180;
+  const dLon = ((lon2 - lon1) * Math.PI) / 180;
+  const a =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos((lat1 * Math.PI) / 180) *
+      Math.cos((lat2 * Math.PI) / 180) *
+      Math.sin(dLon / 2) *
+      Math.sin(dLon / 2);
+  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  return Number((R * c).toFixed(2));
 }
 
 const STORAGE_TYPE_LABELS_VI: Record<BulkStorageType, string> = {
   NORMAL: 'Thường (TH)',
   FRAGILE: 'Dễ vỡ (DV)',
   FROZEN: 'Đông lạnh (DL)',
+};
+
+const SERVICE_CODE_LABELS_VI: Record<ParsedOrderRow['serviceCode'], string> = {
+  STANDARD: 'Giao hàng Tiêu chuẩn',
+  SAVING: 'Giao hàng Tiết kiệm',
+  EXPRESS: 'Giao hàng Hỏa tốc 2h',
+  COLD_CHAIN: 'Vận chuyển Đông lạnh',
 };
 
 const STORAGE_TYPE_BADGE_CLS: Record<BulkStorageType, string> = {
@@ -70,8 +99,38 @@ export const BulkOrderUploadModal: React.FC<BulkOrderUploadModalProps> = ({
   const [progress, setProgress] = useState({ current: 0, total: 0 });
   const [customers, setCustomers] = useState<Array<{ id: string; fullName: string; phone: string }>>([]);
   const [selectedCustomerId, setSelectedCustomerId] = useState<string>('');
+  const [savedSenderAddresses, setSavedSenderAddresses] = useState<SavedSenderAddress[]>([]);
   const [defaultSenderAddress, setDefaultSenderAddress] = useState<SavedSenderAddress | null>(null);
   const [loadingSenderAddress, setLoadingSenderAddress] = useState(false);
+  const [isAddAddressOpen, setIsAddAddressOpen] = useState(false);
+  const [addingAddressLoading, setAddingAddressLoading] = useState(false);
+  const [pendingRowIdxForAddress, setPendingRowIdxForAddress] = useState<number | null>(null);
+  const [openAddressRowIdx, setOpenAddressRowIdx] = useState<number | null>(null);
+  const [dropdownCoords, setDropdownCoords] = useState<{
+    left: number;
+    top?: number;
+    bottom?: number;
+  } | null>(null);
+  const [rowEstimatedFees, setRowEstimatedFees] = useState<
+    Record<number, { loading: boolean; totalFee: number | null }>
+  >({});
+  const geocodeCacheRef = useRef<Record<string, { latitude: number; longitude: number }>>({});
+  const [newAddressForm, setNewAddressForm] = useState({
+    id: '',
+    addressLine1: '',
+    addressLine2: '',
+    ward: '',
+    province: '',
+    country: 'Vietnam',
+    latitude: 10.7769,
+    longitude: 106.7009,
+    addressType: 'WAREHOUSE' as 'HOME' | 'OFFICE' | 'WAREHOUSE' | 'RETURN',
+    isDefault: false,
+    provinceCode: '',
+    wardCode: '',
+    contactName: '',
+    contactPhone: '',
+  });
   const [dbProvinces, setDbProvinces] = useState<DbProvinceItem[]>([]);
   const [dbWardsByProvince, setDbWardsByProvince] = useState<Record<string, DbWardItem[]>>({});
   const [loadingAdminData, setLoadingAdminData] = useState(false);
@@ -111,9 +170,10 @@ export const BulkOrderUploadModal: React.FC<BulkOrderUploadModalProps> = ({
       .catch((err) => console.error('Lỗi tải danh sách khách hàng:', err));
   }, [isOpen, isAdminOrStaff, token]);
 
-  useEffect(() => {
-    if (!isOpen || !token) return;
+  const loadCustomerAddresses = async (preferredAddressId?: string) => {
+    if (!token) return;
     if (isAdminOrStaff && !selectedCustomerId) {
+      setSavedSenderAddresses([]);
       setDefaultSenderAddress(null);
       return;
     }
@@ -123,33 +183,226 @@ export const BulkOrderUploadModal: React.FC<BulkOrderUploadModalProps> = ({
       : `${CONFIG.API_BASE_URL}/customers/me/addresses`;
 
     setLoadingSenderAddress(true);
-    fetch(endpoint, { headers: { Authorization: `Bearer ${token}` } })
-      .then((res) => res.json())
-      .then((data) => {
-        const list = data.success && Array.isArray(data.data) ? data.data : [];
-        const picked = list.find((a: any) => a.isDefault) || list[0] || null;
-        if (!picked) {
-          setDefaultSenderAddress(null);
-          return;
-        }
-        const addr = picked.address || picked;
+    try {
+      const res = await fetch(endpoint, { headers: { Authorization: `Bearer ${token}` } });
+      const data = await res.json();
+      const rawList = data.success && Array.isArray(data.data) ? data.data : [];
+      const mapped: SavedSenderAddress[] = rawList.map((item: any) => {
+        const addr = item.address || item;
         const wardName = addr.wardRelation?.fullName || addr.wardRelation?.name || '';
         const provName = addr.wardRelation?.province?.fullName || addr.wardRelation?.province?.name || '';
         const addressText = [addr.addressLine1, wardName, provName].filter(Boolean).join(', ');
-        setDefaultSenderAddress({
-          addressId: picked.addressId || addr.id,
-          contactName: picked.contactName || user?.customerProfile?.fullName || user?.username || 'Khách hàng',
-          contactPhone: picked.contactPhone || user?.customerProfile?.phone || user?.phone || '0900000000',
-          isDefault: Boolean(picked.isDefault),
+        return {
+          addressId: item.addressId || addr.id,
+          contactName: item.contactName || user?.customerProfile?.fullName || user?.username || 'Khách hàng',
+          contactPhone: item.contactPhone || user?.customerProfile?.phone || user?.phone || '0900000000',
+          isDefault: Boolean(item.isDefault),
           addressText,
-        });
-      })
-      .catch((err) => {
-        console.error('Lỗi tải địa chỉ mặc định:', err);
-        setDefaultSenderAddress(null);
-      })
-      .finally(() => setLoadingSenderAddress(false));
+          wardCode: addr.wardCode || addr.wardRelation?.code || undefined,
+          latitude: typeof addr.latitude === 'number' ? addr.latitude : undefined,
+          longitude: typeof addr.longitude === 'number' ? addr.longitude : undefined,
+        };
+      });
+
+      const defaultPicked = mapped.find((a) => a.isDefault) || mapped[0] || null;
+      setSavedSenderAddresses(mapped);
+      setDefaultSenderAddress(defaultPicked);
+
+      const validIds = new Set(mapped.map((a) => a.addressId));
+      setParsedRows((prev) =>
+        prev.map((row, idx) => {
+          if (preferredAddressId && pendingRowIdxForAddress === idx && validIds.has(preferredAddressId)) {
+            return { ...row, pickupAddressId: preferredAddressId };
+          }
+          if (row.pickupAddressId && validIds.has(row.pickupAddressId)) {
+            return row;
+          }
+          return { ...row, pickupAddressId: defaultPicked?.addressId || '' };
+        })
+      );
+    } catch (err) {
+      console.error('Lỗi tải địa chỉ khách hàng:', err);
+      setSavedSenderAddresses([]);
+      setDefaultSenderAddress(null);
+    } finally {
+      setLoadingSenderAddress(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!isOpen || !token) return;
+    loadCustomerAddresses();
   }, [isOpen, token, isAdminOrStaff, selectedCustomerId, user]);
+
+  const estimateRowFee = async (row: ParsedOrderRow, senderOverride?: SavedSenderAddress | null) => {
+    if (!token || row.rowError) return;
+    const sender =
+      senderOverride ||
+      savedSenderAddresses.find((a) => a.addressId === row.pickupAddressId) ||
+      defaultSenderAddress;
+    if (!sender) return;
+
+    setRowEstimatedFees((prev) => ({
+      ...prev,
+      [row.excelRowNumber]: { loading: true, totalFee: prev[row.excelRowNumber]?.totalFee ?? null },
+    }));
+
+    try {
+      const fullDelivery = [row.deliveryAddressText, row.receiverWard, row.receiverProvince]
+        .filter(Boolean)
+        .join(', ');
+      let delCoords = geocodeCacheRef.current[fullDelivery];
+      if (!delCoords) {
+        const geoRes = await fetch(
+          `${CONFIG.API_BASE_URL}/locations/geocode?address=${encodeURIComponent(fullDelivery)}`,
+          { headers: { Authorization: `Bearer ${token}` } }
+        );
+        const geoData = await geoRes.json();
+        if (geoData.success && geoData.data?.latitude && geoData.data?.longitude) {
+          delCoords = {
+            latitude: Number(geoData.data.latitude),
+            longitude: Number(geoData.data.longitude),
+          };
+          geocodeCacheRef.current[fullDelivery] = delCoords;
+        }
+      }
+
+      const pLat = sender.latitude ?? 10.7769;
+      const pLng = sender.longitude ?? 106.7009;
+      const dLat = delCoords?.latitude ?? pLat;
+      const dLng = delCoords?.longitude ?? pLng;
+      const distanceKm = delCoords ? Math.max(0.5, haversineKm(pLat, pLng, dLat, dLng)) : 5;
+      const dimWeight = (row.length * row.width * row.height) / 5000;
+      const totalWeightKg = Math.max(row.weight, Number.isFinite(dimWeight) ? dimWeight : 0);
+
+      const priceRes = await fetch(`${CONFIG.API_BASE_URL}/orders/calculate-pricing`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          serviceCode: row.serviceCode,
+          distanceKm,
+          totalWeightKg,
+          isFragile: row.isFragile,
+          codAmount: row.codAmount,
+          pickupWardCode: sender.wardCode,
+          deliveryWardCode: row.receiverWardCode,
+          pickupCoordinates: { lat: pLat, lng: pLng },
+          deliveryCoordinates: { lat: dLat, lng: dLng },
+        }),
+      });
+      const priceData = await priceRes.json();
+      if (priceRes.ok && priceData.success && priceData.data) {
+        const fee =
+          Number(priceData.data.shippingFee || 0) + Number(priceData.data.insuranceFee || 0);
+        setRowEstimatedFees((prev) => ({
+          ...prev,
+          [row.excelRowNumber]: { loading: false, totalFee: fee },
+        }));
+        return;
+      }
+    } catch (err) {
+      console.warn('Lỗi ước tính cước dòng Excel:', err);
+    }
+
+    setRowEstimatedFees((prev) => ({
+      ...prev,
+      [row.excelRowNumber]: { loading: false, totalFee: null },
+    }));
+  };
+
+  // Tự động tính cước tạm tính cho các dòng hợp lệ khi nạp file hoặc đổi khách hàng mặc định
+  const feeCalcKey = parsedRows
+    .map((r) => `${r.excelRowNumber}:${r.pickupAddressId || ''}:${r.serviceCode}:${r.weight}:${r.rowError ? 1 : 0}`)
+    .join('|');
+  useEffect(() => {
+    if (!isOpen || !token || parsedRows.length === 0 || !defaultSenderAddress) return;
+    let cancelled = false;
+    (async () => {
+      for (const row of parsedRows) {
+        if (cancelled) break;
+        await estimateRowFee(row);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, token, feeCalcKey, defaultSenderAddress?.addressId]);
+
+  const handleOpenAddAddressModal = (rowIdx: number | null) => {
+    setPendingRowIdxForAddress(rowIdx);
+    setNewAddressForm({
+      id: '',
+      addressLine1: '',
+      addressLine2: '',
+      ward: '',
+      province: '',
+      country: 'Vietnam',
+      latitude: 10.7769,
+      longitude: 106.7009,
+      addressType: 'WAREHOUSE',
+      isDefault: savedSenderAddresses.length === 0,
+      provinceCode: '',
+      wardCode: '',
+      contactName: defaultSenderAddress?.contactName || user?.customerProfile?.fullName || '',
+      contactPhone: defaultSenderAddress?.contactPhone || user?.customerProfile?.phone || '',
+    });
+    setIsAddAddressOpen(true);
+  };
+
+  const handleCreateNewAddressSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!token) return;
+    if (isAdminOrStaff && !selectedCustomerId) {
+      setErrorMessage('Vui lòng chọn Khách hàng trước khi thêm địa chỉ mới.');
+      return;
+    }
+
+    const endpoint = isAdminOrStaff
+      ? `${CONFIG.API_BASE_URL}/customers/${selectedCustomerId}/addresses`
+      : `${CONFIG.API_BASE_URL}/customers/me/addresses`;
+
+    setAddingAddressLoading(true);
+    try {
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          addressLine1: newAddressForm.addressLine1,
+          addressLine2: newAddressForm.addressLine2 || undefined,
+          ward: newAddressForm.ward,
+          province: newAddressForm.province,
+          country: newAddressForm.country || 'Vietnam',
+          wardCode: newAddressForm.wardCode || undefined,
+          latitude: newAddressForm.latitude,
+          longitude: newAddressForm.longitude,
+          addressType: newAddressForm.addressType,
+          isDefault: newAddressForm.isDefault,
+          contactName: newAddressForm.contactName || undefined,
+          contactPhone: newAddressForm.contactPhone || undefined,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        setErrorMessage(data.message || 'Không thể thêm địa chỉ mới.');
+        return;
+      }
+      const createdAddrId = data.data?.addressId || data.data?.address?.id || data.data?.id;
+      setIsAddAddressOpen(false);
+      await loadCustomerAddresses(createdAddrId);
+      setPendingRowIdxForAddress(null);
+    } catch (err) {
+      console.error('Lỗi thêm địa chỉ mới:', err);
+      setErrorMessage('Lỗi kết nối khi thêm địa chỉ mới.');
+    } finally {
+      setAddingAddressLoading(false);
+    }
+  };
 
   if (!isOpen) return null;
 
@@ -215,6 +468,7 @@ export const BulkOrderUploadModal: React.FC<BulkOrderUploadModalProps> = ({
           }
           return {
             ...row,
+            pickupAddressId: defaultSenderAddress?.addressId || savedSenderAddresses[0]?.addressId || '',
             receiverProvince: resolvedAdmin.matchedProvinceName || row.receiverProvince,
             receiverWard: resolvedAdmin.matchedWardName || row.receiverWard,
             receiverWardCode: resolvedAdmin.matchedWardCode,
@@ -285,6 +539,13 @@ export const BulkOrderUploadModal: React.FC<BulkOrderUploadModalProps> = ({
       const row = parsedRows[i];
       setProgress({ current: i + 1, total: parsedRows.length });
 
+      const chosenSender =
+        savedSenderAddresses.find((a) => a.addressId === row.pickupAddressId) || defaultSenderAddress;
+      if (!chosenSender) {
+        failedMessages.push(`Dòng ${row.excelRowNumber}: Chưa chọn địa chỉ lấy hàng hợp lệ.`);
+        continue;
+      }
+
       const payload = {
         customerId: isAdminOrStaff ? selectedCustomerId : undefined,
         serviceCode: row.serviceCode,
@@ -293,10 +554,10 @@ export const BulkOrderUploadModal: React.FC<BulkOrderUploadModalProps> = ({
         pickupType: row.pickupType,
         scheduledPickupAt: row.pickupType === 'DROP_OFF' ? null : row.scheduledPickupAt,
         codAmount: row.codAmount,
-        pickupAddressId: defaultSenderAddress.addressId,
+        pickupAddressId: chosenSender.addressId,
         senderContact: {
-          fullName: defaultSenderAddress.contactName,
-          phone: defaultSenderAddress.contactPhone,
+          fullName: chosenSender.contactName,
+          phone: chosenSender.contactPhone,
         },
         receiverContact: {
           fullName: row.receiverName,
@@ -362,10 +623,15 @@ export const BulkOrderUploadModal: React.FC<BulkOrderUploadModalProps> = ({
 
   const totalWeight = parsedRows.reduce((acc, r) => acc + r.weight, 0);
   const totalCOD = parsedRows.reduce((acc, r) => acc + r.codAmount, 0);
+  const totalEstimatedShippingFee = parsedRows.reduce(
+    (acc, r) => acc + (rowEstimatedFees[r.excelRowNumber]?.totalFee ?? 0),
+    0
+  );
+  const isEstimatingAnyFee = parsedRows.some((r) => rowEstimatedFees[r.excelRowNumber]?.loading);
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4 overflow-y-auto animate-fade-in">
-      <div className="bg-white dark:bg-gray-900 rounded-2xl shadow-2xl border border-gray-100 dark:border-gray-800 w-full max-w-5xl overflow-hidden flex flex-col max-h-[90vh]">
+      <div className="bg-white dark:bg-gray-900 rounded-2xl shadow-2xl border border-gray-100 dark:border-gray-800 w-full max-w-[95vw] xl:max-w-[1380px] overflow-hidden flex flex-col max-h-[92vh]">
         {/* Modal Header */}
         <div className="flex items-center justify-between px-6 py-4 border-b border-gray-100 dark:border-gray-800 bg-gray-50/50 dark:bg-gray-800/50">
           <div className="flex items-center space-x-3">
@@ -538,10 +804,10 @@ export const BulkOrderUploadModal: React.FC<BulkOrderUploadModalProps> = ({
           ) : (
             <div className="space-y-4">
               {/* Metrics Summary */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                <div className="p-4 bg-gray-50 dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700">
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                <div className="p-3.5 bg-gray-50 dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700">
                   <p className="text-xs text-gray-500 dark:text-gray-400">Tổng số đơn nạp:</p>
-                  <p className="text-xl font-bold text-gray-900 dark:text-white mt-1">
+                  <p className="text-lg font-bold text-gray-900 dark:text-white mt-1">
                     {parsedRows.length} đơn hàng
                     {invalidRows.length > 0 && (
                       <span className="ml-2 text-xs font-extrabold text-red-600">
@@ -550,33 +816,52 @@ export const BulkOrderUploadModal: React.FC<BulkOrderUploadModalProps> = ({
                     )}
                   </p>
                 </div>
-                <div className="p-4 bg-gray-50 dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700">
+                <div className="p-3.5 bg-gray-50 dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700">
                   <p className="text-xs text-gray-500 dark:text-gray-400">Tổng trọng lượng:</p>
-                  <p className="text-xl font-bold text-blue-600 dark:text-blue-400 mt-1">{totalWeight.toFixed(2)} kg</p>
+                  <p className="text-lg font-bold text-blue-600 dark:text-blue-400 mt-1">{totalWeight.toFixed(2)} kg</p>
                 </div>
-                <div className="p-4 bg-gray-50 dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700">
+                <div className="p-3.5 bg-gray-50 dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700">
                   <p className="text-xs text-gray-500 dark:text-gray-400">Tổng tiền thu hộ COD:</p>
-                  <p className="text-xl font-bold text-emerald-600 dark:text-emerald-400 mt-1">{formatCurrency(totalCOD)}</p>
+                  <p className="text-lg font-bold text-emerald-600 dark:text-emerald-400 mt-1">{formatCurrency(totalCOD)}</p>
+                </div>
+                <div className="p-3.5 bg-amber-50/70 rounded-xl border border-amber-200">
+                  <p className="text-xs text-amber-800 font-medium flex items-center gap-1.5">
+                    <span>Tổng cước tạm tính:</span>
+                    {isEstimatingAnyFee && <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-600" />}
+                  </p>
+                  <p className="text-lg font-black text-red-600 mt-1">
+                    {isEstimatingAnyFee && totalEstimatedShippingFee === 0
+                      ? 'Đang tính...'
+                      : formatCurrency(totalEstimatedShippingFee)}
+                  </p>
                 </div>
               </div>
 
               {/* Data Table */}
-              <div className="border border-gray-200 dark:border-gray-800 rounded-xl overflow-hidden max-h-[360px] overflow-y-auto">
+              <div className="border border-gray-200 dark:border-gray-800 rounded-xl overflow-visible">
+                <div className="max-h-[440px] overflow-y-auto overflow-x-auto rounded-xl">
                 <table className="w-full text-left text-xs">
-                  <thead className="bg-gray-100 dark:bg-gray-800 text-gray-700 dark:text-gray-300 sticky top-0 uppercase tracking-wider font-semibold">
+                  <thead className="bg-gray-100 dark:bg-gray-800 text-gray-700 dark:text-gray-300 sticky top-0 z-10 uppercase tracking-wider font-semibold">
                     <tr>
-                      <th className="p-3">Dòng</th>
-                      <th className="p-3">Người nhận & SĐT</th>
-                      <th className="p-3">Địa chỉ giao hàng</th>
-                      <th className="p-3">Bảo quản & Kiện</th>
-                      <th className="p-3">Cân nặng</th>
-                      <th className="p-3">Dịch vụ</th>
-                      <th className="p-3">COD</th>
-                      <th className="p-3 text-right">Xóa</th>
+                      <th className="p-3 whitespace-nowrap">Dòng</th>
+                      <th className="p-3 min-w-[290px]">Địa chỉ gửi (Sổ địa chỉ)</th>
+                      <th className="p-3 min-w-[155px]">Người nhận & SĐT</th>
+                      <th className="p-3 min-w-[230px]">Địa chỉ giao hàng</th>
+                      <th className="p-3 min-w-[180px]">Hàng hóa & Bảo quản</th>
+                      <th className="p-3 whitespace-nowrap">Cân nặng</th>
+                      <th className="p-3 min-w-[135px]">Dịch vụ</th>
+                      <th className="p-3 whitespace-nowrap">Cước tạm tính</th>
+                      <th className="p-3 whitespace-nowrap">COD</th>
+                      <th className="p-3 text-right whitespace-nowrap">Xóa</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-gray-100 dark:divide-gray-800 text-gray-800 dark:text-gray-200">
-                    {parsedRows.map((row, idx) => (
+                    {parsedRows.map((row, idx) => {
+                      const selectedSender =
+                        savedSenderAddresses.find((a) => a.addressId === row.pickupAddressId) ||
+                        defaultSenderAddress;
+                      const isMenuOpen = openAddressRowIdx === idx;
+                      return (
                       <tr
                         key={idx}
                         className={
@@ -585,16 +870,157 @@ export const BulkOrderUploadModal: React.FC<BulkOrderUploadModalProps> = ({
                             : 'hover:bg-gray-50/50 dark:hover:bg-gray-800/50'
                         }
                       >
-                        <td className="p-3 font-mono font-bold text-gray-500">#{row.excelRowNumber}</td>
+                        <td className="p-3 font-mono font-bold text-gray-500 whitespace-nowrap">#{row.excelRowNumber}</td>
+                        <td className="p-3 min-w-[290px] max-w-[330px]">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              if (isMenuOpen) {
+                                setOpenAddressRowIdx(null);
+                                setDropdownCoords(null);
+                                return;
+                              }
+                              const rect = e.currentTarget.getBoundingClientRect();
+                              const spaceBelow = window.innerHeight - rect.bottom;
+                              const openUp = spaceBelow < 290 && rect.top > 290;
+                              setDropdownCoords({
+                                left: Math.max(12, Math.min(rect.left, window.innerWidth - 436)),
+                                ...(openUp
+                                  ? { bottom: window.innerHeight - rect.top + 6 }
+                                  : { top: rect.bottom + 6 }),
+                              });
+                              setOpenAddressRowIdx(idx);
+                            }}
+                            className={`w-full text-left px-2.5 py-2 rounded-xl border bg-white transition-all flex items-center justify-between gap-2 cursor-pointer shadow-xs ${
+                              isMenuOpen
+                                ? 'border-red-500 ring-2 ring-red-500/15'
+                                : 'border-slate-300 hover:border-slate-400'
+                            }`}
+                          >
+                            <div className="min-w-0 flex-1">
+                              {selectedSender ? (
+                                <>
+                                  <div className="flex items-center gap-1.5">
+                                    <span className="font-bold text-slate-900 truncate text-[11px]">
+                                      {selectedSender.contactName}
+                                    </span>
+                                    {selectedSender.isDefault && (
+                                      <span className="shrink-0 px-1.5 py-0.5 text-[9px] font-extrabold uppercase rounded bg-red-100 text-red-700 border border-red-200">
+                                        Mặc định
+                                      </span>
+                                    )}
+                                  </div>
+                                  <p className="text-[11px] text-slate-500 truncate mt-0.5">
+                                    {selectedSender.addressText}
+                                  </p>
+                                </>
+                              ) : (
+                                <span className="text-slate-400 text-[11px]">-- Chưa có địa chỉ gửi --</span>
+                              )}
+                            </div>
+                            <ChevronDown
+                              className={`w-4 h-4 text-slate-400 shrink-0 transition-transform ${
+                                isMenuOpen ? 'rotate-180 text-red-600' : ''
+                              }`}
+                            />
+                          </button>
+
+                          {isMenuOpen && dropdownCoords && (
+                            <>
+                              <div
+                                className="fixed inset-0 z-[65]"
+                                onClick={() => {
+                                  setOpenAddressRowIdx(null);
+                                  setDropdownCoords(null);
+                                }}
+                              />
+                              <div
+                                style={{
+                                  left: `${dropdownCoords.left}px`,
+                                  top: dropdownCoords.top !== undefined ? `${dropdownCoords.top}px` : undefined,
+                                  bottom: dropdownCoords.bottom !== undefined ? `${dropdownCoords.bottom}px` : undefined,
+                                }}
+                                className="fixed z-[70] w-[420px] max-w-[calc(100vw-24px)] bg-white rounded-xl border border-slate-200 shadow-2xl overflow-hidden"
+                              >
+                                <div className="max-h-60 overflow-y-auto divide-y divide-slate-100">
+                                  {savedSenderAddresses.length === 0 ? (
+                                    <div className="p-3 text-center text-slate-400 text-[11px]">
+                                      Chưa có địa chỉ nào trong Sổ địa chỉ
+                                    </div>
+                                  ) : (
+                                    savedSenderAddresses.map((addr) => {
+                                      const isSelected = addr.addressId === selectedSender?.addressId;
+                                      return (
+                                        <button
+                                          key={addr.addressId}
+                                          type="button"
+                                          onClick={() => {
+                                            setParsedRows((prev) =>
+                                              prev.map((r, rIdx) =>
+                                                rIdx === idx ? { ...r, pickupAddressId: addr.addressId } : r
+                                              )
+                                            );
+                                            setOpenAddressRowIdx(null);
+                                            setDropdownCoords(null);
+                                          }}
+                                          className={`w-full text-left px-3 py-2.5 flex items-start gap-2.5 transition-colors cursor-pointer ${
+                                            isSelected
+                                              ? 'bg-red-50/90 text-red-950'
+                                              : 'hover:bg-slate-50 text-slate-800'
+                                          }`}
+                                        >
+                                          <MapPin
+                                            className={`w-3.5 h-3.5 shrink-0 mt-0.5 ${
+                                              isSelected ? 'text-red-600' : 'text-slate-400'
+                                            }`}
+                                          />
+                                          <div className="flex-1 min-w-0">
+                                            <div className="flex items-center gap-1.5 flex-wrap">
+                                              <span className="font-bold text-[11px]">{addr.contactName}</span>
+                                              <span className="text-[10px] text-slate-500">({addr.contactPhone})</span>
+                                              {addr.isDefault && (
+                                                <span className="px-1.5 py-0.2 text-[9px] font-extrabold uppercase rounded bg-red-100 text-red-700">
+                                                  Mặc định
+                                                </span>
+                                              )}
+                                            </div>
+                                            <p className="text-[11px] text-slate-600 leading-snug mt-0.5">
+                                              {addr.addressText}
+                                            </p>
+                                          </div>
+                                          {isSelected && <Check className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />}
+                                        </button>
+                                      );
+                                    })
+                                  )}
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setOpenAddressRowIdx(null);
+                                    setDropdownCoords(null);
+                                    handleOpenAddAddressModal(idx);
+                                  }}
+                                  className="w-full px-3 py-2.5 bg-slate-50 hover:bg-red-50 text-red-600 font-bold text-[11px] border-t border-slate-200 flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                                >
+                                  <Plus className="w-3.5 h-3.5" />
+                                  <span>Thêm địa chỉ mới vào sổ</span>
+                                </button>
+                              </div>
+                            </>
+                          )}
+                        </td>
                         <td className="p-3">
                           <p className="font-bold text-gray-900 dark:text-white">{row.receiverName}</p>
                           <p className="text-gray-500">{row.receiverPhone}</p>
                         </td>
                         <td
-                          className="p-3 max-w-[200px] truncate"
+                          className="p-3 min-w-[230px] max-w-[300px]"
                           title={`${row.deliveryAddressText}, ${row.receiverWard}, ${row.receiverProvince}`}
                         >
-                          {row.deliveryAddressText}, {row.receiverWard}, {row.receiverProvince}
+                          <p className="font-medium text-slate-800 line-clamp-2 leading-relaxed">
+                            {row.deliveryAddressText}, {row.receiverWard}, {row.receiverProvince}
+                          </p>
                         </td>
                         <td className="p-3 space-y-1">
                           <p className="font-semibold">{row.description}</p>
@@ -625,9 +1051,26 @@ export const BulkOrderUploadModal: React.FC<BulkOrderUploadModalProps> = ({
                             </div>
                           )}
                         </td>
-                        <td className="p-3 font-semibold font-mono">{row.weight} kg</td>
-                        <td className="p-3 font-bold text-blue-600">{row.serviceCode}</td>
-                        <td className="p-3 font-bold text-emerald-600">{formatCurrency(row.codAmount)}</td>
+                        <td className="p-3 font-semibold font-mono whitespace-nowrap">{row.weight} kg</td>
+                        <td className="p-3 font-bold text-blue-600">
+                          {SERVICE_CODE_LABELS_VI[row.serviceCode] || row.serviceCode}
+                        </td>
+                        <td className="p-3 font-extrabold text-red-600 whitespace-nowrap">
+                          {row.rowError ? (
+                            <span className="text-slate-400 font-normal">--</span>
+                          ) : rowEstimatedFees[row.excelRowNumber]?.loading ? (
+                            <span className="inline-flex items-center gap-1 text-slate-400 font-medium text-[11px]">
+                              <Loader2 className="w-3 h-3 animate-spin" />
+                              Đang tính
+                            </span>
+                          ) : rowEstimatedFees[row.excelRowNumber]?.totalFee !== null &&
+                            rowEstimatedFees[row.excelRowNumber]?.totalFee !== undefined ? (
+                            formatCurrency(rowEstimatedFees[row.excelRowNumber].totalFee!)
+                          ) : (
+                            <span className="text-slate-400 font-normal">--</span>
+                          )}
+                        </td>
+                        <td className="p-3 font-bold text-emerald-600 whitespace-nowrap">{formatCurrency(row.codAmount)}</td>
                         <td className="p-3 text-right">
                           <button
                             type="button"
@@ -639,9 +1082,11 @@ export const BulkOrderUploadModal: React.FC<BulkOrderUploadModalProps> = ({
                           </button>
                         </td>
                       </tr>
-                    ))}
+                      );
+                    })}
                   </tbody>
                 </table>
+                </div>
               </div>
 
               <div className="flex justify-between items-center pt-2">
@@ -754,6 +1199,20 @@ export const BulkOrderUploadModal: React.FC<BulkOrderUploadModalProps> = ({
           </div>
         </div>
       )}
+
+      {/* Modal thêm địa chỉ mới ngay từ dropdown địa chỉ gửi */}
+      <AddressModal
+        isOpen={isAddAddressOpen}
+        onClose={() => {
+          setIsAddAddressOpen(false);
+          setPendingRowIdxForAddress(null);
+        }}
+        isEditing={false}
+        addressFormData={newAddressForm}
+        setAddressFormData={setNewAddressForm}
+        onSubmit={handleCreateNewAddressSubmit}
+        actionLoading={addingAddressLoading}
+      />
     </div>
   );
 };

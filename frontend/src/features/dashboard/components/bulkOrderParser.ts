@@ -27,6 +27,7 @@ export const BULK_22_HEADERS = [
 
 export interface ParsedOrderRow {
   excelRowNumber: number;
+  pickupAddressId?: string;
   senderName: string;
   senderPhone: string;
   senderAddress: string;
