@@ -6,7 +6,7 @@ import { OrderTab } from '../OrderTab';
 import { CustomerTab } from '../CustomerTab';
 import { FacilityTab } from '../FacilityTab';
 import { SystemConfigTab } from './SystemConfigTab';
-import { AnalyticsTab } from './AnalyticsTab';
+import { ControlTowerTab } from './control-tower/ControlTowerTab';
 import { CodReportTab } from './CodReportTab';
 import { ShopSettlementTab } from './ShopSettlementTab';
 import { DriverTab } from '../DriverTab';
@@ -22,10 +22,11 @@ export const AdminRoleDashboard: React.FC<AdminRoleDashboardProps> = ({ onBackTo
   const menuItems: MenuItem[] = [
     {
       id: 'analytics',
-      label: 'Thống kê Báo cáo',
+      label: 'Tổng quan vận hành',
       icon: BarChart3,
-      component: AnalyticsTab,
+      component: ControlTowerTab,
       allowed: true,
+      hideShellHeader: true,
     },
     {
       id: 'cod-report',
