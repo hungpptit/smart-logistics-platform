@@ -14,4 +14,10 @@ router.use(requireRoles(['ADMIN', 'STAFF']));
  */
 router.get('/overview', analyticsController.getOverview);
 
+/**
+ * @route GET /api/v1/analytics/dashboard
+ * @desc Logistics control-tower dashboard payload
+ */
+router.get('/dashboard', analyticsController.getDashboard);
+
 export default router;
