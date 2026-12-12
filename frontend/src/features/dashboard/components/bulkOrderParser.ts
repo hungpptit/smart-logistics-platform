@@ -1,7 +1,33 @@
 export type BulkStorageType = 'NORMAL' | 'FRAGILE' | 'FROZEN';
 
+export const BULK_22_HEADERS = [
+  'Tên người nhận',
+  'SĐT người nhận',
+  'Địa chỉ giao hàng',
+  'Tỉnh/TP nhận',
+  'Phường/Xã nhận',
+  'Mô tả hàng hóa',
+  'Cân nặng (kg)',
+  'Dài (cm)',
+  'Rộng (cm)',
+  'Cao (cm)',
+  'Giá trị khai báo',
+  'Hàng dễ vỡ (Có/Không)',
+  'Yêu cầu nhiệt độ',
+  'Gói dịch vụ (STANDARD/SAVING/EXPRESS/COLD_CHAIN)',
+  'Hình thức lấy hàng (PICKUP/DROP_OFF)',
+  'Ngày lấy hàng',
+  'Ca lấy hàng',
+  'Người trả cước (SENDER/RECEIVER)',
+  'Thanh toán (CASH/COD/BANK_TRANSFER/E_WALLET)',
+  'Tiền thu hộ COD',
+  'Loại bảo quản (storageType)',
+  'Giữ thẳng đứng (Có/Không)',
+];
+
 export interface ParsedOrderRow {
   excelRowNumber: number;
+  pickupAddressId?: string;
   senderName: string;
   senderPhone: string;
   senderAddress: string;
@@ -13,6 +39,7 @@ export interface ParsedOrderRow {
   deliveryAddressText: string;
   receiverWard: string;
   receiverProvince: string;
+  receiverWardCode?: string;
 
   description: string;
   weight: number;
@@ -27,14 +54,14 @@ export interface ParsedOrderRow {
   storageTypeInferred: boolean;
   keepUpright: boolean;
 
-  serviceCode: string;
+  serviceCode: 'STANDARD' | 'SAVING' | 'EXPRESS' | 'COLD_CHAIN';
   pickupType: 'PICKUP' | 'DROP_OFF';
   pickupDateStr: string;
   pickupShiftStr: string;
+  scheduledPickupAt: string | null;
   feePayer: 'SENDER' | 'RECEIVER';
   paymentMethod: 'CASH' | 'COD' | 'BANK_TRANSFER' | 'E_WALLET';
   codAmount: number;
-  shipperNote: string;
   rowError?: string;
 }
 
@@ -104,31 +131,179 @@ export function inferBulkStorageType(params: {
 }
 
 /**
+ * Builds ISO `scheduledPickupAt` matching CreateOrderModal:
+ * - DROP_OFF -> null
+ * - PICKUP -> date ("Hôm nay", "Ngày mai", YYYY-MM-DD, DD/MM/YYYY) + shift ("Ca Sáng" -> 11:00, "Ca Chiều" -> 17:00)
+ */
+export function buildBulkScheduledPickupAt(
+  pickupType: 'PICKUP' | 'DROP_OFF',
+  pickupDateStr: string,
+  pickupShiftStr: string
+): string | null {
+  if (pickupType === 'DROP_OFF') return null;
+
+  const dateNorm = stripAccentsLower(pickupDateStr || '');
+  const shiftNorm = stripAccentsLower(pickupShiftStr || '');
+
+  const pickupDate = new Date();
+  if (dateNorm.includes('mai') || dateNorm.includes('tomorrow')) {
+    pickupDate.setDate(pickupDate.getDate() + 1);
+  } else if (/^\d{4}-\d{2}-\d{2}$/.test(dateNorm)) {
+    const [y, m, d] = dateNorm.split('-').map(Number);
+    pickupDate.setFullYear(y, m - 1, d);
+  } else if (/^\d{1,2}\/\d{1,2}\/\d{4}$/.test(dateNorm)) {
+    const [d, m, y] = dateNorm.split('/').map(Number);
+    pickupDate.setFullYear(y, m - 1, d);
+  }
+
+  if (shiftNorm.includes('chieu') || shiftNorm.includes('afternoon')) {
+    pickupDate.setHours(17, 0, 0, 0);
+  } else {
+    pickupDate.setHours(11, 0, 0, 0);
+  }
+
+  return pickupDate.toISOString();
+}
+
+function stripProvincePrefix(norm: string): string {
+  return norm.replace(/^(thanh pho|tp\.?|tinh)\s+/i, '').trim();
+}
+
+function stripWardPrefix(norm: string): string {
+  return norm.replace(/^(phuong|xa|thi tran|p\.|x\.|tt\.)\s+/i, '').trim();
+}
+
+/**
+ * Resolves and validates receiverProvince & receiverWard against DB administrative units.
+ */
+export function resolveReceiverAdminFromDb(params: {
+  provinceInput: string;
+  wardInput: string;
+  provinces: Array<{ code: string; name: string; fullName?: string | null }>;
+  wardsByProvince: Record<
+    string,
+    Array<{ code: string; name: string; fullName?: string | null }>
+  >;
+}): {
+  matchedProvinceName?: string;
+  matchedWardName?: string;
+  matchedWardCode?: string;
+  error?: string;
+} {
+  const { provinceInput, wardInput, provinces, wardsByProvince } = params;
+  if (provinces.length === 0) return {};
+
+  const pNorm = stripProvincePrefix(stripAccentsLower(provinceInput));
+  const matchedProv = provinces.find((p) => {
+    const n1 = stripProvincePrefix(stripAccentsLower(p.name));
+    const n2 = stripProvincePrefix(stripAccentsLower(p.fullName || p.name));
+    return (
+      pNorm === n1 ||
+      pNorm === n2 ||
+      (p.code === '79' && (pNorm === 'hcm' || pNorm === 'tphcm')) ||
+      (p.code === '01' && pNorm === 'hn')
+    );
+  });
+
+  if (!matchedProv) {
+    return {
+      error: `Tỉnh/TP nhận "${provinceInput}" không khớp danh mục hành chính mới. Vui lòng chọn từ dropdown.`,
+    };
+  }
+
+  const provWards = wardsByProvince[matchedProv.code] || [];
+  if (provWards.length === 0) {
+    return { matchedProvinceName: matchedProv.fullName || matchedProv.name };
+  }
+
+  const wNorm = stripWardPrefix(stripAccentsLower(wardInput));
+  const wNoUnit = wNorm.replace(/\s+[a-z0-9]$/i, '').trim();
+
+  let matchedWard = provWards.find((w) => {
+    const wn1 = stripWardPrefix(stripAccentsLower(w.name));
+    const wn2 = stripWardPrefix(stripAccentsLower(w.fullName || w.name));
+    return wNorm === wn1 || wNorm === wn2;
+  });
+
+  if (!matchedWard && wNoUnit && wNoUnit !== wNorm) {
+    matchedWard = provWards.find((w) => {
+      const wn1 = stripWardPrefix(stripAccentsLower(w.name));
+      const wn2 = stripWardPrefix(stripAccentsLower(w.fullName || w.name));
+      return wNoUnit === wn1 || wNoUnit === wn2;
+    });
+  }
+
+  if (!matchedWard) {
+    return {
+      matchedProvinceName: matchedProv.fullName || matchedProv.name,
+      error: `Phường/Xã nhận "${wardInput}" không thuộc ${matchedProv.fullName || matchedProv.name} (hoặc tên cũ đã sáp nhập). Vui lòng chọn từ dropdown.`,
+    };
+  }
+
+  return {
+    matchedProvinceName: matchedProv.fullName || matchedProv.name,
+    matchedWardName: matchedWard.fullName || matchedWard.name,
+    matchedWardCode: matchedWard.code,
+  };
+}
+
+/**
  * Parse 2D array from XLSX sheet (row 0 = header, row 1..N = order rows).
  * Supports BOTH:
- * - Legacy 26-column template (without storageType/keepUpright): infers storageType & flags `storageTypeInferred = true`
- * - Updated 28-column template (with storageType & keepUpright): validates explicit values per row, infers if blank
+ * - New 22-column receiver-only template (starts with "Tên người nhận")
+ * - Legacy 26/27/28-column templates (starts with "Tên người gửi")
  */
 export function parseBulkOrderSheetRows(jsonRows: any[][]): {
   rows: ParsedOrderRow[];
   hasStorageTypeColumn: boolean;
+  isSenderOmittedTemplate: boolean;
 } {
   if (!jsonRows || jsonRows.length <= 1) {
-    return { rows: [], hasStorageTypeColumn: false };
+    return { rows: [], hasStorageTypeColumn: false, isSenderOmittedTemplate: true };
   }
 
   const headerRow = (jsonRows[0] || []).map((h) => stripAccentsLower(String(h || '')));
+  const firstColHeader = headerRow[0] || '';
+  const isSenderOmittedTemplate =
+    firstColHeader.includes('nguoi nhan') || !firstColHeader.includes('nguoi gui');
+
+  // Offset: 0 for 22-col receiver-only template, +5 for legacy templates with 5 sender cols
+  const offset = isSenderOmittedTemplate ? 0 : 5;
+
   const detectedStorageIdx = headerRow.findIndex(
     (h) => h.includes('storagetype') || h.includes('loai bao quan')
   );
   const detectedUprightIdx = headerRow.findIndex(
     (h) => h.includes('keepupright') || h.includes('thang dung')
   );
+  const detectedReceiverProvIdx = headerRow.findIndex(
+    (h) => h.includes('tinh') && h.includes('nhan')
+  );
+  const detectedReceiverWardIdx = headerRow.findIndex(
+    (h) => h.includes('phuong') && h.includes('nhan')
+  );
+  const receiverProvColIdx = detectedReceiverProvIdx >= 0 ? detectedReceiverProvIdx : offset + 4;
+  const receiverWardColIdx = detectedReceiverWardIdx >= 0 ? detectedReceiverWardIdx : offset + 3;
 
-  // If header has >= 27 columns without matching label, still check column 26; otherwise legacy 26-col file has no column
-  const hasStorageTypeColumn = detectedStorageIdx >= 0 || headerRow.length >= 27;
-  const storageColIdx = detectedStorageIdx >= 0 ? detectedStorageIdx : 26;
-  const uprightColIdx = detectedUprightIdx >= 0 ? detectedUprightIdx : 27;
+  const hasStorageTypeColumn =
+    isSenderOmittedTemplate || detectedStorageIdx >= 0 || headerRow.length >= 27;
+
+  const storageColIdx =
+    detectedStorageIdx >= 0
+      ? detectedStorageIdx
+      : isSenderOmittedTemplate
+        ? 20
+        : headerRow.length === 27
+          ? 25
+          : 26;
+  const uprightColIdx =
+    detectedUprightIdx >= 0
+      ? detectedUprightIdx
+      : isSenderOmittedTemplate
+        ? 21
+        : headerRow.length === 27
+          ? 26
+          : 27;
 
   const rows: ParsedOrderRow[] = [];
 
@@ -140,30 +315,58 @@ export function parseBulkOrderSheetRows(jsonRows: any[][]): {
     ) {
       continue;
     }
-    if (r.length < 5) continue;
+    if (r.length < 3) continue;
 
     const excelRowNumber = i + 1;
-    const rName = r[5] ? String(r[5]).trim() : r[0] ? String(r[0]).trim() : '';
-    const rPhone = r[6] ? String(r[6]).trim() : r[1] ? String(r[1]).trim() : '';
-    const rAddr = r[7] ? String(r[7]).trim() : r[2] ? String(r[2]).trim() : '';
-    const rWard = r[8] ? String(r[8]).trim() : '';
-    const rProv = r[9] ? String(r[9]).trim() : 'Thành phố Hồ Chí Minh';
+    const senderName = !isSenderOmittedTemplate && r[0] ? String(r[0]).trim() : '';
+    const senderPhone = !isSenderOmittedTemplate && r[1] ? String(r[1]).trim() : '';
+    const senderAddress = !isSenderOmittedTemplate && r[2] ? String(r[2]).trim() : '';
+    const senderWard = !isSenderOmittedTemplate && r[3] ? String(r[3]).trim() : '';
+    const senderProvince = !isSenderOmittedTemplate && r[4] ? String(r[4]).trim() : '';
+
+    const rName = r[offset + 0] ? String(r[offset + 0]).trim() : senderName;
+    const rPhone = r[offset + 1] ? String(r[offset + 1]).trim() : senderPhone;
+    const rAddr = r[offset + 2] ? String(r[offset + 2]).trim() : senderAddress;
+    const rWard = r[receiverWardColIdx] ? String(r[receiverWardColIdx]).trim() : '';
+    const rProv = r[receiverProvColIdx]
+      ? String(r[receiverProvColIdx]).trim()
+      : 'Thành phố Hồ Chí Minh';
 
     if (!rName || !rPhone || !rAddr) continue;
 
-    const fragileRaw = r[16] ? stripAccentsLower(String(r[16])) : '';
+    const fragileRaw = r[offset + 11] ? stripAccentsLower(String(r[offset + 11])) : '';
     const isFragile = fragileRaw === 'co' || fragileRaw === 'true' || fragileRaw === '1';
-    const tempReq = r[17] ? String(r[17]).trim() : undefined;
-    const serviceRaw = r[18] ? String(r[18]).trim().toUpperCase() : '';
-    const serviceCode = serviceRaw.includes('COLD')
-      ? 'COLD_CHAIN'
-      : serviceRaw.includes('EXPRESS')
-        ? 'EXPRESS'
-        : 'STANDARD';
+    const tempReq = r[offset + 12] ? String(r[offset + 12]).trim() : undefined;
+    const serviceNorm = r[offset + 13] ? stripAccentsLower(String(r[offset + 13])) : '';
+    const serviceCode: ParsedOrderRow['serviceCode'] =
+      serviceNorm.includes('cold') || serviceNorm.includes('lanh')
+        ? 'COLD_CHAIN'
+        : serviceNorm.includes('express') || serviceNorm.includes('hoa toc')
+          ? 'EXPRESS'
+          : serviceNorm.includes('saving') || serviceNorm.includes('tiet kiem')
+            ? 'SAVING'
+            : 'STANDARD';
 
-    const pickupTypeRaw = r[19] ? String(r[19]).trim().toUpperCase() : '';
-    const feePayerRaw = r[22] ? String(r[22]).trim().toUpperCase() : '';
-    const paymentRaw = r[23] ? String(r[23]).trim().toUpperCase() : '';
+    const pickupTypeRaw = r[offset + 14] ? String(r[offset + 14]).trim().toUpperCase() : '';
+    const pickupType: 'PICKUP' | 'DROP_OFF' = pickupTypeRaw.includes('DROP')
+      ? 'DROP_OFF'
+      : 'PICKUP';
+    const pickupDateStr = r[offset + 15] ? String(r[offset + 15]).trim() : 'Hôm nay';
+    const pickupShiftStr = r[offset + 16] ? String(r[offset + 16]).trim() : 'Ca Sáng';
+
+    const feePayerRaw = r[offset + 17] ? String(r[offset + 17]).trim().toUpperCase() : '';
+    const paymentNorm = r[offset + 18] ? stripAccentsLower(String(r[offset + 18])) : '';
+    const paymentMethod: ParsedOrderRow['paymentMethod'] =
+      paymentNorm.includes('e_wallet') ||
+      paymentNorm.includes('ewallet') ||
+      paymentNorm.includes('zalopay') ||
+      paymentNorm.includes('vi')
+        ? 'E_WALLET'
+        : paymentNorm.includes('cod')
+          ? 'COD'
+          : paymentNorm.includes('bank') || paymentNorm.includes('chuyen khoan')
+            ? 'BANK_TRANSFER'
+            : 'CASH';
 
     const uprightRaw =
       uprightColIdx < r.length && r[uprightColIdx] !== undefined
@@ -184,21 +387,32 @@ export function parseBulkOrderSheetRows(jsonRows: any[][]): {
     const storageTypeInferred = !parsedStorage.error && parsedStorage.value === null;
     const resolvedStorageType: BulkStorageType = parsedStorage.value ?? inferredStorage;
 
-    const weightVal = parseFloat(r[11]);
-    const lengthVal = parseFloat(r[12]);
-    const widthVal = parseFloat(r[13]);
-    const heightVal = parseFloat(r[14]);
+    const weightVal = parseFloat(r[offset + 6]);
+    const lengthVal = parseFloat(r[offset + 7]);
+    const widthVal = parseFloat(r[offset + 8]);
+    const heightVal = parseFloat(r[offset + 9]);
+
     if (!rowError && (!Number.isFinite(weightVal) || weightVal <= 0)) {
       rowError = 'Cân nặng phải lớn hơn 0 kg.';
+    } else if (!rowError && !isSenderOmittedTemplate && !senderWard) {
+      rowError = 'Thiếu Phường/Xã gửi (bắt buộc để định tuyến bưu cục).';
+    } else if (!rowError && !rWard) {
+      rowError = 'Thiếu Phường/Xã nhận (bắt buộc để định tuyến bưu cục).';
+    } else if (!rowError && serviceCode === 'EXPRESS' && pickupType === 'DROP_OFF') {
+      rowError = 'Gói Hỏa tốc (EXPRESS) chỉ hỗ trợ lấy tận nơi (PICKUP).';
+    } else if (!rowError && serviceCode === 'EXPRESS' && resolvedStorageType === 'FROZEN') {
+      rowError = 'Gói Hỏa tốc (EXPRESS) không hỗ trợ hàng Đông lạnh (FROZEN).';
+    } else if (!rowError && serviceCode === 'EXPRESS' && weightVal > 30) {
+      rowError = 'Gói Hỏa tốc (EXPRESS) chỉ hỗ trợ tối đa 30 kg.';
     }
 
     rows.push({
       excelRowNumber,
-      senderName: r[0] ? String(r[0]).trim() : '',
-      senderPhone: r[1] ? String(r[1]).trim() : '',
-      senderAddress: r[2] ? String(r[2]).trim() : '',
-      senderWard: r[3] ? String(r[3]).trim() : '',
-      senderProvince: r[4] ? String(r[4]).trim() : '',
+      senderName,
+      senderPhone,
+      senderAddress,
+      senderWard,
+      senderProvince,
 
       receiverName: rName,
       receiverPhone: rPhone,
@@ -206,12 +420,12 @@ export function parseBulkOrderSheetRows(jsonRows: any[][]): {
       receiverWard: rWard,
       receiverProvince: rProv,
 
-      description: r[10] ? String(r[10]).trim() : 'Hàng hóa tổng hợp',
+      description: r[offset + 5] ? String(r[offset + 5]).trim() : 'Hàng hóa tổng hợp',
       weight: Number.isFinite(weightVal) && weightVal > 0 ? weightVal : 1.0,
       length: Number.isFinite(lengthVal) && lengthVal > 0 ? lengthVal : 10.0,
       width: Number.isFinite(widthVal) && widthVal > 0 ? widthVal : 10.0,
       height: Number.isFinite(heightVal) && heightVal > 0 ? heightVal : 10.0,
-      declaredValue: parseFloat(r[15]) || 0.0,
+      declaredValue: parseFloat(r[offset + 10]) || 0.0,
       isFragile: isFragile || resolvedStorageType === 'FRAGILE',
       temperatureRequirement: tempReq,
       storageType: resolvedStorageType,
@@ -219,20 +433,16 @@ export function parseBulkOrderSheetRows(jsonRows: any[][]): {
       keepUpright,
 
       serviceCode,
-      pickupType: pickupTypeRaw.includes('DROP_OFF') ? 'DROP_OFF' : 'PICKUP',
-      pickupDateStr: r[20] ? String(r[20]).trim() : 'Hôm nay',
-      pickupShiftStr: r[21] ? String(r[21]).trim() : 'Ca Sáng',
+      pickupType,
+      pickupDateStr,
+      pickupShiftStr,
+      scheduledPickupAt: buildBulkScheduledPickupAt(pickupType, pickupDateStr, pickupShiftStr),
       feePayer: feePayerRaw.includes('RECEIVER') ? 'RECEIVER' : 'SENDER',
-      paymentMethod: paymentRaw.includes('COD')
-        ? 'COD'
-        : paymentRaw.includes('BANK')
-          ? 'BANK_TRANSFER'
-          : 'CASH',
-      codAmount: parseFloat(r[24]) || 0.0,
-      shipperNote: r[25] ? String(r[25]).trim() : '',
+      paymentMethod,
+      codAmount: parseFloat(r[offset + 19]) || 0.0,
       rowError,
     });
   }
 
-  return { rows, hasStorageTypeColumn };
+  return { rows, hasStorageTypeColumn, isSenderOmittedTemplate };
 }

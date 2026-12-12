@@ -47,6 +47,7 @@ import {
   getActiveAssignedDriverId,
   isDriverAssignedToOrder,
 } from '../utils/order-access.util';
+import { matchFacilityByThreeTiers } from '../utils/facility-matcher.util';
 import { getStaffFacilityScope } from '../utils/facility-scope.util';
 import { resolveCashCollectionInput } from '../utils/payment-collection.util';
 import {
@@ -234,6 +235,8 @@ export class OrderService {
     deliveryLat: number;
     deliveryLon: number;
     deliveryAddressId: string | null;
+    pickupAddressText?: string | null;
+    deliveryAddressText?: string | null;
     codAmount: number;
     feePayer: any;
     shippingPaymentTiming?: ShippingPaymentTiming;
@@ -350,12 +353,14 @@ export class OrderService {
     const originFacilityId = await this.findNearestFacility(
       params.pickupLat,
       params.pickupLon,
-      pickupAddrObj?.wardCode
+      pickupAddrObj?.wardCode,
+      params.pickupAddressText
     );
     const destinationFacilityId = await this.findNearestFacility(
       params.deliveryLat,
       params.deliveryLon,
-      deliveryAddrObj?.wardCode
+      deliveryAddrObj?.wardCode,
+      params.deliveryAddressText
     );
 
     const finalCodAmountVal = Number(params.codAmount || 0);
@@ -463,9 +468,11 @@ export class OrderService {
       pickupLat,
       pickupLon,
       pickupAddressId: resolvedPickupAddressId,
+      pickupAddressText: pickupAddrSnapshot,
       deliveryLat,
       deliveryLon,
       deliveryAddressId: resolvedDeliveryAddressId,
+      deliveryAddressText: deliveryAddrSnapshot,
       codAmount: dto.codAmount || 0,
       feePayer: dto.feePayer,
       shippingPaymentTiming: dto.shippingPaymentTiming,
@@ -580,28 +587,8 @@ export class OrderService {
         },
       });
 
-      // Ensure customer_addresses table has contactName & contactPhone for (customerId, resolvedPickupAddressId)
-      if (customerId && resolvedPickupAddressId && resolvedSenderName) {
-        await tx.customerAddress.upsert({
-          where: {
-            customerId_addressId: {
-              customerId,
-              addressId: resolvedPickupAddressId,
-            },
-          },
-          create: {
-            customerId,
-            addressId: resolvedPickupAddressId,
-            addressType: CustomerAddressType.WAREHOUSE,
-            contactName: resolvedSenderName,
-            contactPhone: resolvedSenderPhone,
-          },
-          update: {
-            contactName: resolvedSenderName,
-            contactPhone: resolvedSenderPhone,
-          },
-        });
-      }
+      // Không tự động chèn/cập nhật vào Sổ địa chỉ khách hàng (customer_addresses) khi tạo đơn hàng (kể cả nhập Excel).
+      // Chỉ lưu vào sổ địa chỉ khi người dùng chủ động nhấn "+ Thêm địa chỉ mới".
 
       // Fetch newly created order details to return
       const createdOrder = await tx.order.findUnique({
@@ -774,9 +761,11 @@ export class OrderService {
       pickupLat: pickupResolved.lat,
       pickupLon: pickupResolved.lon,
       pickupAddressId: pickupResolved.addressId || null,
+      pickupAddressText: pickupResolved.snapshot,
       deliveryLat: deliveryResolved.lat,
       deliveryLon: deliveryResolved.lon,
       deliveryAddressId: deliveryResolved.addressId || null,
+      deliveryAddressText: deliveryResolved.snapshot,
       codAmount: nextCodAmount,
       feePayer: nextFeePayer,
       shippingPaymentTiming: requestedTiming,
@@ -926,28 +915,6 @@ export class OrderService {
           });
         }
 
-        if (freshOrder.pickupAddressId && dto.senderContact) {
-          await tx.customerAddress.upsert({
-            where: {
-              customerId_addressId: {
-                customerId: freshOrder.customerId,
-                addressId: freshOrder.pickupAddressId,
-              },
-            },
-            create: {
-              customerId: freshOrder.customerId,
-              addressId: freshOrder.pickupAddressId,
-              addressType: CustomerAddressType.WAREHOUSE,
-              contactName: resolvedSenderName,
-              contactPhone: resolvedSenderPhone,
-            },
-            update: {
-              contactName: resolvedSenderName,
-              contactPhone: resolvedSenderPhone,
-            },
-          });
-        }
-
         await tx.orderStatusHistory.create({
           data: {
             orderId: freshOrder.id,
@@ -1042,29 +1009,6 @@ export class OrderService {
               paymentMethod: nextPaymentMethod,
               codCollectionStatus: computed.initialCodCollectionStatus,
               shippingCollectionStatus: computed.initialShippingCollectionStatus,
-            },
-          });
-        }
-
-        const effectivePickupAddrId = pickupResolved.addressId || freshOrder.pickupAddressId;
-        if (effectivePickupAddrId && dto.senderContact) {
-          await tx.customerAddress.upsert({
-            where: {
-              customerId_addressId: {
-                customerId: freshOrder.customerId,
-                addressId: effectivePickupAddrId,
-              },
-            },
-            create: {
-              customerId: freshOrder.customerId,
-              addressId: effectivePickupAddrId,
-              addressType: CustomerAddressType.WAREHOUSE,
-              contactName: resolvedSenderName,
-              contactPhone: resolvedSenderPhone,
-            },
-            update: {
-              contactName: resolvedSenderName,
-              contactPhone: resolvedSenderPhone,
             },
           });
         }
@@ -3571,7 +3515,12 @@ export class OrderService {
     });
   }
 
-  private async findNearestFacility(lat: number, lon: number, wardCode?: string | null): Promise<string | null> {
+  private async findNearestFacility(
+    lat: number,
+    lon: number,
+    wardCode?: string | null,
+    addressText?: string | null
+  ): Promise<string | null> {
     const LAST_MILE_FACILITY_TYPES = ['WARD_STATION', 'LAST_MILE_STATION', 'MICRO_HUB'];
     let facilities = await prisma.facility.findMany({
       where: {
@@ -3579,47 +3528,53 @@ export class OrderService {
         facilityType: { typeCode: { in: LAST_MILE_FACILITY_TYPES } },
       },
       include: {
-        address: true,
+        address: {
+          include: {
+            wardRelation: { select: { provinceCode: true } },
+          },
+        },
       },
     });
 
     if (facilities.length === 0) {
       facilities = await prisma.facility.findMany({
         where: { operatingStatus: 'ACTIVE' },
-        include: { address: true },
+        include: {
+          address: {
+            include: {
+              wardRelation: { select: { provinceCode: true } },
+            },
+          },
+        },
       });
     }
 
     if (facilities.length === 0) return null;
 
-    const pickClosest = (candidates: typeof facilities): string | null => {
-      let nearestId: string | null = null;
-      let minDistance = Infinity;
-      for (const fac of candidates) {
-        if (fac.address && fac.address.latitude !== null && fac.address.longitude !== null) {
-          const dist = this.geocodingService.calculateDistance(
-            lat,
-            lon,
-            fac.address.latitude,
-            fac.address.longitude
-          );
-          if (dist < minDistance) {
-            minDistance = dist;
-            nearestId = fac.id;
-          }
-        }
-      }
-      return nearestId;
-    };
+    const [provinces, wards] = addressText
+      ? await Promise.all([
+          prisma.province.findMany({
+            select: { code: true, name: true, fullName: true, codeName: true },
+          }),
+          prisma.ward.findMany({
+            select: { code: true, name: true, fullName: true, provinceCode: true },
+          }),
+        ])
+      : [[], []];
 
-    if (wardCode) {
-      const wardMatches = facilities.filter((f) => f.address?.wardCode === wardCode);
-      if (wardMatches.length > 0) {
-        return pickClosest(wardMatches) || wardMatches[0].id;
-      }
-    }
+    const matched = matchFacilityByThreeTiers({
+      lat,
+      lon,
+      wardCode,
+      addressText,
+      facilities,
+      provinces,
+      wards,
+      calculateDistance: (lat1, lon1, lat2, lon2) =>
+        this.geocodingService.calculateDistance(lat1, lon1, lat2, lon2),
+    });
 
-    return pickClosest(facilities) || facilities[0].id;
+    return matched.facilityId;
   }
 
   /**

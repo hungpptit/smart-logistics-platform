@@ -1799,9 +1799,22 @@ export const OrderTab: React.FC = () => {
                       <span className="text-gray-400 font-bold block text-[9px] uppercase tracking-wider mb-0.5">Người gửi & Điểm lấy</span>
                       <p className="font-bold text-[#161D25]">{selectedOrder.senderName || selectedOrder.customer?.fullName || 'Người gửi'} ({selectedOrder.senderPhone || selectedOrder.customer?.phone || 'N/A'})</p>
                       <p className="text-gray-500 mt-0.5 leading-relaxed">{selectedOrder.pickupAddressText}</p>
-                      {selectedOrder.originFacility && (
-                        <p className="text-blue-600 font-bold text-[10px] mt-1.5 flex items-center gap-1">
-                          Kho xử lý gửi: {selectedOrder.originFacility.facilityName}
+                      {selectedOrder.service?.serviceCode !== 'EXPRESS' ? (
+                        selectedOrder.originFacility && (
+                          <p className="text-blue-600 font-bold text-[10px] mt-1.5 flex items-center gap-1">
+                            Kho xử lý gửi: {selectedOrder.originFacility.facilityName}
+                          </p>
+                        )
+                      ) : selectedOrder.activeExpressDriver ? (
+                        <p className="text-emerald-700 font-bold text-[10px] mt-1.5 flex items-center gap-1">
+                          Tài xế nhận chuyến: {selectedOrder.activeExpressDriver.driverName}
+                          {selectedOrder.activeExpressDriver.driverPhone
+                            ? ` (${selectedOrder.activeExpressDriver.driverPhone})`
+                            : ''}
+                        </p>
+                      ) : (
+                        <p className="text-amber-700 font-semibold text-[10px] mt-1.5">
+                          Điều phối trực tiếp tài xế Hỏa tốc (không qua bưu cục)
                         </p>
                       )}
                     </div>
@@ -1815,7 +1828,7 @@ export const OrderTab: React.FC = () => {
                       <span className="text-gray-400 font-bold block text-[9px] uppercase tracking-wider mb-0.5">Người nhận & Điểm giao</span>
                       <p className="font-bold text-[#161D25]">{selectedOrder.receiverName} ({selectedOrder.receiverPhone})</p>
                       <p className="text-gray-500 mt-0.5 leading-relaxed">{selectedOrder.deliveryAddressText}</p>
-                      {selectedOrder.destinationFacility && (
+                      {selectedOrder.service?.serviceCode !== 'EXPRESS' && selectedOrder.destinationFacility && (
                         <p className="text-green-600 font-bold text-[10px] mt-1.5 flex items-center gap-1">
                           Kho xử lý nhận: {selectedOrder.destinationFacility.facilityName}
                         </p>
@@ -2207,21 +2220,38 @@ export const OrderTab: React.FC = () => {
                     </div>
 
                     {/* Routing Facilities & Meta */}
-                    <div className="grid grid-cols-2 gap-2 text-[9.5px] bg-slate-50 p-2 rounded border border-slate-100">
-                      <div>
-                        <span className="text-slate-400 font-bold block text-[8.5px] uppercase">Kho xử lý gửi</span>
-                        <span className="font-bold text-blue-700 leading-snug break-words block">
-                          {selectedOrder.originFacility?.facilityName || selectedOrder.originFacility?.facilityCode || 'Bưu cục gửi'}
+                    {selectedOrder.service?.serviceCode === 'EXPRESS' ? (
+                      <div className="text-[9.5px] bg-emerald-50 p-2 rounded border border-emerald-200">
+                        <span className="text-emerald-700 font-bold block text-[8.5px] uppercase">
+                          Giao thẳng Hỏa tốc 2h (Point-to-Point)
+                        </span>
+                        <span className="font-bold text-emerald-900 leading-snug break-words block mt-0.5">
+                          {selectedOrder.activeExpressDriver
+                            ? `Tài xế nhận: ${selectedOrder.activeExpressDriver.driverName}${
+                                selectedOrder.activeExpressDriver.vehiclePlate
+                                  ? ` • ${selectedOrder.activeExpressDriver.vehiclePlate}`
+                                  : ''
+                              }`
+                            : 'Chờ điều phối tài xế Hỏa tốc (không qua bưu cục)'}
                         </span>
                       </div>
+                    ) : (
+                      <div className="grid grid-cols-2 gap-2 text-[9.5px] bg-slate-50 p-2 rounded border border-slate-100">
+                        <div>
+                          <span className="text-slate-400 font-bold block text-[8.5px] uppercase">Kho xử lý gửi</span>
+                          <span className="font-bold text-blue-700 leading-snug break-words block">
+                            {selectedOrder.originFacility?.facilityName || selectedOrder.originFacility?.facilityCode || 'Bưu cục gửi'}
+                          </span>
+                        </div>
 
-                      <div>
-                        <span className="text-slate-400 font-bold block text-[8.5px] uppercase">Kho xử lý nhận</span>
-                        <span className="font-bold text-emerald-700 leading-snug break-words block">
-                          {selectedOrder.destinationFacility?.facilityName || selectedOrder.destinationFacility?.facilityCode || 'Bưu cục nhận'}
-                        </span>
+                        <div>
+                          <span className="text-slate-400 font-bold block text-[8.5px] uppercase">Kho xử lý nhận</span>
+                          <span className="font-bold text-emerald-700 leading-snug break-words block">
+                            {selectedOrder.destinationFacility?.facilityName || selectedOrder.destinationFacility?.facilityCode || 'Bưu cục nhận'}
+                          </span>
+                        </div>
                       </div>
-                    </div>
+                    )}
 
                     <div className="flex items-center justify-between pt-1 text-xs">
                       <span className="text-slate-600 font-semibold text-[10px]">

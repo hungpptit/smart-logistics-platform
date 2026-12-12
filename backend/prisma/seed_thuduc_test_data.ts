@@ -54,11 +54,11 @@ async function main() {
   });
 
   const sortingCenter = await prisma.facility.upsert({
-    where: { facilityCode: 'FAC-SC-SOUTH' },
+    where: { facilityCode: 'FAC-SC-REGION5' },
     update: {},
     create: {
-      facilityCode: 'FAC-SC-SOUTH',
-      facilityName: 'Tổng Kho Miền Nam (Sorting Center Q.12)',
+      facilityCode: 'FAC-SC-REGION5',
+      facilityName: 'Tổng Kho Miền 5 (Đông Nam Bộ - TP. Hồ Chí Minh)',
       facilityTypeId: sortingCenterType.id,
       parentFacilityId: null,
       provinceCode: '79',
@@ -80,15 +80,14 @@ async function main() {
   });
 
   const provincialHub = await prisma.facility.upsert({
-    where: { facilityCode: 'FAC-HUB-HCM' },
+    where: { facilityCode: 'FAC-HUB-PROV-79' },
     update: {
       parentFacilityId: sortingCenter.id,
       provinceCode: '79',
-      addressId: addrHubHCM.id,
     },
     create: {
-      facilityCode: 'FAC-HUB-HCM',
-      facilityName: 'Kho Tổng TP. Hồ Chí Minh (Provincial Hub)',
+      facilityCode: 'FAC-HUB-PROV-79',
+      facilityName: 'Kho Tổng Thành phố Hồ Chí Minh (Provincial Hub)',
       facilityTypeId: provincialHubType.id,
       parentFacilityId: sortingCenter.id,
       provinceCode: '79',
@@ -357,10 +356,10 @@ async function main() {
     where: { facilityCode: 'FAC-HUB-PROV-80' },
   });
   const hubHN = await prisma.facility.findFirst({
-    where: { facilityCode: 'FAC-HUB-HN' },
+    where: { facilityCode: 'FAC-HUB-PROV-01' },
   });
   const scNorth = await prisma.facility.findFirst({
-    where: { facilityCode: 'FAC-SC-NORTH' },
+    where: { facilityCode: 'FAC-SC-REGION2' },
   });
 
   // Bưu Cục Dương Minh Châu (Cấp 3 - Tây Ninh)
@@ -869,11 +868,11 @@ async function main() {
   });
 
   const sortingCenterHN = await prisma.facility.upsert({
-    where: { facilityCode: 'FAC-SC-NORTH' },
+    where: { facilityCode: 'FAC-SC-REGION2' },
     update: {},
     create: {
-      facilityCode: 'FAC-SC-NORTH',
-      facilityName: 'Tổng Kho Miền Bắc (Sorting Center Long Biên, Hà Nội)',
+      facilityCode: 'FAC-SC-REGION2',
+      facilityName: 'Tổng Kho Miền 2 (Đồng bằng sông Hồng - Hà Nội)',
       facilityTypeId: sortingCenterType.id,
       parentFacilityId: null,
       provinceCode: '01',
@@ -893,11 +892,11 @@ async function main() {
   });
 
   const provincialHubHN = await prisma.facility.upsert({
-    where: { facilityCode: 'FAC-HUB-HN' },
+    where: { facilityCode: 'FAC-HUB-PROV-01' },
     update: {},
     create: {
-      facilityCode: 'FAC-HUB-HN',
-      facilityName: 'Kho Tổng Hà Nội (Provincial Hub Cầu Giấy)',
+      facilityCode: 'FAC-HUB-PROV-01',
+      facilityName: 'Kho Tổng Thành phố Hà Nội (Provincial Hub)',
       facilityTypeId: provincialHubType.id,
       parentFacilityId: sortingCenterHN.id,
       provinceCode: '01',
