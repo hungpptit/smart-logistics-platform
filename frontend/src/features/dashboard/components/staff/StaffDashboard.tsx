@@ -1,5 +1,5 @@
 import React from 'react';
-import { Package, Users, Building2, User, Earth, Truck, QrCode, Layers, Banknote } from 'lucide-react';
+import { BarChart3, Package, Users, Building2, User, Earth, Truck, QrCode, Layers, Banknote } from 'lucide-react';
 import { DashboardShell } from '../layouts/DashboardShell';
 import type { MenuItem } from '../layouts/Sidebar';
 import { OrderTab } from '../OrderTab';
@@ -12,6 +12,7 @@ import { ToteScanTab } from './ToteScanTab';
 import { ZoneSortingTab } from './ZoneSortingTab';
 import { CodRemittanceTab } from './CodRemittanceTab';
 import { useAuth } from '../../../../context/AuthContext';
+import { ControlTowerTab } from '../admin/control-tower/ControlTowerTab';
 
 interface StaffDashboardProps {
   onBackToHome?: () => void;
@@ -21,6 +22,14 @@ export const StaffDashboard: React.FC<StaffDashboardProps> = ({ onBackToHome }) 
   const { user } = useAuth();
 
   const menuItems: MenuItem[] = [
+    {
+      id: 'operations-overview',
+      label: 'Tổng quan vận hành',
+      icon: BarChart3,
+      component: ControlTowerTab,
+      allowed: true,
+      hideShellHeader: true,
+    },
     {
       id: 'tote-scan',
       label: 'Quét Nhập / Xuất Kho',
