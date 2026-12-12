@@ -1,9 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  BULK_22_HEADERS,
   parseBulkOrderSheetRows,
   parseStorageTypeCell,
   inferBulkStorageType,
+  resolveReceiverAdminFromDb,
 } from '../src/features/dashboard/components/bulkOrderParser';
 
 const LEGACY_26_HEADERS = [
@@ -155,4 +157,121 @@ test('inferBulkStorageType matches CreateOrderModal priority strictly', () => {
   assert.equal(inferBulkStorageType({ serviceCode: 'STANDARD', temperatureRequirement: '4C', isFragile: false }), 'FROZEN');
   assert.equal(inferBulkStorageType({ serviceCode: 'STANDARD', isFragile: true }), 'FRAGILE');
   assert.equal(inferBulkStorageType({ serviceCode: 'EXPRESS', isFragile: false }), 'NORMAL');
+});
+
+test('27-column template supports SAVING, E_WALLET, scheduledPickupAt, and enforces CreateOrderModal validations', () => {
+  const HEADERS_27 = LEGACY_26_HEADERS.slice(0, 25).concat([
+    'Loại bảo quản (storageType)',
+    'Giữ thẳng đứng (Có/Không)',
+  ]);
+
+  const validSavingRow = makeBaseRow({ receiverName: 'Khách Tiết Kiệm', service: 'SAVING' }).slice(0, 25);
+  validSavingRow[23] = 'E_WALLET';
+  validSavingRow.push('Thường', 'Không');
+
+  const dropOffRow = makeBaseRow({ receiverName: 'Khách Tự Gửi' }).slice(0, 25);
+  dropOffRow[19] = 'DROP_OFF';
+  dropOffRow.push('Thường', 'Không');
+
+  const expressDropOffRow = makeBaseRow({ receiverName: 'Hỏa Tốc DropOff', service: 'EXPRESS' }).slice(0, 25);
+  expressDropOffRow[19] = 'DROP_OFF';
+  expressDropOffRow.push('Thường', 'Không');
+
+  const expressFrozenRow = makeBaseRow({ receiverName: 'Hỏa Tốc Lạnh', service: 'EXPRESS' }).slice(0, 25);
+  expressFrozenRow.push('Đông lạnh', 'Không');
+
+  const expressHeavyRow = makeBaseRow({ receiverName: 'Hỏa Tốc Nặng', service: 'EXPRESS', weight: 35 }).slice(0, 25);
+  expressHeavyRow.push('Thường', 'Không');
+
+  const missingWardRow = makeBaseRow({ receiverName: 'Thiếu Phường Nhận' }).slice(0, 25);
+  missingWardRow[8] = '';
+  missingWardRow.push('Thường', 'Không');
+
+  const { rows } = parseBulkOrderSheetRows([
+    HEADERS_27,
+    validSavingRow,
+    dropOffRow,
+    expressDropOffRow,
+    expressFrozenRow,
+    expressHeavyRow,
+    missingWardRow,
+  ]);
+
+  assert.equal(rows.length, 6);
+  assert.equal(rows[0].serviceCode, 'SAVING');
+  assert.equal(rows[0].paymentMethod, 'E_WALLET');
+  assert.ok(rows[0].scheduledPickupAt);
+  assert.equal(rows[0].rowError, undefined);
+
+  assert.equal(rows[1].pickupType, 'DROP_OFF');
+  assert.equal(rows[1].scheduledPickupAt, null);
+  assert.equal(rows[1].rowError, undefined);
+
+  assert.match(rows[2].rowError || '', /PICKUP/);
+  assert.match(rows[3].rowError || '', /Đông lạnh|FROZEN/);
+  assert.match(rows[4].rowError || '', /30 kg/);
+  assert.match(rows[5].rowError || '', /Phường\/Xã nhận/);
+});
+
+test('22-column receiver-only template parses without sender columns and validates DB province/ward', () => {
+  const row22 = [
+    'Nguyễn Văn A',
+    '0902000001',
+    '25 Lê Lợi',
+    'Thành phố Hồ Chí Minh',
+    'Phường Bến Thành',
+    'Quần áo đóng thùng',
+    2.5,
+    30,
+    25,
+    15,
+    500000,
+    'Không',
+    '',
+    'STANDARD',
+    'PICKUP',
+    'Hôm nay',
+    'Ca Sáng',
+    'SENDER',
+    'E_WALLET',
+    0,
+    'Thường',
+    'Không',
+  ];
+
+  const { rows, isSenderOmittedTemplate } = parseBulkOrderSheetRows([BULK_22_HEADERS, row22]);
+  assert.equal(isSenderOmittedTemplate, true);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].receiverName, 'Nguyễn Văn A');
+  assert.equal(rows[0].receiverWard, 'Phường Bến Thành');
+  assert.equal(rows[0].paymentMethod, 'E_WALLET');
+  assert.equal(rows[0].storageType, 'NORMAL');
+  assert.equal(rows[0].rowError, undefined);
+
+  const provinces = [
+    { code: '79', name: 'Hồ Chí Minh', fullName: 'Thành phố Hồ Chí Minh' },
+  ];
+  const wardsByProvince = {
+    '79': [
+      { code: '26743', name: 'Bến Thành', fullName: 'Phường Bến Thành' },
+      { code: '26842', name: 'Tăng Nhơn Phú', fullName: 'Phường Tăng Nhơn Phú' },
+    ],
+  };
+
+  const okAdmin = resolveReceiverAdminFromDb({
+    provinceInput: 'Thành phố Hồ Chí Minh',
+    wardInput: 'Phường Tăng Nhơn Phú A',
+    provinces,
+    wardsByProvince,
+  });
+  assert.equal(okAdmin.matchedWardCode, '26842');
+  assert.equal(okAdmin.error, undefined);
+
+  const badWard = resolveReceiverAdminFromDb({
+    provinceInput: 'Thành phố Hồ Chí Minh',
+    wardInput: 'Phường Không Tồn Tại',
+    provinces,
+    wardsByProvince,
+  });
+  assert.ok(badWard.error);
 });

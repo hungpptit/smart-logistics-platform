@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import {
   X,
   Upload,
@@ -14,17 +14,33 @@ import {
 import * as XLSX from 'xlsx';
 import { CONFIG } from '../../../config';
 import { formatCurrency } from '../../../lib/utils';
+import { useAuth } from '../../../context/AuthContext';
 import {
   parseBulkOrderSheetRows,
+  resolveReceiverAdminFromDb,
   type BulkStorageType,
   type ParsedOrderRow,
 } from './bulkOrderParser';
+import {
+  downloadBulkOrderExcelTemplate,
+  fetchAllProvincesAndWards,
+  type DbProvinceItem,
+  type DbWardItem,
+} from './bulkOrderExcelTemplate';
 
 interface BulkOrderUploadModalProps {
   isOpen: boolean;
   onClose: () => void;
   onSuccess: () => void;
   token: string | null;
+}
+
+interface SavedSenderAddress {
+  addressId: string;
+  contactName: string;
+  contactPhone: string;
+  isDefault: boolean;
+  addressText: string;
 }
 
 const STORAGE_TYPE_LABELS_VI: Record<BulkStorageType, string> = {
@@ -39,155 +55,120 @@ const STORAGE_TYPE_BADGE_CLS: Record<BulkStorageType, string> = {
   FROZEN: 'bg-sky-100 text-sky-800 border-sky-300',
 };
 
-const BULK_TEMPLATE_HEADERS = [
-  'Tên người gửi',
-  'SĐT người gửi',
-  'Địa chỉ người gửi',
-  'Phường/Xã gửi',
-  'Tỉnh/TP gửi',
-  'Tên người nhận',
-  'SĐT người nhận',
-  'Địa chỉ giao hàng',
-  'Phường/Xã nhận',
-  'Tỉnh/TP nhận',
-  'Mô tả hàng hóa',
-  'Cân nặng (kg)',
-  'Dài (cm)',
-  'Rộng (cm)',
-  'Cao (cm)',
-  'Giá trị khai báo',
-  'Hàng dễ vỡ (Có/Không)',
-  'Yêu cầu nhiệt độ',
-  'Gói dịch vụ (STANDARD/EXPRESS/COLD_CHAIN)',
-  'Hình thức lấy hàng (PICKUP/DROP_OFF)',
-  'Ngày lấy hàng',
-  'Ca lấy hàng',
-  'Người trả cước (SENDER/RECEIVER)',
-  'Thanh toán (CASH/COD/BANK_TRANSFER)',
-  'Tiền thu hộ COD',
-  'Ghi chú tài xế',
-  'Loại bảo quản (storageType)',
-  'Giữ thẳng đứng (Có/Không)',
-];
-
-const BULK_TEMPLATE_SAMPLE_ROWS = [
-  [
-    'Cửa hàng Thời trang A',
-    '0901000001',
-    '100 Nguyễn Du',
-    'Phường Bến Thành',
-    'Thành phố Hồ Chí Minh',
-    'Nguyễn Văn A',
-    '0902000001',
-    '25 Lê Lợi',
-    'Phường Bến Nghé',
-    'Thành phố Hồ Chí Minh',
-    'Quần áo đóng thùng',
-    2.5,
-    30,
-    25,
-    15,
-    500000,
-    'Không',
-    '',
-    'STANDARD',
-    'PICKUP',
-    'Hôm nay',
-    'Ca Sáng',
-    'SENDER',
-    'CASH',
-    0,
-    'Giao giờ hành chính',
-    'Thường',
-    'Không',
-  ],
-  [
-    'Gốm Sứ Bát Tràng',
-    '0901000002',
-    '50 Võ Văn Ngân',
-    'Phường Linh Chiểu',
-    'Thành phố Hồ Chí Minh',
-    'Trần Thị B',
-    '0902000002',
-    '88 Nguyễn Huệ',
-    'Phường Bến Nghé',
-    'Thành phố Hồ Chí Minh',
-    'Bộ ly gốm sứ cao cấp',
-    3.2,
-    28,
-    22,
-    20,
-    1200000,
-    'Có',
-    '',
-    'EXPRESS',
-    'PICKUP',
-    'Hôm nay',
-    'Ca Chiều',
-    'SENDER',
-    'COD',
-    1200000,
-    'Hàng dễ vỡ, nhẹ tay',
-    'Dễ vỡ',
-    'Có',
-  ],
-  [
-    'Thực phẩm Sạch C',
-    '0901000003',
-    '12 Phan Xích Long',
-    'Phường 2',
-    'Thành phố Hồ Chí Minh',
-    'Lê Văn C',
-    '0902000003',
-    '45 Hai Bà Trưng',
-    'Phường Bến Nghé',
-    'Thành phố Hồ Chí Minh',
-    'Cá hồi tươi đóng thùng xốp',
-    4.0,
-    35,
-    25,
-    20,
-    950000,
-    'Không',
-    '2-8 °C',
-    'COLD_CHAIN',
-    'DROP_OFF',
-    'Hôm nay',
-    'Ca Sáng',
-    'SENDER',
-    'BANK_TRANSFER',
-    0,
-    'Bảo quản lạnh liên tục',
-    'Đông lạnh',
-    'Có',
-  ],
-];
-
 export const BulkOrderUploadModal: React.FC<BulkOrderUploadModalProps> = ({
   isOpen,
   onClose,
   onSuccess,
   token,
 }) => {
+  const { user } = useAuth();
+  const isAdminOrStaff = user?.role === 'ADMIN' || user?.role === 'STAFF';
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [dragActive, setDragActive] = useState(false);
   const [loading, setLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [progress, setProgress] = useState({ current: 0, total: 0 });
+  const [customers, setCustomers] = useState<Array<{ id: string; fullName: string; phone: string }>>([]);
+  const [selectedCustomerId, setSelectedCustomerId] = useState<string>('');
+  const [defaultSenderAddress, setDefaultSenderAddress] = useState<SavedSenderAddress | null>(null);
+  const [loadingSenderAddress, setLoadingSenderAddress] = useState(false);
+  const [dbProvinces, setDbProvinces] = useState<DbProvinceItem[]>([]);
+  const [dbWardsByProvince, setDbWardsByProvince] = useState<Record<string, DbWardItem[]>>({});
+  const [loadingAdminData, setLoadingAdminData] = useState(false);
 
   const [parsedRows, setParsedRows] = useState<ParsedOrderRow[]>([]);
   const [createdOrderCodes, setCreatedOrderCodes] = useState<string[]>([]);
   const [showSuccessModal, setShowSuccessModal] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
+  useEffect(() => {
+    if (!isOpen || !token) return;
+    if (dbProvinces.length > 0) return;
+    setLoadingAdminData(true);
+    fetchAllProvincesAndWards(token)
+      .then(({ provinces, wardsByProvince }) => {
+        setDbProvinces(provinces);
+        setDbWardsByProvince(wardsByProvince);
+      })
+      .catch((err) => console.error('Lỗi tải danh mục hành chính:', err))
+      .finally(() => setLoadingAdminData(false));
+  }, [isOpen, token, dbProvinces.length]);
+
+  useEffect(() => {
+    if (!isOpen || !isAdminOrStaff || !token) return;
+    fetch(`${CONFIG.API_BASE_URL}/customers?limit=100`, {
+      headers: { Authorization: `Bearer ${token}` },
+    })
+      .then((res) => res.json())
+      .then((data) => {
+        if (data.success && Array.isArray(data.data)) {
+          setCustomers(data.data);
+          if (data.data.length > 0 && !selectedCustomerId) {
+            setSelectedCustomerId(data.data[0].id);
+          }
+        }
+      })
+      .catch((err) => console.error('Lỗi tải danh sách khách hàng:', err));
+  }, [isOpen, isAdminOrStaff, token]);
+
+  useEffect(() => {
+    if (!isOpen || !token) return;
+    if (isAdminOrStaff && !selectedCustomerId) {
+      setDefaultSenderAddress(null);
+      return;
+    }
+
+    const endpoint = isAdminOrStaff
+      ? `${CONFIG.API_BASE_URL}/customers/${selectedCustomerId}/addresses`
+      : `${CONFIG.API_BASE_URL}/customers/me/addresses`;
+
+    setLoadingSenderAddress(true);
+    fetch(endpoint, { headers: { Authorization: `Bearer ${token}` } })
+      .then((res) => res.json())
+      .then((data) => {
+        const list = data.success && Array.isArray(data.data) ? data.data : [];
+        const picked = list.find((a: any) => a.isDefault) || list[0] || null;
+        if (!picked) {
+          setDefaultSenderAddress(null);
+          return;
+        }
+        const addr = picked.address || picked;
+        const wardName = addr.wardRelation?.fullName || addr.wardRelation?.name || '';
+        const provName = addr.wardRelation?.province?.fullName || addr.wardRelation?.province?.name || '';
+        const addressText = [addr.addressLine1, wardName, provName].filter(Boolean).join(', ');
+        setDefaultSenderAddress({
+          addressId: picked.addressId || addr.id,
+          contactName: picked.contactName || user?.customerProfile?.fullName || user?.username || 'Khách hàng',
+          contactPhone: picked.contactPhone || user?.customerProfile?.phone || user?.phone || '0900000000',
+          isDefault: Boolean(picked.isDefault),
+          addressText,
+        });
+      })
+      .catch((err) => {
+        console.error('Lỗi tải địa chỉ mặc định:', err);
+        setDefaultSenderAddress(null);
+      })
+      .finally(() => setLoadingSenderAddress(false));
+  }, [isOpen, token, isAdminOrStaff, selectedCustomerId, user]);
+
   if (!isOpen) return null;
 
-  const handleDownloadTemplate = () => {
-    const ws = XLSX.utils.aoa_to_sheet([BULK_TEMPLATE_HEADERS, ...BULK_TEMPLATE_SAMPLE_ROWS]);
-    ws['!cols'] = BULK_TEMPLATE_HEADERS.map((h) => ({ wch: Math.max(16, h.length + 2) }));
-    const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, 'DonHangMau');
-    XLSX.writeFile(wb, 'MAU_FILE_TAO_DON_HANG_LOAT_SLP.xlsx');
+  const handleDownloadTemplate = async () => {
+    let provinces = dbProvinces;
+    let wardsByProvince = dbWardsByProvince;
+    if (provinces.length === 0 && token) {
+      setLoadingAdminData(true);
+      try {
+        const fetched = await fetchAllProvincesAndWards(token);
+        provinces = fetched.provinces;
+        wardsByProvince = fetched.wardsByProvince;
+        setDbProvinces(provinces);
+        setDbWardsByProvince(wardsByProvince);
+      } finally {
+        setLoadingAdminData(false);
+      }
+    }
+    await downloadBulkOrderExcelTemplate({ provinces, wardsByProvince });
   };
 
   const handleDrag = (e: React.DragEvent) => {
@@ -221,10 +202,29 @@ export const BulkOrderUploadModal: React.FC<BulkOrderUploadModalProps> = ({
 
         const { rows } = parseBulkOrderSheetRows(jsonRows);
 
-        if (rows.length === 0) {
+        const validatedRows = rows.map((row) => {
+          if (row.rowError || dbProvinces.length === 0) return row;
+          const resolvedAdmin = resolveReceiverAdminFromDb({
+            provinceInput: row.receiverProvince,
+            wardInput: row.receiverWard,
+            provinces: dbProvinces,
+            wardsByProvince: dbWardsByProvince,
+          });
+          if (resolvedAdmin.error) {
+            return { ...row, rowError: resolvedAdmin.error };
+          }
+          return {
+            ...row,
+            receiverProvince: resolvedAdmin.matchedProvinceName || row.receiverProvince,
+            receiverWard: resolvedAdmin.matchedWardName || row.receiverWard,
+            receiverWardCode: resolvedAdmin.matchedWardCode,
+          };
+        });
+
+        if (validatedRows.length === 0) {
           setErrorMessage('Không tìm thấy dòng đơn hàng hợp lệ nào trong file Excel.');
         } else {
-          setParsedRows(rows);
+          setParsedRows(validatedRows);
         }
       } catch {
         setErrorMessage('Lỗi đọc file Excel: Vui lòng dùng đúng định dạng file mẫu .xlsx / .csv');
@@ -260,44 +260,54 @@ export const BulkOrderUploadModal: React.FC<BulkOrderUploadModalProps> = ({
 
   const handleBulkSubmit = async () => {
     if (parsedRows.length === 0 || !token) return;
+    if (isAdminOrStaff && !selectedCustomerId) {
+      setErrorMessage('Vui lòng chọn Khách hàng chủ đơn trước khi tạo đơn hàng loạt.');
+      return;
+    }
+    if (!defaultSenderAddress) {
+      setErrorMessage('Khách hàng chưa có địa chỉ lấy hàng mặc định trong Sổ địa chỉ. Vui lòng thêm địa chỉ trước khi nhập Excel.');
+      return;
+    }
     if (invalidRows.length > 0) {
       setErrorMessage(
-        `Có ${invalidRows.length} dòng bị lỗi dữ liệu (ví dụ Loại bảo quản không hợp lệ). Vui lòng xóa dòng lỗi hoặc sửa file Excel và tải lại.`
+        `Có ${invalidRows.length} dòng bị lỗi dữ liệu (ví dụ Loại bảo quản hoặc Phường/Xã không hợp lệ). Vui lòng xóa dòng lỗi hoặc sửa file Excel và tải lại.`
       );
       return;
     }
 
     setSubmitting(true);
+    setErrorMessage(null);
     setProgress({ current: 0, total: parsedRows.length });
     const codes: string[] = [];
+    const failedMessages: string[] = [];
 
     for (let i = 0; i < parsedRows.length; i++) {
       const row = parsedRows[i];
       setProgress({ current: i + 1, total: parsedRows.length });
 
       const payload = {
+        customerId: isAdminOrStaff ? selectedCustomerId : undefined,
         serviceCode: row.serviceCode,
         feePayer: row.feePayer,
         paymentMethod: row.paymentMethod,
         pickupType: row.pickupType,
+        scheduledPickupAt: row.pickupType === 'DROP_OFF' ? null : row.scheduledPickupAt,
         codAmount: row.codAmount,
+        pickupAddressId: defaultSenderAddress.addressId,
         senderContact: {
-          fullName: row.senderName || 'Kho hàng Khách hàng',
-          phone: row.senderPhone || '0900000000',
+          fullName: defaultSenderAddress.contactName,
+          phone: defaultSenderAddress.contactPhone,
         },
         receiverContact: {
           fullName: row.receiverName,
           phone: row.receiverPhone,
         },
-        pickupAddress: {
-          addressLine1: row.senderAddress || '100 Nguyễn Du',
-          province: row.senderProvince || 'Thành phố Hồ Chí Minh',
-          ward: row.senderWard || 'Phường Bến Thành',
-        },
         deliveryAddress: {
           addressLine1: row.deliveryAddressText,
           province: row.receiverProvince || 'Thành phố Hồ Chí Minh',
-          ward: row.receiverWard || '',
+          ward: row.receiverWard,
+          wardCode: row.receiverWardCode,
+          country: 'Vietnam',
         },
         packages: [
           {
@@ -329,13 +339,23 @@ export const BulkOrderUploadModal: React.FC<BulkOrderUploadModalProps> = ({
         if (res.ok && data.success && data.data) {
           const code = data.data.orderCode || data.data.trackingCode || data.data.id;
           codes.push(code);
+        } else {
+          failedMessages.push(`Dòng ${row.excelRowNumber}: ${data.message || 'Lỗi tạo đơn'}`);
         }
       } catch (err) {
         console.error('Lỗi khi tạo đơn hàng loạt:', err);
+        failedMessages.push(`Dòng ${row.excelRowNumber}: Lỗi kết nối máy chủ`);
       }
     }
 
     setSubmitting(false);
+    if (failedMessages.length > 0 && codes.length === 0) {
+      setErrorMessage(failedMessages.slice(0, 3).join(' | '));
+      return;
+    }
+    if (failedMessages.length > 0) {
+      setErrorMessage(`Đã tạo ${codes.length} đơn, thất bại ${failedMessages.length} đơn: ${failedMessages.slice(0, 2).join(' | ')}`);
+    }
     setCreatedOrderCodes(codes);
     setShowSuccessModal(true);
   };
@@ -380,22 +400,68 @@ export const BulkOrderUploadModal: React.FC<BulkOrderUploadModalProps> = ({
               </div>
               <div>
                 <h4 className="text-sm font-bold text-gray-900 dark:text-white">
-                  Tải xuống File Excel Mẫu Chuẩn (28 Cột — có Loại bảo quản)
+                  Tải xuống File Excel Mẫu Chuẩn (22 Cột — Có Dropdown Hành Chính DB)
                 </h4>
                 <p className="text-xs text-gray-600 dark:text-gray-300">
-                  Bao gồm 3 dòng mẫu: <strong>Thường</strong>, <strong>Dễ vỡ</strong>, <strong>Đông lạnh</strong> (cột <code>Loại bảo quản (storageType)</code>).
+                  Không cần nhập người gửi (tự lấy địa chỉ mặc định). Cột <strong>Tỉnh/TP</strong> & <strong>Phường/Xã nhận</strong> có sẵn dropdown đồng bộ từ DB.
                 </p>
               </div>
             </div>
             <button
               type="button"
+              disabled={loadingAdminData}
               onClick={handleDownloadTemplate}
-              className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold rounded-lg shadow-sm transition-colors flex items-center space-x-2 shrink-0 cursor-pointer"
+              className="px-4 py-2 bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white text-xs font-bold rounded-lg shadow-sm transition-colors flex items-center space-x-2 shrink-0 cursor-pointer"
             >
-              <Download className="w-4 h-4" />
-              <span>TẢI MẪU EXCEL (.XLSX)</span>
+              {loadingAdminData ? <Loader2 className="w-4 h-4 animate-spin" /> : <Download className="w-4 h-4" />}
+              <span>{loadingAdminData ? 'ĐANG TẢI DANH MỤC...' : 'TẢI MẪU EXCEL (.XLSX)'}</span>
             </button>
           </div>
+
+          {/* Default Sender Address Banner */}
+          <div className={`p-3.5 rounded-xl border text-xs flex items-start justify-between gap-3 ${
+            defaultSenderAddress
+              ? 'bg-emerald-50/70 border-emerald-200 text-emerald-950'
+              : 'bg-red-50 border-red-200 text-red-900'
+          }`}>
+            <div>
+              <span className="font-bold uppercase tracking-wide text-[11px] block mb-0.5">
+                {defaultSenderAddress
+                  ? `Địa chỉ lấy hàng mặc định sẽ áp dụng${defaultSenderAddress.isDefault ? ' (Mặc định)' : ''}`
+                  : 'Chưa có địa chỉ lấy hàng trong Sổ địa chỉ'}
+              </span>
+              {loadingSenderAddress ? (
+                <span className="text-slate-500">Đang tải địa chỉ mặc định...</span>
+              ) : defaultSenderAddress ? (
+                <span>
+                  <strong>{defaultSenderAddress.contactName}</strong> ({defaultSenderAddress.contactPhone}) — {defaultSenderAddress.addressText}
+                </span>
+              ) : (
+                <span>Khách hàng cần thêm ít nhất 1 địa chỉ trong Sổ địa chỉ trước khi tạo đơn hàng loạt.</span>
+              )}
+            </div>
+          </div>
+
+          {isAdminOrStaff && (
+            <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="text-xs">
+                <span className="font-bold text-slate-800 block">Khách hàng chủ đơn (bắt buộc cho Nhân viên/Admin)</span>
+                <span className="text-slate-500">Toàn bộ đơn trong file Excel sẽ được gắn cho khách hàng này.</span>
+              </div>
+              <select
+                value={selectedCustomerId}
+                onChange={(e) => setSelectedCustomerId(e.target.value)}
+                className="px-3 py-2 text-xs font-medium bg-white border border-slate-300 rounded-lg min-w-[260px] outline-none focus:border-red-500"
+              >
+                <option value="">-- Chọn khách hàng --</option>
+                {customers.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.fullName} ({c.phone})
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
 
           {/* Inferred StorageType Info Banner (legacy Excel or blank storageType cells) */}
           {inferredRowsCount > 0 && (
