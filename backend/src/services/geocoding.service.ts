@@ -1,28 +1,21 @@
+import { fetchGoongJson } from '../utils/goong-key-pool.util';
+
 export class GeocodingService {
   /**
    * Chuyển đổi địa chỉ văn bản thành tọa độ GPS [latitude, longitude]
    */
   public async geocode(address: string): Promise<{ latitude: number; longitude: number; formattedAddress: string }> {
-    const GOONG_API_KEY = process.env.GOONG_API_KEY;
-
-    if (GOONG_API_KEY) {
-      try {
-        const url = `https://rsapi.goong.io/Geocode?address=${encodeURIComponent(address)}&api_key=${GOONG_API_KEY}`;
-        const response = await fetch(url);
-        if (response.ok) {
-          const data = (await response.json()) as any;
-          if (data.results && data.results.length > 0) {
-            const location = data.results[0].geometry.location;
-            return {
-              latitude: location.lat,
-              longitude: location.lng,
-              formattedAddress: data.results[0].formatted_address || address
-            };
-          }
-        }
-      } catch (error: any) {
-        console.warn('⚠️ Goong Geocoding API lỗi, fallback sang Nominatim:', error.message);
-      }
+    const goongRes = await fetchGoongJson(
+      (apiKey) => `https://rsapi.goong.io/Geocode?address=${encodeURIComponent(address)}&api_key=${apiKey}`,
+      { timeoutMs: 4000 }
+    );
+    if (goongRes.ok && goongRes.data?.results?.length > 0) {
+      const location = goongRes.data.results[0].geometry.location;
+      return {
+        latitude: location.lat,
+        longitude: location.lng,
+        formattedAddress: goongRes.data.results[0].formatted_address || address,
+      };
     }
 
     try {
@@ -88,37 +81,55 @@ export class GeocodingService {
   }
 
   public async autocomplete(input: string): Promise<any[]> {
-    const GOONG_API_KEY = process.env.GOONG_API_KEY;
-    if (!GOONG_API_KEY) {
-      return [];
+    const goongRes = await fetchGoongJson(
+      (apiKey) => `https://rsapi.goong.io/Place/Autocomplete?api_key=${apiKey}&input=${encodeURIComponent(input)}`,
+      { timeoutMs: 4000 }
+    );
+    if (goongRes.ok && Array.isArray(goongRes.data?.predictions) && goongRes.data.predictions.length > 0) {
+      return goongRes.data.predictions;
     }
+
+    // Fallback miễn phí qua OpenStreetMap Nominatim khi Goong hết quota (429) hoặc lỗi
     try {
-      const url = `https://rsapi.goong.io/Place/Autocomplete?api_key=${GOONG_API_KEY}&input=${encodeURIComponent(input)}`;
-      const response = await fetch(url);
+      const url = `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(input)}&format=json&limit=5&countrycodes=vn&addressdetails=1`;
+      const response = await fetch(url, {
+        headers: { 'User-Agent': 'SmartLogisticsPlatform/1.0' },
+        signal: AbortSignal.timeout(4000),
+      });
       if (response.ok) {
-        const data = (await response.json()) as any;
-        return data.predictions || [];
+        const rows = (await response.json()) as any[];
+        return (rows || []).map((row) => {
+          const parts = String(row.display_name || '').split(',').map((s) => s.trim()).filter(Boolean);
+          const mainText = parts[0] || input;
+          const secondaryText = parts.slice(1).join(', ');
+          return {
+            description: row.display_name,
+            structured_formatting: {
+              main_text: mainText,
+              secondary_text: secondaryText,
+            },
+            geometry: {
+              location: {
+                lat: parseFloat(row.lat),
+                lng: parseFloat(row.lon),
+              },
+            },
+          };
+        });
       }
     } catch (error: any) {
-      console.warn('⚠️ Goong Autocomplete API lỗi:', error.message);
+      console.warn('⚠️ Nominatim Autocomplete fallback lỗi:', error.message);
     }
     return [];
   }
 
   public async getPlaceDetail(placeId: string): Promise<any> {
-    const GOONG_API_KEY = process.env.GOONG_API_KEY;
-    if (!GOONG_API_KEY) {
-      return null;
-    }
-    try {
-      const url = `https://rsapi.goong.io/Place/Detail?place_id=${placeId}&api_key=${GOONG_API_KEY}`;
-      const response = await fetch(url);
-      if (response.ok) {
-        const data = (await response.json()) as any;
-        return data.result || null;
-      }
-    } catch (error: any) {
-      console.warn('⚠️ Goong Place Detail API lỗi:', error.message);
+    const goongRes = await fetchGoongJson(
+      (apiKey) => `https://rsapi.goong.io/Place/Detail?place_id=${placeId}&api_key=${apiKey}`,
+      { timeoutMs: 4000 }
+    );
+    if (goongRes.ok) {
+      return goongRes.data?.result || null;
     }
     return null;
   }

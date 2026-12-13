@@ -1,4 +1,5 @@
 import axios from 'axios';
+import { fetchGoongJson, getGoongApiKeys } from '../../utils/goong-key-pool.util';
 import {
   DispatchTaskStatus,
   DriverEmploymentStatus,
@@ -215,18 +216,20 @@ export class ExpressDispatchService {
       }
     }
 
-    const apiKey = process.env.GOONG_API_KEY;
-    if (!apiKey || n > 10) {
+    if (getGoongApiKeys().length === 0 || n > 10) {
       return { distanceMatrix, durationMatrix };
     }
 
     try {
       const coordParam = nodes.map((c) => `${c.lat},${c.lng}`).join('|');
-      const url = `https://rsapi.goong.io/DistanceMatrix?origins=${encodeURIComponent(
-        coordParam
-      )}&destinations=${encodeURIComponent(coordParam)}&vehicle=bike&api_key=${apiKey}`;
-      const res = await axios.get(url, { timeout: 3000 });
-      const rows = res.data?.rows;
+      const goongRes = await fetchGoongJson(
+        (apiKey) =>
+          `https://rsapi.goong.io/DistanceMatrix?origins=${encodeURIComponent(
+            coordParam
+          )}&destinations=${encodeURIComponent(coordParam)}&vehicle=bike&api_key=${apiKey}`,
+        { timeoutMs: 3000 }
+      );
+      const rows = goongRes.data?.rows;
       if (Array.isArray(rows) && rows.length === n) {
         for (let i = 0; i < n; i++) {
           const elements = rows[i]?.elements;

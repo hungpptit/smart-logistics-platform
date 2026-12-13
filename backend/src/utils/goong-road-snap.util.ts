@@ -1,3 +1,5 @@
+import { getGoongApiKeys } from './goong-key-pool.util';
+
 export interface LatLngPoint {
   lat: number;
   lng: number;
@@ -255,7 +257,7 @@ export async function snapCoordinateToRoadViaGoong(
   lng: number,
   options?: { apiKey?: string; timeoutMs?: number; maxSafeDistanceMeters?: number }
 ): Promise<RoadSnapResult> {
-  const apiKey = options?.apiKey ?? process.env.GOONG_API_KEY;
+  const apiKey = options?.apiKey ?? getGoongApiKeys()[0];
   const timeoutMs = options?.timeoutMs ?? 4000;
   const maxSafeDistanceMeters = options?.maxSafeDistanceMeters ?? 80;
 
@@ -385,7 +387,7 @@ export async function searchIntersectionPlacesViaGoong(
   input: string,
   options?: { apiKey?: string; timeoutMs?: number; limit?: number }
 ): Promise<GoongPlaceSearchItem[]> {
-  const apiKey = options?.apiKey ?? process.env.GOONG_API_KEY;
+  const apiKey = options?.apiKey ?? getGoongApiKeys()[0];
   const timeoutMs = options?.timeoutMs ?? 4000;
   const limit = Math.min(8, Math.max(1, options?.limit ?? 5));
   const trimmed = input.trim();

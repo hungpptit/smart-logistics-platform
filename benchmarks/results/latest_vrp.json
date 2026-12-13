@@ -1,6 +1,6 @@
 {
   "benchmark": "01_vrp_benchmark",
-  "executedAt": "2026-12-13T04:00:14.766Z",
+  "executedAt": "2026-12-13T10:11:22.396Z",
   "mode": "calibrated-haversine",
   "runsPerScale": 3,
   "hardware": {
@@ -15,10 +15,10 @@
       "vehicles": 2,
       "clusterCount": 2,
       "matrixSource": "haversine",
-      "matrixMs": 0.98,
-      "kmeansMs": 0.6,
-      "solverMs": 89.11,
-      "totalMs": 90.81,
+      "matrixMs": 0.67,
+      "kmeansMs": 0.33,
+      "solverMs": 52.18,
+      "totalMs": 53.25,
       "baselineDistanceKm": 95.79,
       "optimizedDistanceKm": 66.5,
       "distanceReductionPct": 30.33
@@ -28,52 +28,52 @@
       "vehicles": 5,
       "clusterCount": 5,
       "matrixSource": "haversine",
-      "matrixMs": 3.14,
-      "kmeansMs": 4.52,
-      "solverMs": 403.55,
-      "totalMs": 411.59,
-      "baselineDistanceKm": 330.23,
-      "optimizedDistanceKm": 208.68,
-      "distanceReductionPct": 36.72
+      "matrixMs": 1.77,
+      "kmeansMs": 2.47,
+      "solverMs": 189.88,
+      "totalMs": 194.33,
+      "baselineDistanceKm": 337.7,
+      "optimizedDistanceKm": 202.17,
+      "distanceReductionPct": 40
     },
     {
       "orders": 100,
       "vehicles": 10,
       "clusterCount": 10,
       "matrixSource": "haversine",
-      "matrixMs": 5.34,
-      "kmeansMs": 15.65,
-      "solverMs": 823.46,
-      "totalMs": 845.09,
-      "baselineDistanceKm": 476.68,
-      "optimizedDistanceKm": 328.07,
-      "distanceReductionPct": 31.23
+      "matrixMs": 3.02,
+      "kmeansMs": 7.49,
+      "solverMs": 409.19,
+      "totalMs": 420.07,
+      "baselineDistanceKm": 489.85,
+      "optimizedDistanceKm": 348.63,
+      "distanceReductionPct": 28.86
     },
     {
       "orders": 200,
       "vehicles": 15,
       "clusterCount": 15,
       "matrixSource": "haversine",
-      "matrixMs": 7.36,
-      "kmeansMs": 16.83,
-      "solverMs": 1480.41,
-      "totalMs": 1505.47,
-      "baselineDistanceKm": 785.91,
-      "optimizedDistanceKm": 531.39,
-      "distanceReductionPct": 32.32
+      "matrixMs": 4.52,
+      "kmeansMs": 8.49,
+      "solverMs": 772.78,
+      "totalMs": 786.36,
+      "baselineDistanceKm": 807.56,
+      "optimizedDistanceKm": 532.07,
+      "distanceReductionPct": 34.06
     },
     {
       "orders": 500,
       "vehicles": 30,
       "clusterCount": 30,
       "matrixSource": "haversine",
-      "matrixMs": 18.68,
-      "kmeansMs": 128.1,
-      "solverMs": 4028.38,
-      "totalMs": 4177.23,
-      "baselineDistanceKm": 1477.06,
-      "optimizedDistanceKm": 1017.39,
-      "distanceReductionPct": 31.1
+      "matrixMs": 10.54,
+      "kmeansMs": 70.31,
+      "solverMs": 1980.27,
+      "totalMs": 2062.47,
+      "baselineDistanceKm": 1480.9,
+      "optimizedDistanceKm": 1019.57,
+      "distanceReductionPct": 31.15
     }
   ]
 }
