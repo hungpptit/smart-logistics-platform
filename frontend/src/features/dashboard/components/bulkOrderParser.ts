@@ -14,7 +14,7 @@ export const BULK_22_HEADERS = [
   'Giá trị khai báo',
   'Hàng dễ vỡ (Có/Không)',
   'Yêu cầu nhiệt độ',
-  'Gói dịch vụ (STANDARD/SAVING/EXPRESS/COLD_CHAIN)',
+  'Gói dịch vụ (STANDARD/SAVING/COLD_CHAIN)',
   'Hình thức lấy hàng (PICKUP/DROP_OFF)',
   'Ngày lấy hàng',
   'Ca lấy hàng',
@@ -103,7 +103,7 @@ export function parseStorageTypeCell(raw: unknown): {
 
   return {
     value: null,
-    error: `Loại bảo quản "${rawStr}" không hợp lệ (chỉ chấp nhận NORMAL / FRAGILE / FROZEN hoặc Thường / Dễ vỡ / Đông lạnh).`,
+    error: `Loại bảo quản "${rawStr}" không hợp lệ (chỉ chấp nhận Thường / Dễ vỡ / Đông lạnh).`,
   };
 }
 
@@ -338,10 +338,12 @@ export function parseBulkOrderSheetRows(jsonRows: any[][]): {
     const isFragile = fragileRaw === 'co' || fragileRaw === 'true' || fragileRaw === '1';
     const tempReq = r[offset + 12] ? String(r[offset + 12]).trim() : undefined;
     const serviceNorm = r[offset + 13] ? stripAccentsLower(String(r[offset + 13])) : '';
+    const isUnsupportedExpress =
+      serviceNorm.includes('express') || serviceNorm.includes('hoa toc');
     const serviceCode: ParsedOrderRow['serviceCode'] =
       serviceNorm.includes('cold') || serviceNorm.includes('lanh')
         ? 'COLD_CHAIN'
-        : serviceNorm.includes('express') || serviceNorm.includes('hoa toc')
+        : isUnsupportedExpress
           ? 'EXPRESS'
           : serviceNorm.includes('saving') || serviceNorm.includes('tiet kiem')
             ? 'SAVING'
@@ -358,9 +360,9 @@ export function parseBulkOrderSheetRows(jsonRows: any[][]): {
     const paymentNorm = r[offset + 18] ? stripAccentsLower(String(r[offset + 18])) : '';
     const paymentMethod: ParsedOrderRow['paymentMethod'] =
       paymentNorm.includes('e_wallet') ||
-      paymentNorm.includes('ewallet') ||
-      paymentNorm.includes('zalopay') ||
-      paymentNorm.includes('vi')
+        paymentNorm.includes('ewallet') ||
+        paymentNorm.includes('zalopay') ||
+        paymentNorm.includes('vi')
         ? 'E_WALLET'
         : paymentNorm.includes('cod')
           ? 'COD'
@@ -398,12 +400,9 @@ export function parseBulkOrderSheetRows(jsonRows: any[][]): {
       rowError = 'Thiếu Phường/Xã gửi (bắt buộc để định tuyến bưu cục).';
     } else if (!rowError && !rWard) {
       rowError = 'Thiếu Phường/Xã nhận (bắt buộc để định tuyến bưu cục).';
-    } else if (!rowError && serviceCode === 'EXPRESS' && pickupType === 'DROP_OFF') {
-      rowError = 'Gói Hỏa tốc (EXPRESS) chỉ hỗ trợ lấy tận nơi (PICKUP).';
-    } else if (!rowError && serviceCode === 'EXPRESS' && resolvedStorageType === 'FROZEN') {
-      rowError = 'Gói Hỏa tốc (EXPRESS) không hỗ trợ hàng Đông lạnh (FROZEN).';
-    } else if (!rowError && serviceCode === 'EXPRESS' && weightVal > 30) {
-      rowError = 'Gói Hỏa tốc (EXPRESS) chỉ hỗ trợ tối đa 30 kg.';
+    } else if (!rowError && isUnsupportedExpress) {
+      rowError =
+        'Tạo đơn hàng loạt bằng Excel chỉ hỗ trợ STANDARD, SAVING hoặc COLD_CHAIN (không hỗ trợ Hỏa tốc EXPRESS).';
     }
 
     rows.push({

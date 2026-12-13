@@ -4,7 +4,11 @@ import { after, before, describe, it } from 'node:test';
 import {
   DriverEmploymentStatus,
   DriverType,
+  FeePayer,
   OrderStatus,
+  PaymentMethod,
+  PickupType,
+  ShippingPaymentTiming,
   ShipmentStatus,
   UserStatus,
   VehicleOperatingStatus,
@@ -28,6 +32,7 @@ describe('E2E (Local Docker DB): Tote Next-Hop Splitting & Linehaul Direction Gu
 
   let staffTangNhonPhu!: { userId: string };
   let staffHubHcm!: { userId: string };
+  let staffSaiGon!: { userId: string };
   let customer!: { id: string; userId: string };
   let standardService!: { id: string };
 
@@ -123,6 +128,7 @@ describe('E2E (Local Docker DB): Tote Next-Hop Splitting & Linehaul Direction Gu
       hub79,
       sTnp,
       sHub79,
+      sSg,
       cust,
       svc,
       shipperRole,
@@ -156,6 +162,10 @@ describe('E2E (Local Docker DB): Tote Next-Hop Splitting & Linehaul Direction Gu
         where: { user: { username: 'stf_hub_hcm_1' } },
         select: { userId: true },
       }),
+      prisma.staff.findFirstOrThrow({
+        where: { user: { username: 'stf_w_26740' } },
+        select: { userId: true },
+      }),
       prisma.customer.findFirstOrThrow({
         select: { id: true, userId: true },
       }),
@@ -174,6 +184,7 @@ describe('E2E (Local Docker DB): Tote Next-Hop Splitting & Linehaul Direction Gu
     hubHcm = hub79;
     staffTangNhonPhu = sTnp;
     staffHubHcm = sHub79;
+    staffSaiGon = sSg;
     customer = cust;
     standardService = svc;
 
@@ -295,6 +306,12 @@ describe('E2E (Local Docker DB): Tote Next-Hop Splitting & Linehaul Direction Gu
       const routeIds = Array.from(createdRouteIds);
 
       if (createdOrderIds.length > 0) {
+        await prisma.orderPaymentAudit.deleteMany({
+          where: { orderPayment: { orderId: { in: createdOrderIds } } },
+        });
+        await prisma.orderPayment.deleteMany({
+          where: { orderId: { in: createdOrderIds } },
+        });
         await prisma.warehouseScan.deleteMany({
           where: { package: { orderId: { in: createdOrderIds } } },
         });
@@ -318,6 +335,7 @@ describe('E2E (Local Docker DB): Tote Next-Hop Splitting & Linehaul Direction Gu
       }
 
       if (shipmentIds.length > 0) {
+        await prisma.trackingEvent.deleteMany({ where: { shipmentId: { in: shipmentIds } } });
         await prisma.warehouseScan.deleteMany({ where: { shipmentId: { in: shipmentIds } } });
         await prisma.shipmentTransfer.deleteMany({ where: { shipmentId: { in: shipmentIds } } });
         await prisma.routeStop.deleteMany({ where: { shipmentId: { in: shipmentIds } } });
@@ -330,7 +348,15 @@ describe('E2E (Local Docker DB): Tote Next-Hop Splitting & Linehaul Direction Gu
       }
 
       if (createdAddressIds.length > 0) {
-        await prisma.address.deleteMany({ where: { id: { in: createdAddressIds } } });
+        await prisma.address.deleteMany({
+          where: {
+            id: { in: createdAddressIds },
+            customerAddresses: { none: {} },
+            facilities: { none: {} },
+            pickupOrders: { none: {} },
+            deliveryOrders: { none: {} },
+          },
+        });
       }
 
       const tempStaffIds = [tempDriverStaffIdHub, tempDriverStaffIdWs].filter(
@@ -649,5 +675,200 @@ describe('E2E (Local Docker DB): Tote Next-Hop Splitting & Linehaul Direction Gu
       wsTangNhonPhu.id,
       'RETURNING order at Hub 79 must pack into a tote heading back to origin ward (Tang Nhon Phu)'
     );
+
+    // Close hubLoadA cleanly at Sai Gon so ephemeral Hub driver has no open shipment left
+    await shipmentService.updateShipmentStatus(hubLoadA.shipmentId, staffSaiGon.userId, {
+      status: ShipmentStatus.AT_HUB,
+    } as any);
+    await shipmentService.updateShipmentStatus(wsLoadRes.shipmentId, staffHubHcm.userId, {
+      status: ShipmentStatus.COMPLETED,
+    } as any);
+    await shipmentService.updateShipmentStatus(hubLoadA.shipmentId, staffSaiGon.userId, {
+      status: ShipmentStatus.COMPLETED,
+    } as any);
+  });
+
+  it('creates real orders via OrderService.createOrder using new post-merger ward names (no wardCode/facilityIds) and runs full 3 -> 2 -> 3 automated flow', async () => {
+    // Clean any leftover totes from test 1 in DB before testing auto-packing
+    const resOrderSg = await orderService.createOrder(customer.userId, ['CUSTOMER'], {
+      serviceCode: 'STANDARD',
+      pickupType: PickupType.PICKUP,
+      pickupAddress: {
+        addressLine1: '97 Man Thiện',
+        ward: 'Phường Tăng Nhơn Phú',
+        province: 'Thành phố Hồ Chí Minh',
+        latitude: 10.848,
+        longitude: 106.787,
+      },
+      deliveryAddress: {
+        addressLine1: '25 Lê Lợi',
+        ward: 'Phường Sài Gòn',
+        province: 'Thành phố Hồ Chí Minh',
+        latitude: 10.773,
+        longitude: 106.701,
+      },
+      senderContact: { fullName: 'Shop Tăng Nhơn Phú', phone: '0903000001' },
+      receiverContact: { fullName: 'Khách Sài Gòn', phone: '0902000001' },
+      feePayer: FeePayer.SENDER,
+      shippingPaymentTiming: ShippingPaymentTiming.ON_PICKUP,
+      paymentMethod: PaymentMethod.CASH,
+      packages: [
+        {
+          weight: 1.5,
+          length: 25,
+          width: 20,
+          height: 15,
+          storageType: 'NORMAL',
+          description: 'Quần áo đóng thùng',
+        },
+      ],
+    });
+
+    const resOrderVt = await orderService.createOrder(customer.userId, ['CUSTOMER'], {
+      serviceCode: 'STANDARD',
+      pickupType: PickupType.PICKUP,
+      pickupAddress: {
+        addressLine1: '97 Man Thiện',
+        ward: 'Phường Tăng Nhơn Phú',
+        province: 'Thành phố Hồ Chí Minh',
+        latitude: 10.848,
+        longitude: 106.787,
+      },
+      deliveryAddress: {
+        addressLine1: '10 Hoàng Hoa Thám',
+        ward: 'Phường Vũng Tàu',
+        province: 'Thành phố Hồ Chí Minh',
+        latitude: 10.336,
+        longitude: 107.078,
+      },
+      senderContact: { fullName: 'Shop Tăng Nhơn Phú', phone: '0903000001' },
+      receiverContact: { fullName: 'Khách Vũng Tàu', phone: '0902000002' },
+      feePayer: FeePayer.SENDER,
+      shippingPaymentTiming: ShippingPaymentTiming.ON_PICKUP,
+      paymentMethod: PaymentMethod.CASH,
+      packages: [
+        {
+          weight: 2.0,
+          length: 30,
+          width: 20,
+          height: 15,
+          storageType: 'NORMAL',
+          description: 'Hàng gia dụng',
+        },
+      ],
+    });
+
+    createdOrderIds.push(resOrderSg.id, resOrderVt.id);
+    if (resOrderSg.pickupAddressId) createdAddressIds.push(resOrderSg.pickupAddressId);
+    if (resOrderSg.deliveryAddressId) createdAddressIds.push(resOrderSg.deliveryAddressId);
+    if (resOrderVt.pickupAddressId) createdAddressIds.push(resOrderVt.pickupAddressId);
+    if (resOrderVt.deliveryAddressId) createdAddressIds.push(resOrderVt.deliveryAddressId);
+
+    // 1. Verify automatic facility resolution for post-merger HCM wards
+    assert.equal(resOrderSg.originFacilityId, wsTangNhonPhu.id, 'Must auto-match origin FAC-W-26842');
+    assert.equal(resOrderSg.destinationFacilityId, wsSaiGon.id, 'Must auto-match dest FAC-W-26740 (Sai Gon)');
+    assert.equal(resOrderVt.originFacilityId, wsTangNhonPhu.id, 'Must auto-match origin FAC-W-26842');
+    assert.equal(resOrderVt.destinationFacilityId, wsVungTau.id, 'Must auto-match dest FAC-W-26506 (Vung Tau)');
+
+    // Mark both orders PICKED_UP to start warehouse scanning
+    await prisma.order.updateMany({
+      where: { id: { in: [resOrderSg.id, resOrderVt.id] } },
+      data: { status: OrderStatus.PICKED_UP },
+    });
+
+    // 2. Scan at Tang Nhon Phu -> both go into 1 tote destined for Hub 79
+    const scan1 = await orderService.assignPackageToZone(
+      resOrderSg.orderCode,
+      undefined,
+      staffTangNhonPhu.userId,
+      undefined,
+      undefined,
+      wsTangNhonPhu.id
+    );
+    const scan2 = await orderService.assignPackageToZone(
+      resOrderVt.orderCode,
+      undefined,
+      staffTangNhonPhu.userId,
+      undefined,
+      undefined,
+      wsTangNhonPhu.id
+    );
+    if (scan1.toteId) touchedToteIds.add(scan1.toteId);
+    if (scan2.toteId) touchedToteIds.add(scan2.toteId);
+    assert.equal(scan1.toteId, scan2.toteId, 'Real created orders going to Hub 79 must merge at origin ward');
+
+    await orderService.sealToteBag(scan1.toteCode!);
+    const shipUp = await shipmentService.loadToteIntoShipment(tempDriverUserIdWs!, scan1.toteCode!);
+    createdShipmentIds.add(shipUp.shipmentId);
+    if (shipUp.routeId) createdRouteIds.add(shipUp.routeId);
+
+    await shipmentService.updateShipmentStatus(shipUp.shipmentId, staffTangNhonPhu.userId, {
+      status: ShipmentStatus.IN_TRANSIT,
+      confirmUnderload: true,
+    } as any);
+    await shipmentService.updateShipmentStatus(shipUp.shipmentId, staffHubHcm.userId, {
+      status: ShipmentStatus.AT_HUB,
+    } as any);
+
+    // 3. Scan at Hub 79 -> MUST split into 2 separate totes inside ZONE-P-INTRA-PROVINCE
+    const hubScanSg = await orderService.assignPackageToZone(
+      resOrderSg.orderCode,
+      undefined,
+      staffHubHcm.userId,
+      undefined,
+      undefined,
+      hubHcm.id
+    );
+    const hubScanVt = await orderService.assignPackageToZone(
+      resOrderVt.orderCode,
+      undefined,
+      staffHubHcm.userId,
+      undefined,
+      undefined,
+      hubHcm.id
+    );
+    if (hubScanSg.toteId) touchedToteIds.add(hubScanSg.toteId);
+    if (hubScanVt.toteId) touchedToteIds.add(hubScanVt.toteId);
+    assert.equal(hubScanSg.zoneCode, 'ZONE-P-INTRA-PROVINCE');
+    assert.equal(hubScanVt.zoneCode, 'ZONE-P-INTRA-PROVINCE');
+    assert.notEqual(hubScanSg.toteId, hubScanVt.toteId, 'Real Sai Gon vs Vung Tau orders MUST split at Hub 79');
+
+    await orderService.sealToteBag(hubScanSg.toteCode!);
+    await orderService.sealToteBag(hubScanVt.toteCode!);
+
+    // 4. Truck loads Sai Gon tote -> rejects Vung Tau tote -> arrives at Sai Gon WS -> scan lands in ZONE-W-LOCAL!
+    const shipDownSg = await shipmentService.loadToteIntoShipment(
+      tempDriverUserIdHub!,
+      hubScanSg.toteCode!
+    );
+    createdShipmentIds.add(shipDownSg.shipmentId);
+    if (shipDownSg.routeId) createdRouteIds.add(shipDownSg.routeId);
+
+    await assert.rejects(
+      () => shipmentService.loadToteIntoShipment(tempDriverUserIdHub!, hubScanVt.toteCode!),
+      (err: any) => err?.errorCode === 'TOTE_DESTINATION_MISMATCH'
+    );
+
+    await shipmentService.updateShipmentStatus(shipDownSg.shipmentId, staffHubHcm.userId, {
+      status: ShipmentStatus.IN_TRANSIT,
+      confirmUnderload: true,
+    } as any);
+    await shipmentService.updateShipmentStatus(shipDownSg.shipmentId, staffSaiGon.userId, {
+      status: ShipmentStatus.AT_HUB,
+    } as any);
+
+    const destScanSg = await orderService.assignPackageToZone(
+      resOrderSg.orderCode,
+      undefined,
+      staffSaiGon.userId,
+      undefined,
+      undefined,
+      wsSaiGon.id
+    );
+    if (destScanSg.toteId) touchedToteIds.add(destScanSg.toteId);
+    assert.equal(destScanSg.zoneCode, 'ZONE-W-LOCAL', 'Sai Gon ward arrival must route into ZONE-W-LOCAL');
+
+    const destToteSg = await prisma.toteBag.findUniqueOrThrow({ where: { id: destScanSg.toteId! } });
+    assert.equal(destToteSg.destinationFacilityId, null, 'Destination ZONE-W-LOCAL tote must not carry linehaul dest');
   });
 });

@@ -141,6 +141,17 @@ export const BulkOrderUploadModal: React.FC<BulkOrderUploadModalProps> = ({
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   useEffect(() => {
+    if (!isOpen) {
+      setParsedRows([]);
+      setCreatedOrderCodes([]);
+      setShowSuccessModal(false);
+      setErrorMessage(null);
+      setRowEstimatedFees({});
+      setOpenAddressRowIdx(null);
+    }
+  }, [isOpen]);
+
+  useEffect(() => {
     if (!isOpen || !token) return;
     if (dbProvinces.length > 0) return;
     setLoadingAdminData(true);
@@ -228,6 +239,17 @@ export const BulkOrderUploadModal: React.FC<BulkOrderUploadModalProps> = ({
       setLoadingSenderAddress(false);
     }
   };
+
+  useEffect(() => {
+    if (!isOpen) {
+      setParsedRows([]);
+      setCreatedOrderCodes([]);
+      setShowSuccessModal(false);
+      setErrorMessage(null);
+      setRowEstimatedFees({});
+      setOpenAddressRowIdx(null);
+    }
+  }, [isOpen]);
 
   useEffect(() => {
     if (!isOpen || !token) return;
@@ -534,6 +556,7 @@ export const BulkOrderUploadModal: React.FC<BulkOrderUploadModalProps> = ({
     setProgress({ current: 0, total: parsedRows.length });
     const codes: string[] = [];
     const failedMessages: string[] = [];
+    const succeededRowNumbers = new Set<number>();
 
     for (let i = 0; i < parsedRows.length; i++) {
       const row = parsedRows[i];
@@ -600,6 +623,7 @@ export const BulkOrderUploadModal: React.FC<BulkOrderUploadModalProps> = ({
         if (res.ok && data.success && data.data) {
           const code = data.data.orderCode || data.data.trackingCode || data.data.id;
           codes.push(code);
+          succeededRowNumbers.add(row.excelRowNumber);
         } else {
           failedMessages.push(`Dòng ${row.excelRowNumber}: ${data.message || 'Lỗi tạo đơn'}`);
         }
@@ -610,12 +634,28 @@ export const BulkOrderUploadModal: React.FC<BulkOrderUploadModalProps> = ({
     }
 
     setSubmitting(false);
+
+    if (succeededRowNumbers.size > 0) {
+      setParsedRows((prev) => prev.filter((r) => !succeededRowNumbers.has(r.excelRowNumber)));
+      setRowEstimatedFees((prev) => {
+        const next = { ...prev };
+        succeededRowNumbers.forEach((rn) => {
+          delete next[rn];
+        });
+        return next;
+      });
+    }
+
     if (failedMessages.length > 0 && codes.length === 0) {
       setErrorMessage(failedMessages.slice(0, 3).join(' | '));
       return;
     }
     if (failedMessages.length > 0) {
-      setErrorMessage(`Đã tạo ${codes.length} đơn, thất bại ${failedMessages.length} đơn: ${failedMessages.slice(0, 2).join(' | ')}`);
+      onSuccess();
+      setErrorMessage(
+        `Đã tạo thành công ${codes.length} đơn (đã dọn khỏi danh sách), còn ${failedMessages.length} đơn lỗi: ${failedMessages.slice(0, 2).join(' | ')}`
+      );
+      return;
     }
     setCreatedOrderCodes(codes);
     setShowSuccessModal(true);
@@ -631,9 +671,9 @@ export const BulkOrderUploadModal: React.FC<BulkOrderUploadModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4 overflow-y-auto animate-fade-in">
-      <div className="bg-white dark:bg-gray-900 rounded-2xl shadow-2xl border border-gray-100 dark:border-gray-800 w-full max-w-[95vw] xl:max-w-[1380px] overflow-hidden flex flex-col max-h-[92vh]">
+      <div className="bg-white dark:bg-gray-900 rounded-2xl shadow-2xl border border-gray-100 dark:border-gray-800 w-full max-w-[96vw] xl:max-w-[1440px] overflow-hidden flex flex-col max-h-[92vh]">
         {/* Modal Header */}
-        <div className="flex items-center justify-between px-6 py-4 border-b border-gray-100 dark:border-gray-800 bg-gray-50/50 dark:bg-gray-800/50">
+        <div className="shrink-0 flex items-center justify-between px-6 py-4 border-b border-gray-100 dark:border-gray-800 bg-gray-50/50 dark:bg-gray-800/50">
           <div className="flex items-center space-x-3">
             <div className="p-2.5 bg-red-100 dark:bg-red-950/50 text-red-600 dark:text-red-400 rounded-xl">
               <FileSpreadsheet className="w-6 h-6" />
@@ -643,7 +683,7 @@ export const BulkOrderUploadModal: React.FC<BulkOrderUploadModalProps> = ({
                 Tải Lên Đơn Hàng Loạt Bằng Excel
               </h2>
               <p className="text-xs text-gray-500 dark:text-gray-400">
-                Hỗ trợ cột Loại bảo quản (<code>NORMAL / FRAGILE / FROZEN</code> hoặc <strong>Thường / Dễ vỡ / Đông lạnh</strong>) & Giữ thẳng đứng.
+                Nhập nhiều đơn hàng cùng lúc từ file Excel, hỗ trợ chọn loại hàng Thường, Dễ vỡ hoặc Đông lạnh.
               </p>
             </div>
           </div>
@@ -656,6 +696,45 @@ export const BulkOrderUploadModal: React.FC<BulkOrderUploadModalProps> = ({
           </button>
         </div>
 
+        {/* Pinned Top Alerts & Progress Strip (Always visible without scrolling) */}
+        {(errorMessage || submitting) && (
+          <div className="shrink-0 px-6 pt-3 pb-1 space-y-2 border-b border-gray-100 dark:border-gray-800 bg-white dark:bg-gray-900">
+            {errorMessage && (
+              <div className="p-3 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/50 rounded-xl flex items-start justify-between gap-3 text-red-700 dark:text-red-300 text-xs">
+                <div className="flex items-start gap-2.5 min-w-0 max-h-24 overflow-y-auto">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span className="leading-relaxed break-words">{errorMessage}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setErrorMessage(null)}
+                  className="p-1 text-red-400 hover:text-red-700 rounded-lg shrink-0 cursor-pointer"
+                  title="Đóng thông báo"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            )}
+
+            {submitting && (
+              <div className="p-3 bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-900/50 rounded-xl space-y-1.5">
+                <div className="flex justify-between text-xs font-bold text-blue-700 dark:text-blue-300">
+                  <span>Đang xử lý tạo đơn hàng...</span>
+                  <span>
+                    {progress.current} / {progress.total} đơn
+                  </span>
+                </div>
+                <div className="w-full bg-blue-200 dark:bg-blue-900 rounded-full h-2 overflow-hidden">
+                  <div
+                    className="bg-blue-600 h-2 rounded-full transition-all duration-300"
+                    style={{ width: `${(progress.current / progress.total) * 100}%` }}
+                  ></div>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
         {/* Modal Body */}
         <div className="p-6 overflow-y-auto flex-1 space-y-5">
           {/* Download Template Banner */}
@@ -666,10 +745,10 @@ export const BulkOrderUploadModal: React.FC<BulkOrderUploadModalProps> = ({
               </div>
               <div>
                 <h4 className="text-sm font-bold text-gray-900 dark:text-white">
-                  Tải xuống File Excel Mẫu Chuẩn (22 Cột — Có Dropdown Hành Chính DB)
+                  Tải xuống File Excel Mẫu
                 </h4>
                 <p className="text-xs text-gray-600 dark:text-gray-300">
-                  Không cần nhập người gửi (tự lấy địa chỉ mặc định). Cột <strong>Tỉnh/TP</strong> & <strong>Phường/Xã nhận</strong> có sẵn dropdown đồng bộ từ DB.
+                  Không cần nhập thông tin người gửi (hệ thống tự dùng địa chỉ mặc định). Cột <strong>Tỉnh/TP</strong> và <strong>Phường/Xã</strong> nhận có sẵn danh sách chọn.
                 </p>
               </div>
             </div>
@@ -734,7 +813,7 @@ export const BulkOrderUploadModal: React.FC<BulkOrderUploadModalProps> = ({
             <div className="p-3.5 bg-amber-50 border border-amber-200 rounded-xl flex items-start gap-2.5 text-xs text-amber-900">
               <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
               <span>
-                Có <strong>{inferredRowsCount} dòng</strong> được <strong>tự suy luận</strong> loại bảo quản (từ gói dịch vụ <code>COLD_CHAIN</code> / nhiệt độ / hàng dễ vỡ). Vui lòng kiểm tra cột <strong>Bảo quản</strong> bên dưới trước khi bấm tạo đơn.
+                Có <strong>{inferredRowsCount} dòng</strong> được tự động nhận diện loại bảo quản (từ gói <strong>Vận chuyển Đông lạnh</strong>, yêu cầu nhiệt độ hoặc hàng dễ vỡ). Vui lòng kiểm tra cột <strong>Hàng hóa &amp; Bảo quản</strong> bên dưới trước khi tạo đơn.
               </span>
             </div>
           )}
@@ -837,22 +916,41 @@ export const BulkOrderUploadModal: React.FC<BulkOrderUploadModalProps> = ({
                 </div>
               </div>
 
+              {/* Table Quick Toolbar */}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-bold text-gray-700 dark:text-gray-300">
+                  Danh sách chi tiết ({parsedRows.length} đơn)
+                </span>
+                <button
+                  type="button"
+                  disabled={submitting}
+                  onClick={() => {
+                    setParsedRows([]);
+                    setErrorMessage(null);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-gray-700 dark:text-gray-200 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 hover:border-red-300 hover:text-red-600 rounded-lg shadow-xs disabled:opacity-50 transition-colors cursor-pointer"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>Hủy & Chọn lại File Excel khác</span>
+                </button>
+              </div>
+
               {/* Data Table */}
               <div className="border border-gray-200 dark:border-gray-800 rounded-xl overflow-visible">
                 <div className="max-h-[440px] overflow-y-auto overflow-x-auto rounded-xl">
                 <table className="w-full text-left text-xs">
-                  <thead className="bg-gray-100 dark:bg-gray-800 text-gray-700 dark:text-gray-300 sticky top-0 z-10 uppercase tracking-wider font-semibold">
+                  <thead className="bg-gray-100 dark:bg-gray-800 text-gray-700 dark:text-gray-300 sticky top-0 z-10 text-[11px] uppercase tracking-tight font-bold">
                     <tr>
-                      <th className="p-3 whitespace-nowrap">Dòng</th>
-                      <th className="p-3 min-w-[290px]">Địa chỉ gửi (Sổ địa chỉ)</th>
-                      <th className="p-3 min-w-[155px]">Người nhận & SĐT</th>
-                      <th className="p-3 min-w-[230px]">Địa chỉ giao hàng</th>
-                      <th className="p-3 min-w-[180px]">Hàng hóa & Bảo quản</th>
-                      <th className="p-3 whitespace-nowrap">Cân nặng</th>
-                      <th className="p-3 min-w-[135px]">Dịch vụ</th>
-                      <th className="p-3 whitespace-nowrap">Cước tạm tính</th>
-                      <th className="p-3 whitespace-nowrap">COD</th>
-                      <th className="p-3 text-right whitespace-nowrap">Xóa</th>
+                      <th className="px-2.5 py-3 whitespace-nowrap">Dòng</th>
+                      <th className="px-2.5 py-3 whitespace-nowrap min-w-[235px]">Địa chỉ gửi (Sổ địa chỉ)</th>
+                      <th className="px-2.5 py-3 whitespace-nowrap min-w-[145px]">Người nhận &amp; SĐT</th>
+                      <th className="px-2.5 py-3 whitespace-nowrap min-w-[195px]">Địa chỉ giao hàng</th>
+                      <th className="px-2.5 py-3 whitespace-nowrap min-w-[155px]">Hàng hóa &amp; Bảo quản</th>
+                      <th className="px-2.5 py-3 whitespace-nowrap">Cân nặng</th>
+                      <th className="px-2.5 py-3 whitespace-nowrap min-w-[120px]">Dịch vụ</th>
+                      <th className="px-2.5 py-3 whitespace-nowrap">Cước tạm tính</th>
+                      <th className="px-2.5 py-3 whitespace-nowrap">COD</th>
+                      <th className="px-2.5 py-3 text-right whitespace-nowrap">Xóa</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-gray-100 dark:divide-gray-800 text-gray-800 dark:text-gray-200">
@@ -1088,81 +1186,61 @@ export const BulkOrderUploadModal: React.FC<BulkOrderUploadModalProps> = ({
                 </table>
                 </div>
               </div>
-
-              <div className="flex justify-between items-center pt-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setParsedRows([]);
-                    setErrorMessage(null);
-                  }}
-                  className="text-xs text-gray-500 hover:text-red-600 underline font-medium cursor-pointer"
-                >
-                  Hủy & Chọn lại File Excel khác
-                </button>
-              </div>
-            </div>
-          )}
-
-          {/* Error Alert */}
-          {errorMessage && (
-            <div className="p-4 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/50 rounded-xl flex items-center space-x-3 text-red-700 dark:text-red-300 text-xs">
-              <AlertCircle className="w-5 h-5 shrink-0" />
-              <span>{errorMessage}</span>
-            </div>
-          )}
-
-          {/* Submitting Progress Bar */}
-          {submitting && (
-            <div className="p-4 bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-900/50 rounded-xl space-y-2">
-              <div className="flex justify-between text-xs font-bold text-blue-700 dark:text-blue-300">
-                <span>Đang xử lý tạo đơn hàng...</span>
-                <span>
-                  {progress.current} / {progress.total} đơn
-                </span>
-              </div>
-              <div className="w-full bg-blue-200 dark:bg-blue-900 rounded-full h-2.5 overflow-hidden">
-                <div
-                  className="bg-blue-600 h-2.5 rounded-full transition-all duration-300"
-                  style={{ width: `${(progress.current / progress.total) * 100}%` }}
-                ></div>
-              </div>
             </div>
           )}
         </div>
 
         {/* Modal Footer */}
-        <div className="px-6 py-4 border-t border-gray-100 dark:border-gray-800 bg-gray-50/50 dark:bg-gray-800/50 flex justify-end space-x-3">
-          <button
-            type="button"
-            onClick={onClose}
-            className="px-5 py-2.5 text-xs font-bold text-gray-700 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-700 rounded-xl transition-colors cursor-pointer"
-          >
-            HỦY BỎ
-          </button>
+        <div className="shrink-0 px-6 py-4 border-t border-gray-100 dark:border-gray-800 bg-gray-50/50 dark:bg-gray-800/50 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            {parsedRows.length > 0 && (
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={() => {
+                  setParsedRows([]);
+                  setErrorMessage(null);
+                }}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-gray-700 dark:text-gray-200 bg-white dark:bg-gray-800 border border-gray-300 dark:border-gray-700 hover:border-red-400 hover:text-red-600 rounded-xl disabled:opacity-50 transition-colors cursor-pointer"
+              >
+                <Upload className="w-3.5 h-3.5" />
+                <span>Hủy & Chọn lại File Excel khác</span>
+              </button>
+            )}
+          </div>
 
-          {parsedRows.length > 0 && (
+          <div className="flex items-center space-x-3">
             <button
               type="button"
-              onClick={handleBulkSubmit}
-              disabled={submitting || invalidRows.length > 0}
-              className="px-6 py-2.5 text-xs font-bold text-white bg-red-600 hover:bg-red-700 disabled:opacity-50 rounded-xl shadow-lg shadow-red-600/30 transition-all flex items-center space-x-2 cursor-pointer"
+              onClick={onClose}
+              className="px-5 py-2.5 text-xs font-bold text-gray-700 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-700 rounded-xl transition-colors cursor-pointer"
             >
-              {submitting ? (
-                <>
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                  <span>ĐANG TẠO {parsedRows.length} ĐƠN...</span>
-                </>
-              ) : invalidRows.length > 0 ? (
-                <span>SỬA / XÓA {invalidRows.length} DÒNG LỖI TRƯỚC KHI TẠO</span>
-              ) : (
-                <>
-                  <span>XÁC NHẬN TẠO {parsedRows.length} ĐƠN HÀNG</span>
-                  <ArrowRight className="w-4 h-4" />
-                </>
-              )}
+              HỦY BỎ
             </button>
-          )}
+
+            {parsedRows.length > 0 && (
+              <button
+                type="button"
+                onClick={handleBulkSubmit}
+                disabled={submitting || invalidRows.length > 0}
+                className="px-6 py-2.5 text-xs font-bold text-white bg-red-600 hover:bg-red-700 disabled:opacity-50 rounded-xl shadow-lg shadow-red-600/30 transition-all flex items-center space-x-2 cursor-pointer"
+              >
+                {submitting ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    <span>ĐANG TẠO {parsedRows.length} ĐƠN...</span>
+                  </>
+                ) : invalidRows.length > 0 ? (
+                  <span>SỬA / XÓA {invalidRows.length} DÒNG LỖI TRƯỚC KHI TẠO</span>
+                ) : (
+                  <>
+                    <span>XÁC NHẬN TẠO {parsedRows.length} ĐƠN HÀNG</span>
+                    <ArrowRight className="w-4 h-4" />
+                  </>
+                )}
+              </button>
+            )}
+          </div>
         </div>
       </div>
 
@@ -1189,6 +1267,9 @@ export const BulkOrderUploadModal: React.FC<BulkOrderUploadModalProps> = ({
               type="button"
               onClick={() => {
                 setShowSuccessModal(false);
+                setParsedRows([]);
+                setErrorMessage(null);
+                setRowEstimatedFees({});
                 onSuccess();
                 onClose();
               }}
