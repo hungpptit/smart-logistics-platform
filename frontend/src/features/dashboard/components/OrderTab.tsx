@@ -718,6 +718,67 @@ export const OrderTab: React.FC = () => {
     });
   };
 
+  const handleBulkReadyForPickup = () => {
+    if (!token) return;
+    setConfirmDialog({
+      isOpen: true,
+      title: 'SẴN SÀNG LẤY HÀNG HÀNG LOẠT',
+      message:
+        'Chuyển toàn bộ đơn Lấy tận nơi đang ở trạng thái Đã tạo đơn sang Sẵn sàng lấy hàng để hệ thống điều phối tài xế? (Các đơn Gửi tại kho sẽ được giữ nguyên).',
+      type: 'info',
+      confirmText: 'Xác nhận hàng loạt',
+      cancelText: 'Hủy bỏ',
+      onConfirm: async () => {
+        setConfirmDialog((prev) => ({ ...prev, isOpen: false }));
+        setActionLoading(true);
+        try {
+          const response = await fetch(`${CONFIG.API_BASE_URL}/orders/bulk-ready-for-pickup`, {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${token}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({}),
+          });
+          const data = await response.json();
+          if (response.ok && data.success && data.data) {
+            const { updatedCount, failedCount, totalMatched } = data.data;
+            if (totalMatched === 0) {
+              showAlert(
+                'KHÔNG CÓ ĐƠN PHÙ HỢP',
+                'Hiện không có đơn Lấy tận nơi nào ở trạng thái Đã tạo đơn.',
+                'info'
+              );
+            } else if (failedCount > 0) {
+              showAlert(
+                'HOÀN TẤT MỘT PHẦN',
+                `Đã chuyển ${updatedCount}/${totalMatched} đơn sang Sẵn sàng lấy hàng (${failedCount} đơn không thể cập nhật).`,
+                'warning'
+              );
+            } else {
+              showAlert(
+                'THÔNG BÁO THÀNH CÔNG',
+                `Đã chuyển ${updatedCount} đơn hàng sang trạng thái Sẵn sàng lấy hàng!`,
+                'success'
+              );
+            }
+            if (selectedOrder) {
+              fetchOrderDetail(selectedOrder.id);
+            }
+            fetchOrders(currentPage);
+          } else {
+            showAlert('LỖI CẬP NHẬT', data.message || 'Không thể cập nhật trạng thái hàng loạt.', 'error');
+          }
+        } catch (err) {
+          console.error(err);
+          showAlert('LỖI KẾT NỐI', 'Lỗi kết nối máy chủ khi cập nhật hàng loạt.', 'error');
+        } finally {
+          setActionLoading(false);
+        }
+      },
+    });
+  };
+
   const handleDispatchExpressOrder = async (order: Order, ignorePreviousRejections = false) => {
     if (!token) return;
     setActionLoading(true);
@@ -1258,6 +1319,22 @@ export const OrderTab: React.FC = () => {
                   <FileSpreadsheet size={16} />
                   <span>Tạo Đơn Loạt (Excel)</span>
                 </button>
+
+                {isCustomer && (
+                  <button
+                    onClick={handleBulkReadyForPickup}
+                    disabled={isCustomerDisabled || actionLoading}
+                    className={`text-white px-3.5 py-2 rounded text-xs font-bold uppercase tracking-wider transition-colors flex items-center gap-1.5 shadow-sm whitespace-nowrap shrink-0 ${
+                      isCustomerDisabled || actionLoading
+                        ? 'bg-gray-400 opacity-50 cursor-not-allowed'
+                        : 'bg-teal-600 hover:bg-teal-700 cursor-pointer'
+                    }`}
+                    title="Chuyển toàn bộ đơn Lấy tận nơi (Đã tạo đơn) sang Sẵn sàng lấy hàng"
+                  >
+                    <CheckCircle size={16} />
+                    <span>Sẵn sàng lấy hàng</span>
+                  </button>
+                )}
               </>
             )}
           </div>

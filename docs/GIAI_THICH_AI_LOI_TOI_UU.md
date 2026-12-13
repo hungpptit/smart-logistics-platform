@@ -39,14 +39,15 @@ flowchart LR
 ---
 
 ### Kỹ thuật 2: Phân cụm đơn hàng theo khu vực — *Multi-start Constrained K-Means*
-- **Nằm ở đâu trong code:** `backend/src/services/routing/kmeans.service.ts`
-- **Bài toán thực tế:** Buổi sáng tại một bưu cục có 100 đơn hàng rải rác khắp các tuyến đường và có 10 shipper chuẩn bị đi giao. Nếu chia đại theo thứ tự tạo đơn, mỗi shipper có thể phải chạy chéo qua nhau khắp thành phố.
+- **Nằm ở đâu trong code:** `backend/src/services/routing/kmeans.service.ts` (áp dụng riêng cho đơn thường: `STANDARD`, `SAVING`, `COLD_CHAIN` — không gộp đơn Hỏa tốc `EXPRESS`)
+- **Bài toán thực tế:** Buổi sáng tại một bưu cục có 100 đơn hàng rải rác khắp các tuyến đường và có 10 shipper chuẩn bị đi giao/lấy. Nếu chia đại theo thứ tự tạo đơn, mỗi shipper có thể phải chạy chéo qua nhau khắp thành phố; ngược lại nếu ép chia đều cho cả 10 người khi các đơn nằm sát nhau cùng một shop thì lại lãng phí xe.
 - **Cách hoạt động (dễ hiểu):**
-  1. **K-Means** tự động nhóm các đơn hàng có tọa độ gần nhau (tính theo khoảng cách địa lý **Haversine** trên bề mặt Trái Đất) thành `K` cụm tương ứng với `K` tài xế.
-  2. **Có ràng buộc tải đa chiều (Constrained):** Khác với K-Means cơ bản chỉ nhìn vị trí, hệ thống chặn trần cho mỗi cụm tối đa **25 đơn**, **50 kg** và **0,20 m³** — tránh trường hợp một cụm toàn đơn nhỏ nhẹ còn cụm kia quá tải thùng xe máy.
-  3. **Multi-start (`restarts = 5`):** K-Means truyền thống phụ thuộc vào điểm khởi tạo ngẫu nhiên ban đầu (có lần chia đẹp, có lần chia xấu). Chạy độc lập 5 lần rồi chọn bộ cụm gọn nhất giúp kết quả ổn định.
+  1. **K-Means** tự động nhóm các đơn hàng có tọa độ gần nhau (tính theo khoảng cách địa lý **Haversine** trên bề mặt Trái Đất) thành các cụm gọn nhất, kết hợp tính số cụm tối thiểu hợp lý (`spatialK`) để **không xé lẻ** các đơn nằm gần nhau (`≤ 1–3 km`) nếu một xe chở đủ.
+  2. **Ràng buộc tải đa chiều & Điểm dừng thực tế (Constrained):** Thay vì đếm đơn thô, hệ thống đếm theo **điểm dừng thực tế (`effectiveStops`)** — nhiều đơn lấy hàng (`PICKUP`) tại cùng một shop chỉ tính là **1 điểm dừng** — với trần mỗi cụm tối đa **25 điểm dừng**, **50 gói lấy hàng**, **50 kg** và **0,20 m³** (tránh trường hợp một cụm toàn đơn nhỏ nhẹ còn cụm kia quá tải thùng xe máy).
+  3. **Chia tải cân bằng khi 1 shop quá tải (LPT):** Nếu toàn bộ đơn tập trung tại đúng 1 điểm shop nhưng vượt sức chứa của 1 xe, hệ thống dùng thuật toán **LPT (Longest Processing Time first)** để chia đều tải trọng/thể tích cho nhiều xe mà không chạy K-Means vô nghĩa.
+  4. **Multi-start (`restarts = 5`):** K-Means truyền thống phụ thuộc vào điểm khởi tạo ngẫu nhiên ban đầu (có lần chia đẹp, có lần chia xấu). Chạy độc lập 5 lần rồi chọn bộ cụm gọn nhất giúp kết quả ổn định.
 - **Tại sao dùng kỹ thuật này?**
-  - Chia 100–500 đơn cho nhiều xe cùng lúc (bài toán VRP nhiều xe) là bài toán rất nặng nếu giải gộp ngay từ đầu. Dùng K-Means chia nhỏ thành `K` vùng gọn gàng trước giúp bài toán tìm đường phía sau chạy cực nhanh (tính bằng mili-giây đến vài giây).
+  - Chia 100–500 đơn cho nhiều xe cùng lúc (bài toán VRP nhiều xe) là bài toán rất nặng nếu giải gộp ngay từ đầu. Dùng K-Means chia nhỏ thành các vùng gọn gàng, đúng tải trọng và không xé lẻ shop trước giúp bài toán tìm đường phía sau chạy cực nhanh (tính bằng mili-giây đến vài giây).
 
 ---
 

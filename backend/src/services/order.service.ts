@@ -1687,6 +1687,73 @@ export class OrderService {
   }
 
   /**
+   * Bulk-transition all eligible CREATED + PICKUP orders of the current customer (or provided orderIds)
+   * to READY_FOR_PICKUP using the exact single-order updateStatus business rules.
+   */
+  public async bulkReadyForPickup(
+    userId: string,
+    userRoles: string[],
+    options?: { orderIds?: string[] }
+  ) {
+    const isAdminOrStaff = userRoles.includes('ADMIN') || userRoles.includes('STAFF');
+    let customerId: string | undefined;
+    if (!isAdminOrStaff) {
+      customerId = await this.getCustomerIdByUserId(userId);
+    }
+
+    const whereClause: Prisma.OrderWhereInput = {
+      status: OrderStatus.CREATED,
+      pickupType: 'PICKUP',
+      ...(customerId ? { customerId } : {}),
+      ...(options?.orderIds && options.orderIds.length > 0 ? { id: { in: options.orderIds } } : {}),
+    };
+
+    const eligibleOrders = await prisma.order.findMany({
+      where: whereClause,
+      select: { id: true, orderCode: true },
+      orderBy: { createdAt: 'asc' },
+    });
+
+    if (eligibleOrders.length === 0) {
+      return {
+        totalMatched: 0,
+        updatedCount: 0,
+        failedCount: 0,
+        updatedOrderCodes: [] as string[],
+        errors: [] as Array<{ orderCode: string; message: string }>,
+      };
+    }
+
+    const updatedOrderCodes: string[] = [];
+    const errors: Array<{ orderCode: string; message: string }> = [];
+
+    for (const ord of eligibleOrders) {
+      try {
+        await this.updateStatus(
+          ord.id,
+          { status: OrderStatus.READY_FOR_PICKUP },
+          userId,
+          userRoles
+        );
+        updatedOrderCodes.push(ord.orderCode);
+      } catch (err: any) {
+        errors.push({
+          orderCode: ord.orderCode,
+          message: err?.message || 'Không thể cập nhật trạng thái',
+        });
+      }
+    }
+
+    return {
+      totalMatched: eligibleOrders.length,
+      updatedCount: updatedOrderCodes.length,
+      failedCount: errors.length,
+      updatedOrderCodes,
+      errors,
+    };
+  }
+
+  /**
    * Update order status (Admin/Staff only)
    */
   public async updateStatus(idOrCode: string, dto: UpdateOrderStatusDto, userId: string, userRoles: string[]) {

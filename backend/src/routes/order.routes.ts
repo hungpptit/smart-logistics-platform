@@ -227,6 +227,12 @@ router.get(
   orderController.getFrozenCrateAlerts
 );
 
+router.post(
+  '/bulk-ready-for-pickup',
+  requireRoles(['ADMIN', 'STAFF', 'CUSTOMER']),
+  orderController.bulkReadyForPickup
+);
+
 router.get(
   '/by-code/:code',
   orderController.getByCode

@@ -97,6 +97,25 @@ export class OrderController {
     }
   };
 
+  public bulkReadyForPickup = async (req: RequestWithUser, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const userId = req.user?.id!;
+      const roles = req.user?.roles || [];
+      const orderIds = Array.isArray(req.body?.orderIds) ? req.body.orderIds : undefined;
+      const result = await this.orderService.bulkReadyForPickup(userId, roles, { orderIds });
+      res.status(200).json({
+        success: true,
+        message:
+          result.updatedCount > 0
+            ? `Đã chuyển ${result.updatedCount} đơn hàng sang Sẵn sàng lấy hàng`
+            : 'Không có đơn Lấy tận nơi nào ở trạng thái Đã tạo đơn để cập nhật',
+        data: result,
+      });
+    } catch (error) {
+      next(error);
+    }
+  };
+
   public updateStatus = async (req: RequestWithUser, res: Response, next: NextFunction): Promise<void> => {
     try {
       const userId = req.user?.id!;

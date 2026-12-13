@@ -15,7 +15,7 @@ import {
 } from './vrp.service';
 import { BadRequestException, ForbiddenException, NotFoundException } from '../../middlewares/error.middleware';
 import { getTrackingGateway } from '../../gateways/tracking.gateway';
-import { OrderStatus, Prisma, RouteStatus, RouteStopStatus, RouteStopType, DriverEmploymentStatus, TransferStatus, DispatchTaskStatus, ShipmentStatus, TrackingEventType } from '@prisma/client';
+import { OrderStatus, Prisma, RouteStatus, RouteStopStatus, RouteStopType, DriverEmploymentStatus, DriverType, TransferStatus, DispatchTaskStatus, ShipmentStatus, TrackingEventType } from '@prisma/client';
 import { selectBatchDrivers, DriverRole } from './express_insertion';
 import {
   evaluateDeliveryReturnHandover,
@@ -595,9 +595,16 @@ export class RoutingService {
     const drivers = await prisma.staff.findMany({
       where: {
         assignedFacilityId: facilityId,
-        position: 'DRIVER',
         employmentStatus: 'ACTIVE',
-        user: { status: 'ACTIVE' },
+        user: {
+          status: 'ACTIVE',
+          role: { roleCode: 'SHIPPER' },
+        },
+        driverTypes: {
+          some: {
+            driverType: DriverType.HUB_DELIVERY,
+          },
+        },
         assignments: {
           none: {
             routes: {
