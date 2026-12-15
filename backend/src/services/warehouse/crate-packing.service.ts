@@ -25,6 +25,7 @@ import {
 import { warehouseConfigService, WarehouseRuntimeConfig } from './warehouse-config.service';
 import { formatWarehouseErrorMessage, WarehouseMessages } from './warehouse-messages';
 import { resolveOrderNextFacilityId } from '../routing/facility_pipeline.helper';
+import { isStandardReturningOrder } from '../returns/standard-return.util';
 
 export const DEPARTED_FROM_OPEN_TOTE_ORDER_STATUSES: ReadonlySet<OrderStatus> = new Set([
   OrderStatus.OUT_FOR_DELIVERY,
@@ -138,6 +139,7 @@ export interface PackPackageTxInput {
   order: {
     id: string;
     orderCode: string;
+    status?: OrderStatus | string | null;
     service?: { serviceCode?: string | null } | null;
   };
   facilityId: string;
@@ -507,6 +509,15 @@ export class CratePackingService {
     const storageType: StorageType = resolved.storageType;
     const placeOnTop: boolean = resolved.placeOnTop;
 
+    const currentOrderStatus =
+      order.status ??
+      (await tx.order.findUnique({ where: { id: order.id }, select: { status: true } }))?.status ??
+      null;
+    const isReturningPkg = isStandardReturningOrder({
+      status: currentOrderStatus,
+      serviceCode: order.service?.serviceCode,
+    });
+
     // 0. Resolve next-hop facility so totes never mix packages going to different next facilities
     const nextFacilityRes = await resolveOrderNextFacilityId(order, facilityId, {
       zoneCode: zone.zoneCode,
@@ -519,7 +530,7 @@ export class CratePackingService {
     const lockKey = `crate_pack:${facilityId}:${zone.zoneCode}:${storageType}:${destBucketKey}`;
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${lockKey}))`;
 
-    // 2. Check if package is already placed in any tote at THIS facility
+    // 2. Check if package is already placed in an active tote at THIS facility
     const existingFacilityScans = await tx.warehouseScan.findMany({
       where: {
         packageId: pkg.id,
@@ -529,12 +540,40 @@ export class CratePackingService {
       include: {
         toteBag: true,
       },
+      orderBy: { scannedAt: 'desc' },
     });
 
     for (const scan of existingFacilityScans) {
       const oldTote = scan.toteBag;
       if (!oldTote) continue;
       if (oldTote.status === ToteStatus.SEALED || oldTote.status === ToteStatus.LOADED) {
+        // Strict guard: only standard RETURNING orders that have genuinely left this facility
+        // (either scanned at another warehouse OR dispatched for last-mile delivery and returned)
+        // may bypass historical forward-leg SEALED/LOADED totes (never bypass a RETURN tote itself).
+        if (isReturningPkg && !oldTote.zoneCode.toUpperCase().includes('RETURN')) {
+          const leftFacilityAfterScan = await tx.warehouseScan.findFirst({
+            where: {
+              packageId: pkg.id,
+              facilityId: { not: facilityId },
+              scannedAt: { gt: scan.scannedAt },
+            },
+            select: { id: true },
+          });
+          if (leftFacilityAfterScan) {
+            continue;
+          }
+          const attemptedDeliveryAfterScan = await tx.orderStatusHistory.findFirst({
+            where: {
+              orderId: order.id,
+              status: { in: [OrderStatus.OUT_FOR_DELIVERY, OrderStatus.DELIVERY_FAILED] },
+              createdAt: { gte: scan.scannedAt },
+            },
+            select: { id: true },
+          });
+          if (attemptedDeliveryAfterScan) {
+            continue;
+          }
+        }
         const shortOld = extractShortToteCode(oldTote.toteCode);
         throw new BadRequestException(
           WarehouseMessages.packageLockedInCrate(
@@ -675,7 +714,13 @@ export class CratePackingService {
                 include: {
                   package: {
                     include: {
-                      order: { select: { orderCode: true, status: true } },
+                      order: {
+                        select: {
+                          orderCode: true,
+                          status: true,
+                          service: { select: { serviceCode: true } },
+                        },
+                      },
                     },
                   },
                 },
@@ -687,11 +732,13 @@ export class CratePackingService {
         : [];
 
     // Convert DB rows into OpenCrateState[] for the pure packing engine (legacy totes safely filtered by engine)
-    const openCrateStates: OpenCrateState[] = openTotesDb.map((t) => {
+    // Also isolate RETURNING packages from forward-leg packages so they never share an OPEN tote.
+    const openCrateStates: OpenCrateState[] = openTotesDb.flatMap((t) => {
       const seen = new Set<string>();
       const activeItems: CratePlacementItem[] = [];
       let liveWeightKg = 0;
       let liveVolCm3 = 0;
+      let hasMixedDirection = false;
 
       for (const s of t.warehouseScans) {
         if (!s.packageId || !s.package || seen.has(s.packageId)) continue;
@@ -699,6 +746,14 @@ export class CratePackingService {
         if (s.packageId === pkg.id) continue;
         const ordStatus = s.package.order?.status;
         if (ordStatus && DEPARTED_FROM_OPEN_TOTE_ORDER_STATUSES.has(ordStatus)) continue;
+        const siblingIsReturning = isStandardReturningOrder({
+          status: ordStatus,
+          serviceCode: s.package.order?.service?.serviceCode,
+        });
+        if (siblingIsReturning !== isReturningPkg) {
+          hasMixedDirection = true;
+          break;
+        }
         seen.add(s.packageId);
 
         const w = Number(s.package.weight || 0);
@@ -720,25 +775,31 @@ export class CratePackingService {
         });
       }
 
-      return {
-        crateId: t.id,
-        crateCode: t.toteCode,
-        shortCode: extractShortToteCode(t.toteCode),
-        facilityId: t.facilityId || facilityId,
-        zoneCode: t.zoneCode,
-        storageType: t.storageType as StorageType,
-        status: t.status,
-        innerLengthCm: t.innerLengthCm !== null ? Number(t.innerLengthCm) : null,
-        innerWidthCm: t.innerWidthCm !== null ? Number(t.innerWidthCm) : null,
-        innerHeightCm: t.innerHeightCm !== null ? Number(t.innerHeightCm) : null,
-        maxWeightKg: t.maxWeightKg !== null ? Number(t.maxWeightKg) : null,
-        tareWeightKg: t.tareWeightKg !== null ? Number(t.tareWeightKg) : null,
-        maxFillRatio: t.maxFillRatio !== null ? Number(t.maxFillRatio) : null,
-        openedAt: t.openedAt,
-        currentWeightKg: round2(liveWeightKg),
-        currentVolumeCm3: round2(liveVolCm3),
-        items: activeItems,
-      };
+      if (hasMixedDirection) {
+        return [];
+      }
+
+      return [
+        {
+          crateId: t.id,
+          crateCode: t.toteCode,
+          shortCode: extractShortToteCode(t.toteCode),
+          facilityId: t.facilityId || facilityId,
+          zoneCode: t.zoneCode,
+          storageType: t.storageType as StorageType,
+          status: t.status,
+          innerLengthCm: t.innerLengthCm !== null ? Number(t.innerLengthCm) : null,
+          innerWidthCm: t.innerWidthCm !== null ? Number(t.innerWidthCm) : null,
+          innerHeightCm: t.innerHeightCm !== null ? Number(t.innerHeightCm) : null,
+          maxWeightKg: t.maxWeightKg !== null ? Number(t.maxWeightKg) : null,
+          tareWeightKg: t.tareWeightKg !== null ? Number(t.tareWeightKg) : null,
+          maxFillRatio: t.maxFillRatio !== null ? Number(t.maxFillRatio) : null,
+          openedAt: t.openedAt,
+          currentWeightKg: round2(liveWeightKg),
+          currentVolumeCm3: round2(liveVolCm3),
+          items: activeItems,
+        },
+      ];
     });
 
     const packingItem: PackingItemInput = {

@@ -296,34 +296,44 @@ class _ActionConfirmationCardState extends State<ActionConfirmationCard> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Expanded(
-                    child: _line('Địa chỉ giao', d['deliveryAddress']?.toString() ?? ''),
-                  ),
-                  if (_uiState == _ConfirmationUiState.pending)
-                    TextButton.icon(
-                      style: TextButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(horizontal: 8.0, vertical: 4.0),
-                        minimumSize: Size.zero,
-                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                        foregroundColor: AppColors.emeraldSuccess,
-                      ),
-                      onPressed: _openLocationPicker,
-                      icon: const Icon(Icons.pin_drop_outlined, size: 14.0),
-                      label: Text(
-                        _hasCustomLocation ? 'Đã ghim' : 'Chỉnh định vị',
-                        style: const TextStyle(fontSize: 11.0, fontWeight: FontWeight.bold),
-                      ),
+              _line('Địa chỉ giao', d['deliveryAddress']?.toString() ?? ''),
+              if (_hasCustomLocation || _uiState == _ConfirmationUiState.pending) ...[
+                const SizedBox(height: 6.0),
+                Row(
+                  children: [
+                    Expanded(
+                      child: _hasCustomLocation
+                          ? Text(
+                              'Tọa độ: ${_customLat.toStringAsFixed(5)}, ${_customLng.toStringAsFixed(5)}',
+                              style: const TextStyle(
+                                fontSize: 11.0,
+                                color: AppColors.emeraldSuccess,
+                                fontWeight: FontWeight.w600,
+                              ),
+                              overflow: TextOverflow.ellipsis,
+                            )
+                          : const SizedBox.shrink(),
                     ),
-                ],
-              ),
-              if (_hasCustomLocation)
-                Text(
-                  'Tọa độ: ${_customLat.toStringAsFixed(5)}, ${_customLng.toStringAsFixed(5)}',
-                  style: const TextStyle(fontSize: 11.0, color: AppColors.emeraldSuccess, fontWeight: FontWeight.w600),
+                    if (_uiState == _ConfirmationUiState.pending)
+                      TextButton.icon(
+                        style: TextButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(horizontal: 8.0, vertical: 4.0),
+                          minimumSize: Size.zero,
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          foregroundColor: AppColors.emeraldSuccess,
+                          backgroundColor: AppColors.emeraldSuccess.withValues(alpha: 0.1),
+                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6.0)),
+                        ),
+                        onPressed: _openLocationPicker,
+                        icon: const Icon(Icons.pin_drop_outlined, size: 13.0),
+                        label: Text(
+                          _hasCustomLocation ? 'Đã ghim vị trí' : 'Chỉnh định vị',
+                          style: const TextStyle(fontSize: 11.0, fontWeight: FontWeight.w600),
+                        ),
+                      ),
+                  ],
                 ),
+              ],
             ],
           ),
         ),
@@ -349,29 +359,39 @@ class _ActionConfirmationCardState extends State<ActionConfirmationCard> {
   Widget _buildStateFooter(_ActionTheme theme) {
     switch (_uiState) {
       case _ConfirmationUiState.pending:
-        return Row(
-          mainAxisAlignment: MainAxisAlignment.end,
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             OutlinedButton(
               style: OutlinedButton.styleFrom(
                 foregroundColor: AppColors.deepOnyx,
                 backgroundColor: Colors.white,
                 side: const BorderSide(color: Color(0xFFD1D5DB)),
+                padding: const EdgeInsets.symmetric(horizontal: 12.0, vertical: 10.0),
+                minimumSize: const Size(0, 38),
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                 shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8.0)),
               ),
               onPressed: _handleCancel,
               child: const Text('Hủy bỏ', style: TextStyle(fontSize: 12.0, fontWeight: FontWeight.w600)),
             ),
-            const SizedBox(width: 8.0),
+            const SizedBox(height: 8.0),
             ElevatedButton.icon(
               style: ElevatedButton.styleFrom(
                 backgroundColor: theme.btnColor,
                 foregroundColor: Colors.white,
+                padding: const EdgeInsets.symmetric(horizontal: 12.0, vertical: 10.0),
+                minimumSize: const Size(0, 40),
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                 shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8.0)),
               ),
               onPressed: _handleConfirm,
               icon: const Icon(Icons.check, size: 15.0),
-              label: Text(theme.confirmText, style: const TextStyle(fontSize: 12.0, fontWeight: FontWeight.bold)),
+              label: Text(
+                theme.confirmText,
+                style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.bold),
+                textAlign: TextAlign.center,
+              ),
             ),
           ],
         );

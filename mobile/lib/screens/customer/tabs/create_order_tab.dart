@@ -16,6 +16,7 @@ import '../../../services/location_service.dart';
 import '../../../services/order_service.dart';
 import '../../../services/auth_service.dart';
 import '../../../widgets/zalopay_payment_dialog.dart';
+import '../../../widgets/searchable_location_picker.dart';
 import 'create_order/order_step_indicator.dart';
 import 'create_order/form_section_header.dart';
 import 'create_order/service_option_card.dart';
@@ -275,7 +276,10 @@ class _CreateOrderTabState extends State<CreateOrderTab> {
 
     _descriptionController.text = (pkg['description'] ?? '').toString();
     if (pkg['declaredValue'] != null) {
-      _declaredValueController.text = pkg['declaredValue'].toString();
+      final decNum = num.tryParse(pkg['declaredValue'].toString()) ?? 0;
+      if (decNum > 0) {
+        _declaredValueController.text = formatThousands(decNum);
+      }
     }
     _weightController.text = (pkg['weight'] ?? 1).toString();
     _lengthController.text = (pkg['length'] ?? 20).toString();
@@ -317,7 +321,7 @@ class _CreateOrderTabState extends State<CreateOrderTab> {
       _paymentMethodCode = (pay['paymentMethod'] ?? 'CASH').toString().toUpperCase();
       final codNum = num.tryParse((pay['finalCodAmount'] ?? order['estimatedCodAmount'] ?? 0).toString()) ?? 0;
       if (codNum > 0) {
-        _codController.text = codNum.round().toString();
+        _codController.text = formatThousands(codNum);
       }
       if (order['scheduledPickupAt'] != null) {
         final dt = DateTime.tryParse(order['scheduledPickupAt'].toString());
@@ -583,6 +587,29 @@ class _CreateOrderTabState extends State<CreateOrderTab> {
     }
   }
 
+  String _buildAutocompleteQuery(String rawInput, {required bool isSender}) {
+    final trimmed = rawInput.trim();
+    final provCode = isSender ? _senderProvinceCode : _receiverProvinceCode;
+    final wardCode = isSender ? _senderWardCode : _receiverWardCode;
+    final provinces = isSender ? _senderProvinces : _receiverProvinces;
+    final wards = isSender ? _senderWards : _receiverWards;
+
+    String provName = '';
+    if (provCode != null) {
+      final p = provinces.firstWhere((e) => '${e['code']}' == provCode, orElse: () => {});
+      provName = (p['fullName'] ?? p['name'] ?? '').toString().trim();
+    }
+    String wardName = '';
+    if (wardCode != null) {
+      final w = wards.firstWhere((e) => '${e['code']}' == wardCode, orElse: () => {});
+      wardName = (w['fullName'] ?? w['name'] ?? '').toString().trim();
+    }
+
+    final contextParts = [wardName, provName].where((s) => s.isNotEmpty).toList();
+    if (contextParts.isEmpty) return trimmed;
+    return '$trimmed, ${contextParts.join(', ')}';
+  }
+
   void _initAddressListeners() {
     _senderAddressController.addListener(() {
       if (_suppressSenderListener) return;
@@ -599,7 +626,8 @@ class _CreateOrderTabState extends State<CreateOrderTab> {
       _senderDebounceTimer = Timer(const Duration(milliseconds: 500), () async {
         if (!mounted || !_showSenderSuggestions) return;
         if (mounted) setState(() => _loadingSenderSuggestions = true);
-        final results = await LocationService.fetchAutocomplete(query);
+        final contextualQuery = _buildAutocompleteQuery(query, isSender: true);
+        final results = await LocationService.fetchAutocomplete(contextualQuery);
         if (mounted) {
           setState(() {
             _senderSuggestions = results;
@@ -624,7 +652,8 @@ class _CreateOrderTabState extends State<CreateOrderTab> {
       _receiverDebounceTimer = Timer(const Duration(milliseconds: 500), () async {
         if (!mounted || !_showReceiverSuggestions) return;
         if (mounted) setState(() => _loadingReceiverSuggestions = true);
-        final results = await LocationService.fetchAutocomplete(query);
+        final contextualQuery = _buildAutocompleteQuery(query, isSender: false);
+        final results = await LocationService.fetchAutocomplete(contextualQuery);
         if (mounted) {
           setState(() {
             _receiverSuggestions = results;
@@ -970,7 +999,7 @@ class _CreateOrderTabState extends State<CreateOrderTab> {
       final length = double.tryParse(_lengthController.text) ?? 10.0;
       final width = double.tryParse(_widthController.text) ?? 10.0;
       final height = double.tryParse(_heightController.text) ?? 10.0;
-      final declaredVal = double.tryParse(_declaredValueController.text) ?? 0.0;
+      final declaredVal = parseCurrencyInput(_declaredValueController.text);
 
       final volWeight = (length * width * height) / 5000.0;
       final chargeableWeight = weight > volWeight ? weight : volWeight;
@@ -984,7 +1013,7 @@ class _CreateOrderTabState extends State<CreateOrderTab> {
         distanceKm: distance,
         totalWeightKg: chargeableWeight,
         isFragile: _isFragilePackage,
-        codAmount: _paymentMethodCode == 'COD' ? (double.tryParse(_codController.text) ?? 0.0) : 0.0,
+        codAmount: parseCurrencyInput(_codController.text),
       );
 
       if (mounted) {
@@ -1007,7 +1036,7 @@ class _CreateOrderTabState extends State<CreateOrderTab> {
             distanceKm: distance,
             totalWeightKg: chargeableWeight,
             isFragile: _isFragilePackage,
-            codAmount: _paymentMethodCode == 'COD' ? (double.tryParse(_codController.text) ?? 0.0) : 0.0,
+            codAmount: parseCurrencyInput(_codController.text),
             declaredValue: declaredVal,
           );
         }
@@ -1101,8 +1130,8 @@ class _CreateOrderTabState extends State<CreateOrderTab> {
     final length = double.tryParse(_lengthController.text) ?? 10.0;
     final width = double.tryParse(_widthController.text) ?? 10.0;
     final height = double.tryParse(_heightController.text) ?? 10.0;
-    final declaredVal = double.tryParse(_declaredValueController.text) ?? 0.0;
-    final codVal = double.tryParse(_codController.text) ?? 0.0;
+    final declaredVal = parseCurrencyInput(_declaredValueController.text);
+    final codVal = parseCurrencyInput(_codController.text);
     final bool isExpressOrder = _serviceLevel.toUpperCase() == 'EXPRESS';
     final double expressDistanceKm = _calculateDistance(
       _senderLat,
@@ -1173,7 +1202,7 @@ class _CreateOrderTabState extends State<CreateOrderTab> {
             'paymentMethod': _paymentMethodCode,
             'pickupType': effectivePickupType,
             'scheduledPickupAt': scheduledPickupAt,
-            'codAmount': _paymentMethodCode == 'COD' ? codVal : 0,
+            'codAmount': codVal,
             'senderContact': {
               'fullName': _senderNameController.text.trim().isNotEmpty ? _senderNameController.text.trim() : 'Kho hàng Khách hàng',
               'phone': _senderPhoneController.text.trim().isNotEmpty ? _senderPhoneController.text.trim() : '0900000000',
@@ -1234,15 +1263,16 @@ class _CreateOrderTabState extends State<CreateOrderTab> {
         builder: (BuildContext context) {
           return Dialog(
             backgroundColor: AppColors.pureWhite,
-            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24.0)),
+            insetPadding: const EdgeInsets.symmetric(horizontal: 24.0, vertical: 24.0),
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18.0)),
             child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 24.0, vertical: 28.0),
+              padding: const EdgeInsets.fromLTRB(18.0, 20.0, 18.0, 18.0),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   Container(
-                    width: 72,
-                    height: 72,
+                    width: 52,
+                    height: 52,
                     decoration: const BoxDecoration(
                       color: Color(0xFFDCFCE7),
                       shape: BoxShape.circle,
@@ -1250,34 +1280,35 @@ class _CreateOrderTabState extends State<CreateOrderTab> {
                     child: const Icon(
                       Icons.check_circle_rounded,
                       color: Color(0xFF166534),
-                      size: 48,
+                      size: 32,
                     ),
                   ),
-                  const SizedBox(height: 18.0),
+                  const SizedBox(height: 12.0),
                   Text(
                     _isEditMode ? 'CẬP NHẬT ĐƠN HÀNG THÀNH CÔNG!' : 'TẠO ĐƠN HÀNG THÀNH CÔNG!',
-                    style: AppTypography.headlineMd.copyWith(
+                    style: const TextStyle(
+                      fontSize: 16.0,
                       color: AppColors.deepOnyx,
-                      fontWeight: FontWeight.w900,
-                      letterSpacing: 0.5,
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: 0.2,
                     ),
                     textAlign: TextAlign.center,
                   ),
-                  const SizedBox(height: 8.0),
+                  const SizedBox(height: 4.0),
                   Text(
                     _isEditMode
                         ? 'Thông tin đơn hàng đã được lưu lại thành công.'
                         : 'Đơn hàng của bạn đã được ghi nhận trên hệ thống SLP.',
-                    style: AppTypography.bodyMd.copyWith(color: AppColors.secondary),
+                    style: AppTypography.bodyMd.copyWith(color: AppColors.secondary, fontSize: 12.0),
                     textAlign: TextAlign.center,
                   ),
-                  const SizedBox(height: 20.0),
+                  const SizedBox(height: 14.0),
 
                   Container(
-                    padding: const EdgeInsets.all(16.0),
+                    padding: const EdgeInsets.all(12.0),
                     decoration: BoxDecoration(
                       color: AppColors.surfaceContainerLow,
-                      borderRadius: BorderRadius.circular(16.0),
+                      borderRadius: BorderRadius.circular(12.0),
                       border: Border.all(color: AppColors.surfaceContainerHigh),
                     ),
                     child: Column(
@@ -1285,26 +1316,39 @@ class _CreateOrderTabState extends State<CreateOrderTab> {
                         Row(
                           mainAxisAlignment: MainAxisAlignment.spaceBetween,
                           children: [
-                            Text('Mã vận đơn:', style: AppTypography.labelMd.copyWith(color: AppColors.secondary)),
-                            SelectableText(
-                              generatedOrderCode,
-                              style: AppTypography.headlineMd.copyWith(
-                                color: AppColors.logisticsRed,
-                                fontWeight: FontWeight.bold,
+                            Text('Mã vận đơn:', style: AppTypography.labelMd.copyWith(color: AppColors.secondary, fontSize: 12.0)),
+                            const SizedBox(width: 8.0),
+                            Flexible(
+                              child: FittedBox(
+                                fit: BoxFit.scaleDown,
+                                alignment: Alignment.centerRight,
+                                child: SelectableText(
+                                  generatedOrderCode,
+                                  style: const TextStyle(
+                                    fontSize: 14.5,
+                                    color: AppColors.logisticsRed,
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
                               ),
                             ),
                           ],
                         ),
-                        const Divider(height: 20.0),
+                        const Divider(height: 16.0),
                         Row(
                           mainAxisAlignment: MainAxisAlignment.spaceBetween,
                           children: [
-                            Text('Tổng tiền cước:', style: AppTypography.labelMd.copyWith(color: AppColors.secondary)),
-                            Text(
-                              formatCurrency(_totalCost),
-                              style: AppTypography.bodyLg.copyWith(
-                                color: AppColors.deepOnyx,
-                                fontWeight: FontWeight.bold,
+                            Text('Tổng tiền cước:', style: AppTypography.labelMd.copyWith(color: AppColors.secondary, fontSize: 12.0)),
+                            const SizedBox(width: 8.0),
+                            Flexible(
+                              child: Text(
+                                formatCurrency(_totalCost),
+                                style: const TextStyle(
+                                  fontSize: 14.5,
+                                  color: AppColors.deepOnyx,
+                                  fontWeight: FontWeight.w800,
+                                ),
+                                overflow: TextOverflow.ellipsis,
                               ),
                             ),
                           ],
@@ -1312,32 +1356,32 @@ class _CreateOrderTabState extends State<CreateOrderTab> {
                       ],
                     ),
                   ),
-                  const SizedBox(height: 14.0),
+                  const SizedBox(height: 10.0),
 
                   Container(
                     width: double.infinity,
-                    padding: const EdgeInsets.symmetric(horizontal: 14.0, vertical: 10.0),
+                    padding: const EdgeInsets.symmetric(horizontal: 12.0, vertical: 8.0),
                     decoration: BoxDecoration(
                       color: const Color(0xFFFEF3C7),
-                      borderRadius: BorderRadius.circular(20.0),
+                      borderRadius: BorderRadius.circular(10.0),
                     ),
                     child: Text(
                       pickupTimeStr,
-                      style: AppTypography.labelLg.copyWith(
-                        color: const Color(0xFF92400E),
-                        fontWeight: FontWeight.bold,
-                        fontSize: 12.0,
+                      style: const TextStyle(
+                        color: Color(0xFF92400E),
+                        fontWeight: FontWeight.w700,
+                        fontSize: 11.5,
                       ),
                       textAlign: TextAlign.center,
                     ),
                   ),
-                  const SizedBox(height: 24.0),
+                  const SizedBox(height: 16.0),
 
                   if (orderData is Map<String, dynamic> &&
                       canPrepayShipping(orderData)) ...[
                     SizedBox(
                       width: double.infinity,
-                      height: 50.0,
+                      height: 44.0,
                       child: ElevatedButton.icon(
                         onPressed: () async {
                           final orderId = (orderData['id'] ?? '').toString();
@@ -1366,14 +1410,15 @@ class _CreateOrderTabState extends State<CreateOrderTab> {
                         icon: const Icon(
                           Icons.account_balance_wallet_rounded,
                           color: AppColors.pureWhite,
-                          size: 20.0,
+                          size: 18.0,
                         ),
-                        label: Text(
-                          'THANH TOÁN ZALOPAY NGAY',
-                          style: AppTypography.button.copyWith(
+                        label: const Text(
+                          'THANH TOÁN ZALOPAY',
+                          style: TextStyle(
+                            fontSize: 13.0,
                             color: AppColors.pureWhite,
                             fontWeight: FontWeight.bold,
-                            letterSpacing: 0.5,
+                            letterSpacing: 0.3,
                           ),
                         ),
                         style: ElevatedButton.styleFrom(
@@ -1381,29 +1426,30 @@ class _CreateOrderTabState extends State<CreateOrderTab> {
                           foregroundColor: AppColors.pureWhite,
                           elevation: 0,
                           shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(12.0),
+                            borderRadius: BorderRadius.circular(10.0),
                           ),
                         ),
                       ),
                     ),
-                    const SizedBox(height: 10.0),
+                    const SizedBox(height: 8.0),
                   ],
 
                   SizedBox(
                     width: double.infinity,
-                    height: 50.0,
+                    height: 44.0,
                     child: ElevatedButton.icon(
                       onPressed: () {
                         Navigator.of(context).pop();
                         widget.onOrderCreated();
                       },
-                      icon: const Icon(Icons.check, color: AppColors.pureWhite, size: 20.0),
-                      label: Text(
+                      icon: const Icon(Icons.check, color: AppColors.pureWhite, size: 18.0),
+                      label: const Text(
                         'HOÀN TẤT',
-                        style: AppTypography.button.copyWith(
+                        style: TextStyle(
+                          fontSize: 13.0,
                           color: AppColors.pureWhite,
                           fontWeight: FontWeight.bold,
-                          letterSpacing: 0.5,
+                          letterSpacing: 0.3,
                         ),
                       ),
                       style: ElevatedButton.styleFrom(
@@ -1979,7 +2025,7 @@ class _CreateOrderTabState extends State<CreateOrderTab> {
 
                   if (_currentStep == 0) ...[
                     // Section 1: Pickup Info
-                    const FormSectionHeader(num: 1, title: 'Thong tin nguoi gui & diem lay hang'),
+                    const FormSectionHeader(num: 1, title: 'Thông tin người gửi & điểm lấy hàng'),
                     const SizedBox(height: 12.0),
                     if (!_isPaymentLockedForEdit) ...[
                       SavedAddressSelector(
@@ -1994,11 +2040,23 @@ class _CreateOrderTabState extends State<CreateOrderTab> {
                     ],
                     FormCard(
                       children: [
-                        _buildTextField('Ho ten nguoi gui', 'Ten day du hoac Ten cong ty', _senderNameController),
+                        _buildTextField(
+                          'Họ tên người gửi',
+                          'Tên đầy đủ hoặc Tên công ty',
+                          _senderNameController,
+                          readOnly: _isPaymentLockedForEdit || (_selectedSenderAddressId != null && _selectedSenderAddressId!.isNotEmpty),
+                        ),
                         const SizedBox(height: 16.0),
-                        _buildTextField('So dien thoai', '+84 000 000 000', _senderPhoneController, isPhone: true),
+                        _buildTextField(
+                          'Số điện thoại',
+                          '+84 000 000 000',
+                          _senderPhoneController,
+                          isPhone: true,
+                          readOnly: _isPaymentLockedForEdit || (_selectedSenderAddressId != null && _selectedSenderAddressId!.isNotEmpty),
+                        ),
                         const SizedBox(height: 16.0),
                         _buildLockedSection(
+                          locked: _selectedSenderAddressId != null && _selectedSenderAddressId!.isNotEmpty,
                           Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
@@ -2064,13 +2122,13 @@ class _CreateOrderTabState extends State<CreateOrderTab> {
                     const SizedBox(height: 28.0),
 
                     // Section 2: Delivery Info
-                    const FormSectionHeader(num: 2, title: 'Thong tin nguoi nhan & diem giao hang'),
+                    const FormSectionHeader(num: 2, title: 'Thông tin người nhận & điểm giao hàng'),
                     const SizedBox(height: 12.0),
                     FormCard(
                       children: [
-                        _buildTextField('Ho ten nguoi nhan', 'Ten day du hoac Ten cong ty', _receiverNameController),
+                        _buildTextField('Họ tên người nhận', 'Tên đầy đủ hoặc Tên công ty', _receiverNameController),
                         const SizedBox(height: 16.0),
-                        _buildTextField('So dien thoai', '+84 000 000 000', _receiverPhoneController, isPhone: true),
+                        _buildTextField('Số điện thoại', '+84 000 000 000', _receiverPhoneController, isPhone: true),
                         const SizedBox(height: 16.0),
                         _buildLockedSection(
                           Column(
@@ -2161,13 +2219,13 @@ class _CreateOrderTabState extends State<CreateOrderTab> {
                     const SizedBox(height: 32.0),
                   ] else if (_currentStep == 1) ...[
                     // Section 3: Package Details
-                    const FormSectionHeader(num: 3, title: 'Thong tin goi hang & bao hiem'),
+                    const FormSectionHeader(num: 3, title: 'Thông tin gói hàng & bảo hiểm'),
                     const SizedBox(height: 12.0),
                     FormCard(
                       children: [
                         _buildTextField(
-                          'Mo ta chi tiet danh muc hang hoa',
-                          'Vi du: Quan ao, Dien thoai, Noi chien...',
+                          'Mô tả chi tiết danh mục hàng hóa',
+                          'Ví dụ: Quần áo, Điện thoại, Nồi chiên...',
                           _descriptionController,
                         ),
                         const SizedBox(height: 16.0),
@@ -2175,17 +2233,9 @@ class _CreateOrderTabState extends State<CreateOrderTab> {
                           Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Row(
-                                children: [
-                                  Expanded(
-                                    child: _buildTextField('Khai giá hàng hóa (VNĐ)', '0.0', _declaredValueController, isNumber: true, isOptional: true),
-                                  ),
-                                  const SizedBox(width: 12.0),
-                                  Expanded(
-                                    child: _buildTextField('Trọng lượng (kg)', '1.0', _weightController, isNumber: true),
-                                  ),
-                                ],
-                              ),
+                              _buildTextField('Khai giá hàng hóa (VNĐ)', '0', _declaredValueController, isNumber: true, isOptional: true, isCurrency: true),
+                              const SizedBox(height: 14.0),
+                              _buildTextField('Trọng lượng (kg)', '1.0', _weightController, isNumber: true),
                               const SizedBox(height: 16.0),
                               Row(
                                 children: [
@@ -2234,16 +2284,16 @@ class _CreateOrderTabState extends State<CreateOrderTab> {
                     const SizedBox(height: 28.0),
 
                     // Section 4: Service Options
-                    const FormSectionHeader(num: 4, title: 'Goi dich vu van chuyen'),
+                    const FormSectionHeader(num: 4, title: 'Gói dịch vụ vận chuyển'),
                     const SizedBox(height: 12.0),
                     _buildLockedSection(
                       Column(
                         children: [
                           ServiceOptionCard(
                             code: 'EXPRESS',
-                            title: 'Velocity Express (Hoa Toc 2h)',
-                            subtitle: 'Giao hang hoa toc trong vong 2h noi tinh (<= 20km, <= 30kg).',
-                            priceText: '35.000d',
+                            title: 'Velocity Express (Hỏa Tốc 2h)',
+                            subtitle: 'Giao hàng hỏa tốc trong vòng 2h nội tỉnh (<= 20km, <= 30kg).',
+                            priceText: '35.000đ',
                             isSelected: _serviceLevel == 'EXPRESS',
                             onTap: () => setState(() {
                               _serviceLevel = 'EXPRESS';
@@ -2303,20 +2353,29 @@ class _CreateOrderTabState extends State<CreateOrderTab> {
                           const SizedBox(height: 10.0),
                           ServiceOptionCard(
                             code: 'STANDARD',
-                            title: 'Velocity Standard (Tieu Chuan 24h)',
-                            subtitle: 'Giao hang tieu chuan trong vong 24h.',
-                            priceText: '20.000d',
+                            title: 'Velocity Standard (Tiêu Chuẩn 24h)',
+                            subtitle: 'Giao hàng tiêu chuẩn trong vòng 24h.',
+                            priceText: '20.000đ',
                             isSelected: _serviceLevel == 'STANDARD',
                             onTap: () => setState(() { _serviceLevel = 'STANDARD'; _calculatePrice(); }),
                           ),
                           const SizedBox(height: 10.0),
                           ServiceOptionCard(
                             code: 'SAVING',
-                            title: 'Velocity Saving (Tiet Kiem)',
-                            subtitle: 'Cuoc phi toi uu, giao tu 3-5 ngay.',
-                            priceText: '15.000d',
+                            title: 'Velocity Saving (Tiết Kiệm)',
+                            subtitle: 'Cước phí tối ưu, giao từ 3-5 ngày.',
+                            priceText: '15.000đ',
                             isSelected: _serviceLevel == 'SAVING',
                             onTap: () => setState(() { _serviceLevel = 'SAVING'; _calculatePrice(); }),
+                          ),
+                          const SizedBox(height: 10.0),
+                          ServiceOptionCard(
+                            code: 'COLD_CHAIN',
+                            title: 'Chuỗi Cung Ứng Lạnh (Cold Chain)',
+                            subtitle: 'Xe tải lạnh chuyên dụng, bảo quản nhiệt độ (2°C - 8°C / -18°C).',
+                            priceText: '60.000đ',
+                            isSelected: _serviceLevel == 'COLD_CHAIN',
+                            onTap: () => setState(() { _serviceLevel = 'COLD_CHAIN'; _calculatePrice(); }),
                           ),
                         ],
                       ),
@@ -2326,21 +2385,28 @@ class _CreateOrderTabState extends State<CreateOrderTab> {
                     Row(
                       children: [
                         Expanded(
+                          flex: 2,
                           child: SizedBox(
                             height: 52.0,
                             child: OutlinedButton(
                               onPressed: _prevStep,
                               style: OutlinedButton.styleFrom(
                                 foregroundColor: AppColors.deepOnyx,
+                                padding: const EdgeInsets.symmetric(horizontal: 10.0),
                                 side: const BorderSide(color: AppColors.surfaceContainerHigh, width: 1.5),
                                 shape: RoundedRectangleBorder(borderRadius: AppStyles.roundedLg),
                               ),
-                              child: const Text('QUAY LẠI', style: TextStyle(fontWeight: FontWeight.bold)),
+                              child: const Text(
+                                'QUAY LẠI',
+                                style: TextStyle(fontWeight: FontWeight.bold),
+                                overflow: TextOverflow.ellipsis,
+                              ),
                             ),
                           ),
                         ),
-                        const SizedBox(width: 12.0),
+                        const SizedBox(width: 10.0),
                         Expanded(
+                          flex: 3,
                           child: SizedBox(
                             height: 52.0,
                             child: ElevatedButton(
@@ -2348,16 +2414,20 @@ class _CreateOrderTabState extends State<CreateOrderTab> {
                               style: ElevatedButton.styleFrom(
                                 backgroundColor: AppColors.logisticsRed,
                                 foregroundColor: AppColors.pureWhite,
+                                padding: const EdgeInsets.symmetric(horizontal: 10.0),
                                 shape: RoundedRectangleBorder(borderRadius: AppStyles.roundedLg),
                                 elevation: 0,
                               ),
-                              child: Row(
-                                mainAxisAlignment: MainAxisAlignment.center,
-                                children: [
-                                  Text('TIẾP TỤC BƯỚC 4', style: AppTypography.button.copyWith(color: AppColors.pureWhite)),
-                                  const SizedBox(width: 8.0),
-                                  const Icon(Icons.arrow_forward, size: 16.0),
-                                ],
+                              child: FittedBox(
+                                fit: BoxFit.scaleDown,
+                                child: Row(
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  children: [
+                                    Text('TIẾP TỤC BƯỚC 4', style: AppTypography.button.copyWith(color: AppColors.pureWhite)),
+                                    const SizedBox(width: 6.0),
+                                    const Icon(Icons.arrow_forward, size: 16.0),
+                                  ],
+                                ),
                               ),
                             ),
                           ),
@@ -2367,13 +2437,13 @@ class _CreateOrderTabState extends State<CreateOrderTab> {
                     const SizedBox(height: 32.0),
                   ] else ...[
                     // Step 4: Logistics Schedule & Payment Options
-                    const FormSectionHeader(num: 4, title: 'Lich hen lay hang & Thanh toan'),
+                    const FormSectionHeader(num: 4, title: 'Lịch hẹn lấy hàng & Thanh toán'),
                     const SizedBox(height: 12.0),
                     _buildLockedSection(
                       FormCard(
                         children: [
-                          // Hinh thuc gui hang
-                          Text('Hinh thuc gui hang', style: AppTypography.labelLg.copyWith(fontWeight: FontWeight.bold)),
+                          // Hình thức gửi hàng
+                          Text('Hình thức gửi hàng', style: AppTypography.labelLg.copyWith(fontWeight: FontWeight.bold)),
                           const SizedBox(height: 8.0),
                           if (_serviceLevel.toUpperCase() == 'EXPRESS') ...[
                             Container(
@@ -2408,100 +2478,83 @@ class _CreateOrderTabState extends State<CreateOrderTab> {
                             SegmentedToggle<String>(
                               selectedValue: _pickupType,
                               options: const {
-                                'PICKUP': 'Shipper lay tan noi',
-                                'DROP_OFF': 'Tu gui buu cuc',
+                                'PICKUP': 'Shipper lấy tận nơi',
+                                'DROP_OFF': 'Tự gửi bưu cục',
                               },
                               onChanged: (val) { setState(() => _pickupType = val); },
                             ),
-                            const SizedBox(height: 20.0),
+                            const SizedBox(height: 14.0),
 
                             // Lịch hẹn lấy hàng (Ngày & Ca lấy)
                             Text('Lịch hẹn Shipper lấy hàng', style: AppTypography.labelLg.copyWith(fontWeight: FontWeight.bold)),
                             const SizedBox(height: 8.0),
-                            Row(
-                              children: [
-                                Expanded(
-                                  child: Column(
-                                    crossAxisAlignment: CrossAxisAlignment.start,
-                                    children: [
-                                      Text('Ngày lấy:', style: AppTypography.labelMd.copyWith(color: AppColors.secondary)),
-                                      const SizedBox(height: 4),
-                                      DropdownButtonFormField<String>(
-                                        isExpanded: true,
-                                        value: _pickupDateOption,
-                                        decoration: InputDecoration(
-                                          contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                                          border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
-                                        ),
-                                        items: const [
-                                          DropdownMenuItem(value: 'TODAY', child: Text('Hôm nay', style: TextStyle(fontSize: 12))),
-                                          DropdownMenuItem(value: 'TOMORROW', child: Text('Ngày mai', style: TextStyle(fontSize: 12))),
-                                        ],
-                                        onChanged: (val) {
-                                          if (val != null) setState(() => _pickupDateOption = val);
-                                        },
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                                const SizedBox(width: 10),
-                                Expanded(
-                                  child: Column(
-                                    crossAxisAlignment: CrossAxisAlignment.start,
-                                    children: [
-                                      Text('Ca lấy hàng:', style: AppTypography.labelMd.copyWith(color: AppColors.secondary)),
-                                      const SizedBox(height: 4),
-                                      DropdownButtonFormField<String>(
-                                        isExpanded: true,
-                                        value: _pickupShiftOption,
-                                        decoration: InputDecoration(
-                                          contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                                          border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
-                                        ),
-                                        items: const [
-                                          DropdownMenuItem(value: 'MORNING', child: Text('Ca Sáng (10:30 - 12:00)', style: TextStyle(fontSize: 11))),
-                                          DropdownMenuItem(value: 'AFTERNOON', child: Text('Ca Chiều (16:00 - 18:00)', style: TextStyle(fontSize: 11))),
-                                        ],
-                                        onChanged: (val) {
-                                          if (val != null) setState(() => _pickupShiftOption = val);
-                                        },
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              ],
+                            Text('Ngày lấy:', style: AppTypography.labelMd.copyWith(color: AppColors.secondary)),
+                            const SizedBox(height: 6.0),
+                            SegmentedToggle<String>(
+                              selectedValue: _pickupDateOption,
+                              options: const {
+                                'TODAY': 'Hôm nay',
+                                'TOMORROW': 'Ngày mai',
+                              },
+                              onChanged: (val) => setState(() => _pickupDateOption = val),
                             ),
-                            const SizedBox(height: 20.0),
+                            const SizedBox(height: 10.0),
+                            Text('Ca lấy hàng:', style: AppTypography.labelMd.copyWith(color: AppColors.secondary)),
+                            const SizedBox(height: 6.0),
+                            SegmentedToggle<String>(
+                              selectedValue: _pickupShiftOption,
+                              options: const {
+                                'MORNING': 'Ca sáng (10:30-12:00)',
+                                'AFTERNOON': 'Ca chiều (16:00-18:00)',
+                              },
+                              onChanged: (val) => setState(() => _pickupShiftOption = val),
+                            ),
+                            const SizedBox(height: 14.0),
                           ],
 
-                          // Nguoi chiu phi (SENDER / RECEIVER)
-                          Text('Nguoi chiu phi ship', style: AppTypography.labelLg.copyWith(fontWeight: FontWeight.bold)),
+                          // Người chịu phí (SENDER / RECEIVER)
+                          Text('Người chịu phí ship', style: AppTypography.labelLg.copyWith(fontWeight: FontWeight.bold)),
                           const SizedBox(height: 8.0),
                           SegmentedToggle<String>(
                             selectedValue: _feePayer,
                             options: const {
-                              'SENDER': 'Nguoi gui tra (SENDER)',
-                              'RECEIVER': 'Nguoi nhan tra (RECEIVER)',
+                              'SENDER': 'Người gửi trả',
+                              'RECEIVER': 'Người nhận trả',
                             },
                             onChanged: (val) { setState(() => _feePayer = val); },
                           ),
-                          const SizedBox(height: 20.0),
+                          const SizedBox(height: 14.0),
 
                           // Phương thức thanh toán
                           Text('Phương thức thanh toán', style: AppTypography.labelLg.copyWith(fontWeight: FontWeight.bold)),
                           const SizedBox(height: 8.0),
                           DropdownButtonFormField<String>(
                             isExpanded: true,
-                            value: _paymentMethodCode,
+                            value: const {'CASH', 'COD', 'BANK_TRANSFER', 'E_WALLET', 'ZALOPAY'}
+                                    .contains(_paymentMethodCode)
+                                ? _paymentMethodCode
+                                : 'CASH',
+                            dropdownColor: Colors.white,
+                            borderRadius: BorderRadius.circular(12.0),
+                            elevation: 4,
+                            icon: const Icon(Icons.keyboard_arrow_down_rounded, size: 20.0),
+                            style: const TextStyle(fontSize: 13.0, color: AppColors.deepOnyx, fontWeight: FontWeight.w500),
                             decoration: InputDecoration(
-                              contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                              border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
+                              filled: true,
+                              fillColor: Colors.white,
+                              contentPadding: const EdgeInsets.symmetric(horizontal: 12.0, vertical: 10.0),
+                              border: OutlineInputBorder(borderRadius: BorderRadius.circular(10.0)),
+                              enabledBorder: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(10.0),
+                                borderSide: const BorderSide(color: Color(0xFFD1D5DB)),
+                              ),
                             ),
                             items: const [
-                              DropdownMenuItem(value: 'CASH', child: Text('Tiền mặt (CASH)')),
-                              DropdownMenuItem(value: 'COD', child: Text('Thu hộ COD (Thanh toán khi nhận hàng)')),
-                              DropdownMenuItem(value: 'BANK_TRANSFER', child: Text('Chuyển khoản ngân hàng (BANK_TRANSFER)')),
-                              DropdownMenuItem(value: 'E_WALLET', child: Text('Ví điện tử (E_WALLET)')),
+                              DropdownMenuItem(value: 'CASH', child: Text('Tiền mặt (CASH)', overflow: TextOverflow.ellipsis)),
+                              DropdownMenuItem(value: 'COD', child: Text('Thu hộ COD (Thanh toán khi nhận)', overflow: TextOverflow.ellipsis)),
+                              DropdownMenuItem(value: 'BANK_TRANSFER', child: Text('Chuyển khoản ngân hàng', overflow: TextOverflow.ellipsis)),
+                              DropdownMenuItem(value: 'E_WALLET', child: Text('Ví điện tử (ZaloPay / MoMo)', overflow: TextOverflow.ellipsis)),
+                              DropdownMenuItem(value: 'ZALOPAY', child: Text('Ví ZaloPay (Đã thanh toán)', overflow: TextOverflow.ellipsis)),
                             ],
                             onChanged: (val) {
                               if (val != null) {
@@ -2512,19 +2565,24 @@ class _CreateOrderTabState extends State<CreateOrderTab> {
                               }
                             },
                           ),
-                          if (_paymentMethodCode == 'COD') ...[
-                            const SizedBox(height: 14.0),
-                            _buildTextField(
-                              'Số tiền thu hộ COD (VNĐ)',
-                              'Nhập số tiền thu hộ từ người nhận...',
-                              _codController,
-                              isNumber: true,
-                            ),
-                          ],
+                          const SizedBox(height: 14.0),
+                          _buildTextField(
+                            'Tiền thu hộ COD (nếu có)',
+                            '0',
+                            _codController,
+                            isNumber: true,
+                            isCurrency: true,
+                            isOptional: true,
+                          ),
+                          const SizedBox(height: 4.0),
+                          Text(
+                            '* Số tiền shipper thu hộ người gửi khi giao thành công (nếu không thu hộ hãy để trống hoặc 0).',
+                            style: TextStyle(fontSize: 10.5, color: Colors.grey.shade500, height: 1.3),
+                          ),
                         ],
                       ),
                     ),
-                    const SizedBox(height: 28.0),
+                    const SizedBox(height: 18.0),
 
                     // Order Price Summary Card
                     PriceSummaryCard(
@@ -2532,54 +2590,69 @@ class _CreateOrderTabState extends State<CreateOrderTab> {
                       serviceFee: _serviceFee,
                       fuelTax: _fuelTax,
                       totalCost: _totalCost,
+                      codAmount: parseCurrencyInput(_codController.text),
                       formatCurrency: formatCurrency,
                     ),
-                    const SizedBox(height: 32.0),
+                    const SizedBox(height: 20.0),
 
                     Row(
                       children: [
                         Expanded(
+                          flex: 2,
                           child: SizedBox(
-                            height: 52.0,
+                            height: 46.0,
                             child: OutlinedButton(
                               onPressed: _prevStep,
                               style: OutlinedButton.styleFrom(
                                 foregroundColor: AppColors.deepOnyx,
+                                padding: const EdgeInsets.symmetric(horizontal: 10.0),
                                 side: const BorderSide(color: AppColors.surfaceContainerHigh, width: 1.5),
                                 shape: RoundedRectangleBorder(borderRadius: AppStyles.roundedLg),
                               ),
-                              child: const Text('QUAY LẠI', style: TextStyle(fontWeight: FontWeight.bold)),
+                              child: const Text('QUAY LẠI', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13.0)),
                             ),
                           ),
                         ),
-                        const SizedBox(width: 12.0),
+                        const SizedBox(width: 10.0),
                         Expanded(
+                          flex: 3,
                           child: SizedBox(
-                            height: 52.0,
+                            height: 46.0,
                             child: ElevatedButton(
                               onPressed: _isSubmitting ? null : _submitForm,
                               style: ElevatedButton.styleFrom(
                                 backgroundColor: AppColors.logisticsRed,
                                 foregroundColor: AppColors.pureWhite,
+                                padding: const EdgeInsets.symmetric(horizontal: 10.0),
                                 shape: RoundedRectangleBorder(borderRadius: AppStyles.roundedLg),
                                 elevation: 0,
                               ),
                               child: _isSubmitting
-                                  ? const CircularProgressIndicator(color: Colors.white)
-                                  : Row(
-                                      mainAxisAlignment: MainAxisAlignment.center,
-                                      children: [
-                                        Text(_isEditMode ? 'LƯU THAY ĐỔI' : 'ĐỒNG Ý TẠO ĐƠN', style: AppTypography.button.copyWith(color: AppColors.pureWhite, fontWeight: FontWeight.bold)),
-                                        const SizedBox(width: 6.0),
-                                        const Icon(Icons.check, size: 18.0),
-                                      ],
+                                  ? const SizedBox(
+                                      width: 20.0,
+                                      height: 20.0,
+                                      child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2.2),
+                                    )
+                                  : FittedBox(
+                                      fit: BoxFit.scaleDown,
+                                      child: Row(
+                                        mainAxisAlignment: MainAxisAlignment.center,
+                                        children: [
+                                          Text(
+                                            _isEditMode ? 'LƯU THAY ĐỔI' : 'ĐỒNG Ý TẠO ĐƠN',
+                                            style: AppTypography.button.copyWith(color: AppColors.pureWhite, fontWeight: FontWeight.bold),
+                                          ),
+                                          const SizedBox(width: 6.0),
+                                          const Icon(Icons.check, size: 17.0),
+                                        ],
+                                      ),
                                     ),
                             ),
                           ),
                         ),
                       ],
                     ),
-                    const SizedBox(height: 32.0),
+                    const SizedBox(height: 24.0),
                   ],
                 ],
               ),
@@ -2606,12 +2679,13 @@ class _CreateOrderTabState extends State<CreateOrderTab> {
     return body;
   }
 
-  Widget _buildLockedSection(Widget child) {
-    if (!_isPaymentLockedForEdit) return child;
+  Widget _buildLockedSection(Widget child, {bool locked = false}) {
+    final bool isLocked = _isPaymentLockedForEdit || locked;
+    if (!isLocked) return child;
     return AbsorbPointer(
       absorbing: true,
       child: Opacity(
-        opacity: 0.6,
+        opacity: 0.72,
         child: child,
       ),
     );
@@ -2623,38 +2697,61 @@ class _CreateOrderTabState extends State<CreateOrderTab> {
     TextEditingController controller, {
     bool isPhone = false,
     bool isNumber = false,
+    bool isCurrency = false,
     bool isOptional = false,
+    bool readOnly = false,
   }) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(label, style: AppTypography.labelLg.copyWith(fontWeight: FontWeight.bold)),
+            Flexible(
+              child: Text(
+                label,
+                style: AppTypography.labelLg.copyWith(fontWeight: FontWeight.bold),
+              ),
+            ),
             if (!isOptional) const Text(' *', style: TextStyle(color: AppColors.logisticsRed, fontWeight: FontWeight.bold)),
           ],
         ),
         const SizedBox(height: 6.0),
         TextFormField(
           controller: controller,
+          readOnly: readOnly,
+          enableInteractiveSelection: !readOnly,
+          inputFormatters: isCurrency ? [ThousandsSeparatorInputFormatter()] : null,
           keyboardType: isPhone
               ? TextInputType.phone
-              : isNumber
+              : isCurrency
                   ? TextInputType.number
-                  : TextInputType.text,
+                  : isNumber
+                      ? const TextInputType.numberWithOptions(decimal: true)
+                      : TextInputType.text,
           validator: (val) {
             if (isOptional) return null;
             if (val == null || val.trim().isEmpty) return 'Vui lòng không để trống ô này';
             return null;
           },
           decoration: InputDecoration(
+            filled: readOnly,
+            fillColor: readOnly ? const Color(0xFFF1F5F9) : null,
+            errorMaxLines: 2,
             hintText: hint,
             hintStyle: TextStyle(color: Colors.grey.shade400, fontSize: 12.0),
             contentPadding: const EdgeInsets.symmetric(horizontal: 14.0, vertical: 12.0),
             border: OutlineInputBorder(borderRadius: BorderRadius.circular(10.0)),
+            enabledBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(10.0),
+              borderSide: BorderSide(color: readOnly ? const Color(0xFFE2E8F0) : const Color(0xFFD1D5DB)),
+            ),
             focusedBorder: OutlineInputBorder(
               borderRadius: BorderRadius.circular(10.0),
-              borderSide: const BorderSide(color: AppColors.logisticsRed, width: 1.5),
+              borderSide: BorderSide(
+                color: readOnly ? const Color(0xFFE2E8F0) : AppColors.logisticsRed,
+                width: readOnly ? 1.0 : 1.5,
+              ),
             ),
           ),
         ),
@@ -2680,77 +2777,48 @@ class _CreateOrderTabState extends State<CreateOrderTab> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Row(
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text('Tỉnh / Thành Phố *', style: AppTypography.labelLg.copyWith(fontWeight: FontWeight.bold)),
-                  const SizedBox(height: 6.0),
-                  provinces.isEmpty
-                      ? OutlinedButton.icon(
-                          onPressed: _initDataAndLocate,
-                          icon: const Icon(Icons.refresh, size: 16.0),
-                          label: const Text('Tải lại Tỉnh/TP', style: TextStyle(fontSize: 11.5)),
-                          style: OutlinedButton.styleFrom(
-                            minimumSize: const Size(double.infinity, 44.0),
-                            foregroundColor: AppColors.logisticsRed,
-                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10.0)),
-                          ),
-                        )
-                      : DropdownButtonFormField<String>(
-                          isExpanded: true,
-                          value: selectedProvinceCode,
-                          decoration: InputDecoration(
-                            contentPadding: const EdgeInsets.symmetric(horizontal: 12.0, vertical: 10.0),
-                            border: OutlineInputBorder(borderRadius: BorderRadius.circular(10.0)),
-                          ),
-                          hint: const Text('-- Chọn Tỉnh/TP --', style: TextStyle(fontSize: 12.0)),
-                          items: provinces.map((p) {
-                            return DropdownMenuItem<String>(
-                              value: '${p['code']}',
-                              child: Text(
-                                p['fullName'] ?? p['name'] ?? '',
-                                style: const TextStyle(fontSize: 12.0),
-                                overflow: TextOverflow.ellipsis,
-                              ),
-                            );
-                          }).toList(),
-                          onChanged: onProvinceChanged,
-                        ),
-                ],
-              ),
-            ),
-            const SizedBox(width: 10.0),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text('Phường / Xã *', style: AppTypography.labelLg.copyWith(fontWeight: FontWeight.bold)),
-                  const SizedBox(height: 6.0),
-                  DropdownButtonFormField<String>(
-                    isExpanded: true,
-                    value: selectedWardCode,
-                    decoration: InputDecoration(
-                      contentPadding: const EdgeInsets.symmetric(horizontal: 12.0, vertical: 10.0),
-                      border: OutlineInputBorder(borderRadius: BorderRadius.circular(10.0)),
+            Text('Tỉnh / Thành Phố *', style: AppTypography.labelLg.copyWith(fontWeight: FontWeight.bold)),
+            const SizedBox(height: 6.0),
+            provinces.isEmpty
+                ? OutlinedButton.icon(
+                    onPressed: _initDataAndLocate,
+                    icon: const Icon(Icons.refresh, size: 16.0),
+                    label: const Text('Tải lại Tỉnh/TP', style: TextStyle(fontSize: 12.5)),
+                    style: OutlinedButton.styleFrom(
+                      minimumSize: const Size(double.infinity, 44.0),
+                      foregroundColor: AppColors.logisticsRed,
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10.0)),
                     ),
-                    hint: const Text('-- Chọn Phường/Xã --', style: TextStyle(fontSize: 12.0)),
-                    items: wards.map((w) {
-                      return DropdownMenuItem<String>(
-                        value: '${w['code']}',
-                        child: Text(
-                          w['fullName'] ?? w['name'] ?? '',
-                          style: const TextStyle(fontSize: 12.0),
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      );
-                    }).toList(),
-                    onChanged: onWardChanged,
+                  )
+                : SearchableLocationField(
+                    selectedCode: selectedProvinceCode,
+                    items: provinces,
+                    hintText: '-- Chọn Tỉnh/TP --',
+                    sheetTitle: 'Chọn Tỉnh / Thành phố',
+                    searchHint: 'Tìm Tỉnh/TP (vd: Ho Chi Minh, Ha Noi...)',
+                    prefixIcon: Icons.location_city_rounded,
+                    onChanged: onProvinceChanged,
                   ),
-                ],
-              ),
+          ],
+        ),
+        const SizedBox(height: 14.0),
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('Phường / Xã *', style: AppTypography.labelLg.copyWith(fontWeight: FontWeight.bold)),
+            const SizedBox(height: 6.0),
+            SearchableLocationField(
+              selectedCode: selectedWardCode,
+              items: wards,
+              hintText: selectedProvinceCode == null ? '-- Chọn Tỉnh/TP trước --' : '-- Chọn Phường/Xã --',
+              sheetTitle: 'Chọn Phường / Xã',
+              searchHint: 'Tìm Phường/Xã (vd: Tang Nhon Phu, Linh Trung...)',
+              prefixIcon: Icons.map_outlined,
+              enabled: selectedProvinceCode != null,
+              onChanged: onWardChanged,
             ),
           ],
         ),

@@ -20,11 +20,11 @@ class OrderStepIndicator extends StatelessWidget {
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceAround,
         children: [
-          _buildStepItem(0, '1 & 2', 'Dia chi'),
+          _buildStepItem(0, '1 & 2', 'Địa chỉ'),
           _buildStepLine(0),
-          _buildStepItem(1, '3', 'Hang hoa'),
+          _buildStepItem(1, '3', 'Hàng hóa'),
           _buildStepLine(1),
-          _buildStepItem(2, '4', 'Thanh toan'),
+          _buildStepItem(2, '4', 'Thanh toán'),
         ],
       ),
     );

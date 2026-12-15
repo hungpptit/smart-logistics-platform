@@ -1,3 +1,4 @@
+import { randomBytes } from 'crypto';
 import { prisma } from '../config/prisma';
 import { CreateShipmentDto, UpdateShipmentStatusDto } from '../dtos/shipment.dto';
 import { BadRequestException, NotFoundException, ForbiddenException } from '../middlewares/error.middleware';
@@ -6,6 +7,7 @@ import { TRACKING_EVENT_CONFIG } from '../constants/tracking.constant';
 import { SHIPMENT_TO_TRACKING_EVENT_MAP, SHIPMENT_TO_ORDER_SYNC_MAP } from '../constants/status.constant';
 import { getTrackingGateway } from '../gateways/tracking.gateway';
 import { resolveOrderNextFacilityId } from './routing/facility_pipeline.helper';
+import { isStandardReturningOrder } from './returns/standard-return.util';
 import { cratePackingService, EffectiveToteLoad, withDbRetry } from './warehouse/crate-packing.service';
 import { extractShortToteCode } from './warehouse/packing.engine';
 import {
@@ -21,6 +23,57 @@ import { evaluateTruckLoad, validateAddToteToTruck } from './warehouse/truck-loa
 import { warehouseConfigService, WarehouseRuntimeConfig } from './warehouse/warehouse-config.service';
 import { formatWarehouseErrorMessage, WarehouseMessages } from './warehouse/warehouse-messages';
 import { evaluateShipmentScanGuard } from './warehouse/shipment-scan-guard.util';
+
+const TERMINAL_ORDER_STATUSES: ReadonlySet<OrderStatus> = new Set([
+  OrderStatus.COMPLETED,
+  OrderStatus.RETURNED,
+  OrderStatus.CANCELLED,
+]);
+
+function resolveSyncedShipmentOrderStatus(
+  order: { status?: OrderStatus | null; service?: { serviceCode?: string | null } | null } | null | undefined,
+  mappedStatus: OrderStatus,
+  facName: string,
+  shipmentCode: string,
+  direction: 'OUTBOUND' | 'INBOUND'
+): { nextOrderStatus: OrderStatus; isTerminal: boolean; reason: string } {
+  const currentStatus = order?.status ?? null;
+  if (currentStatus && TERMINAL_ORDER_STATUSES.has(currentStatus)) {
+    return {
+      nextOrderStatus: currentStatus,
+      isTerminal: true,
+      reason:
+        direction === 'OUTBOUND'
+          ? `Chuyến xe ${shipmentCode} rời ${facName} (giữ nguyên trạng thái kết thúc ${currentStatus})`
+          : `Chuyến xe ${shipmentCode} nhập ${facName} (giữ nguyên trạng thái kết thúc ${currentStatus})`,
+    };
+  }
+
+  const isReturningPkg = isStandardReturningOrder({
+    status: currentStatus,
+    serviceCode: order?.service?.serviceCode,
+  });
+
+  if (isReturningPkg) {
+    return {
+      nextOrderStatus: OrderStatus.RETURNING,
+      isTerminal: false,
+      reason:
+        direction === 'OUTBOUND'
+          ? `Đơn chuyển hoàn đã xuất kho rời ${facName} (Chuyến xe ${shipmentCode})`
+          : `Đơn chuyển hoàn đã nhập kho tại ${facName}`,
+    };
+  }
+
+  return {
+    nextOrderStatus: mappedStatus,
+    isTerminal: false,
+    reason:
+      direction === 'OUTBOUND'
+        ? `Đã xuất kho trung chuyển từ ${facName} (Chuyến xe ${shipmentCode})`
+        : `Đã nhập kho thành công tại ${facName}`,
+  };
+}
 
 export interface ShipmentLoadSummary {
   shipmentId: string;
@@ -117,8 +170,7 @@ export class ShipmentService {
     }
 
     // 3. Generate unique shipmentCode
-    const count = await prisma.shipment.count();
-    const shipmentCode = `SHP-${Date.now().toString().slice(-4)}${String(count + 1).padStart(6, '0')}`;
+    const shipmentCode = `SHP-${Date.now().toString().slice(-6)}${randomBytes(3).toString('hex').toUpperCase()}`;
 
     // 4. Create Shipment in Transaction
     return await prisma.$transaction(async (tx) => {
@@ -1051,10 +1103,24 @@ export class ShipmentService {
           data: { currentFacilityId: null, currentZoneId: null },
         });
         if (item.orderId) {
-          await tx.order.update({
+          const ord = await tx.order.findUnique({
             where: { id: item.orderId },
-            data: { status: OrderStatus.IN_TRANSIT },
+            select: {
+              status: true,
+              service: { select: { serviceCode: true } },
+            },
           });
+          const isTerminal = Boolean(ord?.status && TERMINAL_ORDER_STATUSES.has(ord.status));
+          const isReturningPkg = isStandardReturningOrder({
+            status: ord?.status,
+            serviceCode: ord?.service?.serviceCode,
+          });
+          if (!isTerminal && !isReturningPkg) {
+            await tx.order.update({
+              where: { id: item.orderId },
+              data: { status: OrderStatus.IN_TRANSIT },
+            });
+          }
         }
       }
     }
@@ -1258,7 +1324,17 @@ export class ShipmentService {
       const shipmentPackages = await tx.shipmentPackage.findMany({
         where: { shipmentId: shipment.id },
         include: {
-          package: true,
+          package: {
+            include: {
+              order: {
+                select: {
+                  id: true,
+                  status: true,
+                  service: { select: { serviceCode: true } },
+                },
+              },
+            },
+          },
         },
       });
 
@@ -1293,13 +1369,14 @@ export class ShipmentService {
           if (dto.status === 'IN_TRANSIT') {
             // 🚚 NGHIỆP VỤ XUẤT KHO TRUNG CHUYỂN (GATE OUT):
             // Hàng hóa rời kho lên xe tải -> currentFacilityId = null, lý do xuất kho
-            const outReason = `Đã xuất kho trung chuyển từ ${facName} (Chuyến xe ${shipment.shipmentCode})`;
-
             for (const sp of shipmentPackages) {
-              await tx.order.update({
-                where: { id: sp.package.orderId },
-                data: { status: orderSyncMeta.orderStatus },
-              });
+              const syncResolution = resolveSyncedShipmentOrderStatus(
+                sp.package.order,
+                orderSyncMeta.orderStatus,
+                facName,
+                shipment.shipmentCode,
+                'OUTBOUND'
+              );
 
               await tx.package.update({
                 where: { id: sp.package.id },
@@ -1309,14 +1386,21 @@ export class ShipmentService {
                 },
               });
 
-              await tx.orderStatusHistory.create({
-                data: {
-                  orderId: sp.package.orderId,
-                  status: orderSyncMeta.orderStatus,
-                  changedByUserId: userId,
-                  reason: outReason,
-                },
-              });
+              if (!syncResolution.isTerminal) {
+                await tx.order.update({
+                  where: { id: sp.package.orderId },
+                  data: { status: syncResolution.nextOrderStatus },
+                });
+
+                await tx.orderStatusHistory.create({
+                  data: {
+                    orderId: sp.package.orderId,
+                    status: syncResolution.nextOrderStatus,
+                    changedByUserId: userId,
+                    reason: syncResolution.reason,
+                  },
+                });
+              }
             }
           } else {
             // 🏢 NGHIỆP VỤ NHẬP KHO TIẾP NHẬN (GATE IN / AT_HUB):
@@ -1348,17 +1432,24 @@ export class ShipmentService {
               });
             }
 
-            const inboundReason = `Đã nhập kho thành công tại ${facName}`;
-
             for (const sp of shipmentPackages) {
               const alreadySortedAtTargetFacility =
                 sp.package.currentFacilityId === targetFacilityId &&
                 Boolean(sp.package.currentZoneId);
+              const syncResolution = resolveSyncedShipmentOrderStatus(
+                sp.package.order,
+                orderSyncMeta.orderStatus,
+                facName,
+                shipment.shipmentCode,
+                'INBOUND'
+              );
 
-              await tx.order.update({
-                where: { id: sp.package.orderId },
-                data: { status: orderSyncMeta.orderStatus },
-              });
+              if (!syncResolution.isTerminal) {
+                await tx.order.update({
+                  where: { id: sp.package.orderId },
+                  data: { status: syncResolution.nextOrderStatus },
+                });
+              }
 
               await tx.package.update({
                 where: { id: sp.package.id },
@@ -1374,6 +1465,7 @@ export class ShipmentService {
                 where: {
                   facilityId: targetFacilityId,
                   packageId: sp.package.id,
+                  shipmentId: shipment.id,
                 },
               });
 
@@ -1389,13 +1481,13 @@ export class ShipmentService {
                 });
               }
 
-              if (!alreadySortedAtTargetFacility) {
+              if (!alreadySortedAtTargetFacility && !syncResolution.isTerminal) {
                 await tx.orderStatusHistory.create({
                   data: {
                     orderId: sp.package.orderId,
-                    status: orderSyncMeta.orderStatus,
+                    status: syncResolution.nextOrderStatus,
                     changedByUserId: userId,
-                    reason: inboundReason,
+                    reason: syncResolution.reason,
                   },
                 });
               }
@@ -1640,10 +1732,21 @@ export class ShipmentService {
       }
 
       // 4. Dynamic Mid-Route Consolidation Check (< 80% Truck Utilization for 6-Region Network)
+      // Chỉ xét chèn trạm ghé trung gian lúc xe mới bắt đầu xuất bến từ kho gốc (chưa phải đang tiếp tục từ trạm trung gian).
       let consolidatedAdded = false;
       let intermediateFacilityName = '';
 
-      if (dto.status === 'IN_TRANSIT' && shipment.routeId && shipment.originFacilityId && shipment.destinationFacilityId) {
+      const isInitialOriginDispatchForMidRoute =
+        (!targetFacilityId || targetFacilityId === shipment.originFacilityId) &&
+        (shipment.status === ShipmentStatus.CREATED || shipment.status === ShipmentStatus.ASSIGNED);
+
+      if (
+        dto.status === 'IN_TRANSIT' &&
+        isInitialOriginDispatchForMidRoute &&
+        shipment.routeId &&
+        shipment.originFacilityId &&
+        shipment.destinationFacilityId
+      ) {
         const originFac = await tx.facility.findUnique({
           where: { id: shipment.originFacilityId },
           include: { facilityType: true },
@@ -1893,6 +1996,11 @@ export class ShipmentService {
                 },
               },
             },
+            service: {
+              select: {
+                serviceCode: true,
+              },
+            },
           },
         },
       },
@@ -1979,7 +2087,27 @@ export class ShipmentService {
 
     const resolvedDestIds = new Set<string>();
     let hasLocalPkg = false;
+    let hasReturningOrder = false;
+    let hasForwardOrder = false;
     for (const ord of uniqueOrdersMap.values()) {
+      if (TERMINAL_ORDER_STATUSES.has(ord.status)) {
+        throw new BadRequestException(
+          `Sọt ${shortToteCode} chứa đơn ${ord.orderCode} đã ở trạng thái kết thúc (${ord.status}), không thể bốc lên xe.`,
+          [],
+          'TRUCK_LOAD_BLOCKED'
+        );
+      }
+
+      const ordIsReturning = isStandardReturningOrder({
+        status: ord.status,
+        serviceCode: ord.service?.serviceCode,
+      });
+      if (ordIsReturning) {
+        hasReturningOrder = true;
+      } else {
+        hasForwardOrder = true;
+      }
+
       const res = await resolveOrderNextFacilityId(ord, originFacIdForRouting, {
         zoneCode: tote.zoneCode,
         facilityTypeCode: originFac?.facilityType?.typeCode,
@@ -1991,6 +2119,14 @@ export class ShipmentService {
       } else if (res.nextFacilityId) {
         resolvedDestIds.add(res.nextFacilityId);
       }
+    }
+
+    if (hasReturningOrder && hasForwardOrder) {
+      throw new BadRequestException(
+        `Sọt ${shortToteCode} đang chứa lẫn đơn chiều giao và đơn chuyển hoàn. Vui lòng mở sọt phân loại lại trước khi bốc xe.`,
+        [],
+        'TOTE_MIXED_DESTINATION'
+      );
     }
 
     if (resolvedDestIds.size > 1 || (hasLocalPkg && resolvedDestIds.size > 0)) {
@@ -2149,8 +2285,7 @@ export class ShipmentService {
           }
 
           if (!shipment) {
-            const count = await tx.shipment.count();
-            const shipmentCode = `SHP-LH-${Date.now().toString().slice(-4)}${String(count + 1).padStart(4, '0')}`;
+            const shipmentCode = `SHP-LH-${Date.now().toString().slice(-6)}${randomBytes(3).toString('hex').toUpperCase()}`;
             shipment = await tx.shipment.create({
               data: {
                 shipmentCode,
@@ -2213,7 +2348,7 @@ export class ShipmentService {
         : null;
 
       if (!route) {
-        const routeCode = `RT-LH-${Date.now().toString().slice(-4)}${Math.floor(1000 + Math.random() * 9000)}`;
+        const routeCode = `RT-LH-${Date.now().toString().slice(-6)}${randomBytes(3).toString('hex').toUpperCase()}`;
         route = await tx.route.create({
           data: {
             routeCode,

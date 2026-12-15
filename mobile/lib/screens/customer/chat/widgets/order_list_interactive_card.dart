@@ -109,44 +109,63 @@ class OrderListInteractiveCard extends StatelessWidget {
                     ),
                   ],
                   const Divider(height: 12.0, color: Color(0xFFF3F4F6)),
-                  Wrap(
-                    spacing: 6.0,
-                    runSpacing: 6.0,
+                  Column(
                     children: [
-                      _quickActionBtn(
-                        label: 'Chọn đơn',
-                        icon: Icons.check_rounded,
-                        bgColor: AppColors.deepOnyx,
-                        fgColor: Colors.white,
-                        onTap: isBusy ? null : () => onQuickPrompt('Tôi chọn đơn hàng $orderCode'),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: _quickActionBtn(
+                              label: 'Chọn đơn',
+                              icon: Icons.check_rounded,
+                              bgColor: AppColors.deepOnyx,
+                              fgColor: Colors.white,
+                              onTap: isBusy ? null : () => onQuickPrompt('Tôi chọn đơn hàng $orderCode'),
+                            ),
+                          ),
+                          const SizedBox(width: 8.0),
+                          Expanded(
+                            child: _quickActionBtn(
+                              label: 'Tra cứu',
+                              icon: Icons.search_rounded,
+                              bgColor: const Color(0xFFEFF6FF),
+                              fgColor: Colors.blue.shade700,
+                              borderColor: Colors.blue.shade200,
+                              onTap: isBusy
+                                  ? null
+                                  : () => onQuickPrompt('Kiểm tra vị trí đơn hàng $orderCode của tôi'),
+                            ),
+                          ),
+                        ],
                       ),
-                      _quickActionBtn(
-                        label: 'Tra cứu',
-                        icon: Icons.search_rounded,
-                        bgColor: const Color(0xFFEFF6FF),
-                        fgColor: Colors.blue.shade700,
-                        borderColor: Colors.blue.shade200,
-                        onTap: isBusy ? null : () => onQuickPrompt('Kiểm tra vị trí đơn hàng $orderCode của tôi'),
-                      ),
-                      _quickActionBtn(
-                        label: 'Hủy đơn',
-                        icon: Icons.cancel_outlined,
-                        bgColor: const Color(0xFFFEF2F2),
-                        fgColor: AppColors.logisticsRed,
-                        borderColor: AppColors.logisticsRed.withValues(alpha: 0.3),
-                        onTap: isBusy ? null : () => onQuickPrompt('Tôi muốn hủy đơn hàng $orderCode'),
-                      ),
-                      _quickActionBtn(
-                        label: 'Đổi thông tin',
-                        icon: Icons.edit_outlined,
-                        bgColor: const Color(0xFFFFFBEB),
-                        fgColor: Colors.amber.shade800,
-                        borderColor: Colors.amber.shade300,
-                        onTap: isBusy
-                            ? null
-                            : () => onQuickPrompt(
-                                  'Tôi muốn đổi thông tin người nhận / địa chỉ cho đơn hàng $orderCode',
-                                ),
+                      const SizedBox(height: 6.0),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: _quickActionBtn(
+                              label: 'Đổi thông tin',
+                              icon: Icons.edit_outlined,
+                              bgColor: const Color(0xFFFFFBEB),
+                              fgColor: Colors.amber.shade800,
+                              borderColor: Colors.amber.shade300,
+                              onTap: isBusy
+                                  ? null
+                                  : () => onQuickPrompt(
+                                        'Tôi muốn đổi thông tin người nhận / địa chỉ cho đơn hàng $orderCode',
+                                      ),
+                            ),
+                          ),
+                          const SizedBox(width: 8.0),
+                          Expanded(
+                            child: _quickActionBtn(
+                              label: 'Hủy đơn',
+                              icon: Icons.cancel_outlined,
+                              bgColor: const Color(0xFFFEF2F2),
+                              fgColor: AppColors.logisticsRed,
+                              borderColor: AppColors.logisticsRed.withValues(alpha: 0.3),
+                              onTap: isBusy ? null : () => onQuickPrompt('Tôi muốn hủy đơn hàng $orderCode'),
+                            ),
+                          ),
+                        ],
                       ),
                     ],
                   ),
@@ -169,20 +188,27 @@ class OrderListInteractiveCard extends StatelessWidget {
   }) {
     return InkWell(
       onTap: onTap,
-      borderRadius: BorderRadius.circular(6.0),
+      borderRadius: BorderRadius.circular(8.0),
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 8.0, vertical: 5.0),
+        padding: const EdgeInsets.symmetric(horizontal: 8.0, vertical: 7.0),
         decoration: BoxDecoration(
           color: bgColor,
-          borderRadius: BorderRadius.circular(6.0),
+          borderRadius: BorderRadius.circular(8.0),
           border: borderColor != null ? Border.all(color: borderColor) : null,
         ),
         child: Row(
-          mainAxisSize: MainAxisSize.min,
+          mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            Icon(icon, size: 12.0, color: fgColor),
-            const SizedBox(width: 4.0),
-            Text(label, style: TextStyle(fontSize: 11.0, fontWeight: FontWeight.w600, color: fgColor)),
+            Icon(icon, size: 13.0, color: fgColor),
+            const SizedBox(width: 5.0),
+            Flexible(
+              child: Text(
+                label,
+                style: TextStyle(fontSize: 11.0, fontWeight: FontWeight.w600, color: fgColor),
+                overflow: TextOverflow.ellipsis,
+                maxLines: 1,
+              ),
+            ),
           ],
         ),
       ),

@@ -159,7 +159,7 @@ export class OrderService {
     const resolved = await resolveAddressDetails(params.addressDto);
     const cleanLine1 = params.addressDto.addressLine1.trim();
 
-    if (params.customerIdForSavedLookup) {
+    if (params.customerIdForSavedLookup && resolved.wardCode) {
       const existingCustomerAddr = await prisma.customerAddress.findFirst({
         where: {
           customerId: params.customerIdForSavedLookup,
@@ -188,13 +188,15 @@ export class OrderService {
       }
     }
 
-    const existingAddress = await prisma.address.findFirst({
-      where: {
-        addressLine1: { equals: cleanLine1, mode: 'insensitive' },
-        wardCode: resolved.wardCode,
-      },
-      include: { wardRelation: { include: { province: true } } },
-    });
+    const existingAddress = resolved.wardCode
+      ? await prisma.address.findFirst({
+          where: {
+            addressLine1: { equals: cleanLine1, mode: 'insensitive' },
+            wardCode: resolved.wardCode,
+          },
+          include: { wardRelation: { include: { province: true } } },
+        })
+      : null;
 
     if (existingAddress) {
       const wardName = resolved.ward || existingAddress.wardRelation?.fullName || existingAddress.wardRelation?.name;
