@@ -86,6 +86,13 @@ export interface DashboardData {
     heldByDrivers: number;
     pendingRemittances: { count: number; amount: number };
   };
+  shippingCashflow?: {
+    orders: number;
+    total: number;
+    remitted: number;
+    heldByDrivers: number;
+    pendingCollection: number;
+  };
   topDrivers: Array<{
     id: string;
     name: string;

@@ -1355,6 +1355,7 @@ export class ShipmentService {
       }
 
       // 3. Update all packages parent Order status based on shipment transitions (using Centralized Sync Map)
+      let inboundReceivingZone: { zoneCode: string; zoneName: string } | null = null;
       const orderSyncMeta = SHIPMENT_TO_ORDER_SYNC_MAP[dto.status];
       if (orderSyncMeta) {
         const reason = orderSyncMeta.getReason(shipment.shipmentCode, dto.notes);
@@ -1410,6 +1411,12 @@ export class ShipmentService {
                 zoneType: 'RECEIVING',
               },
             });
+            if (receivingZone) {
+              inboundReceivingZone = {
+                zoneCode: receivingZone.zoneCode,
+                zoneName: receivingZone.zoneName,
+              };
+            }
 
             // Không tự tạo sọt kiểu cũ (TOTE-<FAC>-<ZONE>-001) khi quét nhập kho chuyến xe trung chuyển.
             // Các kiện nhập kho được ghi nhận ở WarehouseScan (toteBagId = null) và cập nhật vị trí receivingZone.
@@ -1862,6 +1869,7 @@ export class ShipmentService {
         requiresUnderloadConfirm: false as const,
         consolidatedAdded,
         intermediateFacilityName,
+        ...(inboundReceivingZone ? { inboundZone: inboundReceivingZone } : {}),
         ...(finalLoadSummary
           ? {
               loadSummary: finalLoadSummary,

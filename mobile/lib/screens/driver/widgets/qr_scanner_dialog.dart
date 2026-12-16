@@ -64,6 +64,8 @@ class _QrScannerDialogState extends State<QrScannerDialog> {
   late final TextEditingController _scanController;
   bool _isProcessing = false;
   bool _isMatched = false;
+  bool _isAlertDialogOpen = false;
+  DateTime? _lastDetectedAt;
   String? _errorMessage;
 
   @override
@@ -202,7 +204,17 @@ class _QrScannerDialogState extends State<QrScannerDialog> {
           _errorMessage = result.message;
         });
 
-        _showToteLoadBlockedDialog(context, scannedValue, result);
+        _isAlertDialogOpen = true;
+        try {
+          await _showToteLoadBlockedDialog(context, scannedValue, result);
+        } finally {
+          if (mounted) {
+            setState(() {
+              _isAlertDialogOpen = false;
+              _lastDetectedAt = DateTime.now();
+            });
+          }
+        }
       }
       return;
     }
@@ -624,10 +636,16 @@ class _QrScannerDialogState extends State<QrScannerDialog> {
                         MobileScanner(
                           fit: BoxFit.cover,
                           onDetect: (barcodeCapture) {
-                            if (_isProcessing || _isMatched) return;
+                            if (_isProcessing || _isMatched || _isAlertDialogOpen) return;
+                            final now = DateTime.now();
+                            if (_lastDetectedAt != null &&
+                                now.difference(_lastDetectedAt!).inMilliseconds < 2500) {
+                              return;
+                            }
                             for (final barcode in barcodeCapture.barcodes) {
                               final String? rawValue = barcode.rawValue;
                               if (rawValue != null && rawValue.trim().isNotEmpty) {
+                                _lastDetectedAt = now;
                                 setState(() {
                                   _scanController.text = rawValue.trim();
                                   _errorMessage = null;
@@ -1049,7 +1067,7 @@ class _QrScannerDialogState extends State<QrScannerDialog> {
     );
   }
 
-  void _showToteLoadBlockedDialog(
+  Future<void> _showToteLoadBlockedDialog(
     BuildContext dialogContext,
     String scannedValue,
     ToteLoadResult result,
@@ -1057,7 +1075,7 @@ class _QrScannerDialogState extends State<QrScannerDialog> {
     final title = _blockedDialogTitle(result);
     final hasDetails = result.details != null && result.details!.trim().isNotEmpty;
 
-    showDialog(
+    return showDialog<void>(
       context: dialogContext,
       builder: (ctx) {
         bool showDetails = false;

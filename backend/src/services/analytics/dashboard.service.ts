@@ -40,6 +40,10 @@ const ORDER_SELECT = {
       finalInsuranceFee: true,
       expressReturnShippingFee: true,
       expressReturnShippingCollected: true,
+      shippingPaymentStatus: true,
+      shippingCollectionStatus: true,
+      actualShippingCollected: true,
+      expressReturnCollectionStatus: true,
       finalCodAmount: true,
       actualCodCollected: true,
       codCollectionStatus: true,
@@ -406,11 +410,14 @@ export class DashboardService {
     }
 
     // ---------------- COD ----------------
+    // Đơn đã hủy hoặc đang/đã hoàn trả sẽ không thu hộ COD từ người nhận (trừ khi đã thu trước đó)
+    const NON_COLLECTIBLE_COD_STATUSES = new Set(['CANCELLED', 'RETURNING', 'RETURNED']);
     let codTotal = 0, codCollected = 0, codRemitted = 0, codPending = 0, codOrders = 0;
     for (const o of orders) {
       const p = o.payment;
       const amount = num(p?.finalCodAmount);
-      if (!p || amount <= 0 || o.status === 'CANCELLED') continue;
+      const isAlreadyCollected = p?.codCollectionStatus === 'COLLECTED' || p?.codCollectionStatus === 'REMITTED';
+      if (!p || amount <= 0 || (NON_COLLECTIBLE_COD_STATUSES.has(o.status) && !isAlreadyCollected)) continue;
       codOrders++;
       codTotal += amount;
       const collected = num(p.actualCodCollected ?? p.finalCodAmount);
@@ -421,6 +428,49 @@ export class DashboardService {
         codCollected += collected;
       } else {
         codPending += amount;
+      }
+    }
+
+    // ---------------- Shipping & Return Fee Cashflow ----------------
+    let shipTotal = 0, shipRemitted = 0, shipHeldByDrivers = 0, shipPending = 0, shipOrders = 0;
+    for (const o of orders) {
+      if (o.status === 'CANCELLED') continue;
+      const p = o.payment;
+      const baseShipping = num(p?.finalShippingFee ?? o.estimatedShippingFee);
+      const insurance = num(p?.finalInsuranceFee ?? o.estimatedInsuranceFee);
+      const forwardFee = baseShipping + insurance;
+      const returnFee = num(p?.expressReturnShippingCollected ?? p?.expressReturnShippingFee);
+      const orderTotal = forwardFee + returnFee;
+      if (orderTotal <= 0) continue;
+
+      shipOrders++;
+      shipTotal += orderTotal;
+
+      // 1. Cước chiều đi + bảo hiểm
+      if (forwardFee > 0) {
+        const collectedForward = num(p?.actualShippingCollected ?? forwardFee);
+        if (p?.shippingCollectionStatus === 'REMITTED') {
+          shipRemitted += collectedForward;
+        } else if (p?.shippingCollectionStatus === 'COLLECTED') {
+          shipHeldByDrivers += collectedForward;
+        } else if (p?.shippingPaymentStatus === 'PAID') {
+          shipRemitted += forwardFee;
+        } else {
+          shipPending += forwardFee;
+        }
+      }
+
+      // 2. Phí hoàn trả (nếu có)
+      if (returnFee > 0) {
+        if (p?.expressReturnCollectionStatus === 'REMITTED') {
+          shipRemitted += returnFee;
+        } else if (p?.expressReturnCollectionStatus === 'COLLECTED') {
+          shipHeldByDrivers += returnFee;
+        } else if (o.status === 'RETURNED' && p?.expressReturnCollectionStatus === 'NOT_APPLICABLE') {
+          shipRemitted += returnFee;
+        } else {
+          shipPending += returnFee;
+        }
       }
     }
 
@@ -511,6 +561,13 @@ export class DashboardService {
           count: pendingRemittances._count._all,
           amount: num(pendingRemittances._sum.expectedAmount),
         },
+      },
+      shippingCashflow: {
+        orders: shipOrders,
+        total: shipTotal,
+        remitted: shipRemitted,
+        heldByDrivers: shipHeldByDrivers,
+        pendingCollection: shipPending,
       },
       topDrivers,
     };

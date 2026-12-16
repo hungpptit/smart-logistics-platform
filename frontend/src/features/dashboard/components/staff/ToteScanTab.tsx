@@ -421,10 +421,13 @@ export const ToteScanTab: React.FC = () => {
           setDispatchWarnings(warningsList);
           setShowDispatchWarnings(false);
 
+          const iz = res.data?.inboundZone;
           setSuccessMsg(
             targetMode === 'IN_TRANSIT'
               ? res.message || `Đã xuất bến chuyến ${shipCode}.`
-              : `Đã nhập kho chuyến ${shipCode}.`
+              : iz?.zoneCode
+                ? `Đã nhập kho chuyến ${shipCode} vào bãi ${iz.zoneName} (${iz.zoneCode}). Tiếp theo: quét phân loại kiện hàng để chia vào zone xuất.`
+                : `Đã nhập kho chuyến ${shipCode}.`
           );
           setLastScannedResult({
             code: shipCode,
@@ -448,7 +451,12 @@ export const ToteScanTab: React.FC = () => {
               status: targetShipmentStatus,
               orderCount: pkgCount,
               scannedAt: new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }),
-              message: targetMode === 'IN_TRANSIT' ? `Đã xuất bến chuyến ${shipCode}` : `Đã nhập kho chuyến ${shipCode}`,
+              message:
+                targetMode === 'IN_TRANSIT'
+                  ? `Đã xuất bến chuyến ${shipCode}`
+                  : iz?.zoneCode
+                    ? `Đã nhập kho chuyến ${shipCode} vào ${iz.zoneCode}`
+                    : `Đã nhập kho chuyến ${shipCode}`,
               vehiclePlate: resolvedSummary?.vehicle?.plateNumber,
               driverName: resolvedSummary?.driver?.fullName,
               originFacilityName: resolvedSummary?.originFacility?.facilityName,
