@@ -243,7 +243,7 @@ void main() {
       expect(dialogResult!.paidViaZaloPay, true);
     });
 
-    testWidgets('PickupCashCollectionDialog chan thu lech thieu ghi chu & cho phep bao that bai',
+    testWidgets('PickupCashCollectionDialog thu dung cuoc ky vong & cho phep bao that bai',
         (tester) async {
       PickupCollectionDialogResult? pickupResult;
 
@@ -271,28 +271,15 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.textContaining('PREPAID'), findsOneWidget);
+      expect(find.byType(TextField), findsNothing);
 
-      // Thu lech ma khong nhap note -> bao loi validate
-      await tester.enterText(find.byType(TextField).first, '15000');
-      await tester.pump();
-      await tester.tap(find.text('Thu tiền mặt & Lấy hàng'));
-      await tester.pump();
-      expect(
-        find.text('Số tiền thu lệch cước kỳ vọng — bắt buộc nhập ghi chú giải trình.'),
-        findsOneWidget,
-      );
-
-      // Nhap note -> confirm thanh cong
-      await tester.enterText(find.byType(TextField).last, 'Giảm cước theo thỏa thuận');
-      await tester.pump();
       await tester.tap(find.text('Thu tiền mặt & Lấy hàng'));
       await tester.pumpAndSettle();
 
       expect(pickupResult, isNotNull);
       expect(pickupResult!.isFailureReported, false);
       expect(pickupResult!.paidViaZaloPay, false);
-      expect(pickupResult!.actualShippingCollected, 15000);
-      expect(pickupResult!.shippingCollectionNote, 'Giảm cước theo thỏa thuận');
+      expect(pickupResult!.actualShippingCollected, 20000);
     });
 
     testWidgets('PickupCashCollectionDialog mo QR ZaloPay PREPAY_SHIPPING voi DRIVER_AT_PICKUP (TTL 180s) -> paidViaZaloPay=true',

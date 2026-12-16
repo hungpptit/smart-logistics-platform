@@ -24,6 +24,7 @@ import { formatWarehouseErrorMessage, WarehouseMessages } from './warehouse/ware
 import { warehouseConfigService } from './warehouse/warehouse-config.service';
 import { matchFacilityZoneByAdminHierarchy } from './warehouse/zone-matcher.util';
 import { buildOrderRouteChecklist } from './routing/order_route_checklist.service';
+import { standardReturnService } from './returns/standard-return.service';
 import { resolveNearestPickupSlot, resolvePickupShiftInfo } from './routing/vrp.service';
 import {
   evaluateDeliveryReturnHandover,
@@ -1848,18 +1849,23 @@ export class OrderService {
       }
 
       if (dto.status === OrderStatus.RETURNED) {
-        if (!isExpressServiceCode(order.service?.serviceCode) || order.status !== OrderStatus.RETURNING) {
+        if (order.status !== OrderStatus.RETURNING) {
           throw new ForbiddenException(
-            'Chỉ tài xế Hỏa tốc đang hoàn trả trực tiếp về Người gửi mới có quyền xác nhận RETURNED'
+            'Chỉ đơn hàng đang chuyển hoàn (RETURNING) mới có quyền xác nhận RETURNED'
           );
         }
+        const isExpressReturn = isExpressServiceCode(order.service?.serviceCode);
+        const expectedPrefix = isExpressReturn
+          ? EXPRESS_RETURN_STOP_PREFIX
+          : '[HOÀN TRẢ NGƯỜI GỬI]';
+
         const activeReturnStop = await prisma.routeStop.findFirst({
           where: {
             orderId: order.id,
             stopType: RouteStopType.DELIVERY,
             facilityId: null,
             status: { in: [RouteStopStatus.PENDING, RouteStopStatus.ARRIVED] },
-            addressSnapshot: { startsWith: EXPRESS_RETURN_STOP_PREFIX },
+            addressSnapshot: { startsWith: expectedPrefix },
             route: {
               status: RouteStatus.IN_PROGRESS,
               driverVehicleAssignment: { driverId: driverStaff.id },
@@ -1869,7 +1875,9 @@ export class OrderService {
         });
         if (!activeReturnStop) {
           throw new ForbiddenException(
-            'Không tìm thấy điểm hoàn trả Người gửi đang mở trên chuyến Hỏa tốc của bạn'
+            isExpressReturn
+              ? 'Không tìm thấy điểm hoàn trả Người gửi đang mở trên chuyến Hỏa tốc của bạn'
+              : 'Không tìm thấy điểm giao trả hàng hoàn cho Người gửi đang mở trên chuyến của bạn'
           );
         }
         if (
@@ -1932,6 +1940,7 @@ export class OrderService {
               'STANDARD_RETURN_NOT_AT_ORIGIN'
             );
           }
+          await standardReturnService.verifyReturnPickupOtp(order.id, dto.returnOtp);
         }
         const physicalFacilityId =
           order.package?.currentFacilityId ?? order.destinationFacilityId;
@@ -2288,7 +2297,13 @@ export class OrderService {
         }
       }
 
-      if (dto.status === OrderStatus.DELIVERY_FAILED) {
+      const isReturningHomeDeliveryFailed =
+        dto.status === OrderStatus.DELIVERY_FAILED &&
+        freshOrder.status === OrderStatus.RETURNING;
+
+      if (isReturningHomeDeliveryFailed) {
+        updateData.status = OrderStatus.RETURNING;
+      } else if (dto.status === OrderStatus.DELIVERY_FAILED) {
         updateData.deliveryFailedCount = { increment: 1 };
       }
       if (
@@ -2305,15 +2320,34 @@ export class OrderService {
         data: updateData,
       });
 
+      const isStandardDriverReturn =
+        dto.status === OrderStatus.RETURNED &&
+        !isExpressOrder &&
+        Boolean(callerDriverStaffId);
+      const standardReturnReason = isStandardDriverReturn
+        ? standardReturnService.buildReturnedAuditReason({
+            finalShippingFee: Number(
+              freshOrder.payment?.finalShippingFee ?? freshOrder.estimatedShippingFee ?? 0
+            ),
+            customReason: dto.reason,
+          }).reason
+        : null;
+
       const baseHistoryReason =
-        dto.reason?.trim() || autoScheduleReason || `Cập nhật trạng thái đơn hàng sang ${dto.status}`;
+        standardReturnReason ||
+        (isReturningHomeDeliveryFailed
+          ? dto.reason?.trim() || 'Shipper giao trả hàng hoàn cho người gửi chưa thành công, kiện hàng sẽ quay lại bưu cục.'
+          : null) ||
+        dto.reason?.trim() ||
+        autoScheduleReason ||
+        `Cập nhật trạng thái đơn hàng sang ${dto.status}`;
       const historyReason = cleanRequestId ? `${baseHistoryReason} [req:${cleanRequestId}]` : baseHistoryReason;
 
       // Write status history
       await tx.orderStatusHistory.create({
         data: {
           orderId: freshOrder.id,
-          status: dto.status,
+          status: isReturningHomeDeliveryFailed ? OrderStatus.RETURNING : dto.status,
           changedByUserId: userId,
           reason: historyReason,
         },
@@ -4675,8 +4709,16 @@ export class OrderService {
       order.pickupAddress?.wardRelation?.province?.name ||
       order.originFacility?.province?.name;
 
+    const shouldAutoPromoteToReturning =
+      order.status === OrderStatus.DELIVERY_FAILED &&
+      (order.deliveryFailedCount ?? 0) >= 3 &&
+      !isExpressServiceCode(order.service?.serviceCode);
+    const effectiveOrderStatusForSort = shouldAutoPromoteToReturning
+      ? OrderStatus.RETURNING
+      : order.status;
+
     const routingTarget = resolveReturnRoutingTarget({
-      orderStatus: order.status,
+      orderStatus: effectiveOrderStatusForSort,
       serviceCode: order.service?.serviceCode,
       currentFacilityId: currentFacility.id,
       currentFacilityProvinceCode,
@@ -4709,7 +4751,7 @@ export class OrderService {
       destRegionId: routingTarget.targetRegionId,
       isIntraWard,
       isIntraProvince,
-      isReturnOrder: order.status === OrderStatus.RETURNING,
+      isReturnOrder: effectiveOrderStatusForSort === OrderStatus.RETURNING,
       destFacilityName: routingTarget.targetFacilityName,
       destProvinceName: routingTarget.targetProvinceName,
     });
@@ -4834,6 +4876,22 @@ export class OrderService {
               validationRes.incidentShipmentId ||
               undefined;
 
+            const autoPromoteToReturning =
+              freshOrder.status === OrderStatus.DELIVERY_FAILED &&
+              (freshOrder.deliveryFailedCount ?? 0) >= 3 &&
+              !isExpressServiceCode(freshOrder.service?.serviceCode);
+
+            if (autoPromoteToReturning) {
+              await tx.order.update({
+                where: { id: freshOrder.id },
+                data: {
+                  status: OrderStatus.RETURNING,
+                  updatedBy: userId || undefined,
+                },
+              });
+              freshOrder.status = OrderStatus.RETURNING;
+            }
+
             const packOut = await cratePackingService.packSinglePackageInTx(tx, {
               pkg,
               order: freshOrder,
@@ -4919,21 +4977,38 @@ export class OrderService {
                 };
               }
 
-              // Bàn giao hoàn kho kiện GIAO THẤT BẠI: giữ nguyên order.status = DELIVERY_FAILED
-              // để tránh tự lọt vào AI Gom Cụm đi giao lại ngoài ý muốn và không ảnh hưởng NEED_REFUND.
-              await tx.order.update({
-                where: { id: freshOrder.id },
-                data: {
-                  updatedBy: userId || undefined,
-                },
-              });
+              // Bàn giao hoàn kho kiện GIAO THẤT BẠI:
+              // - Nếu >= 3 lần (đã auto-promote ở trên): giữ RETURNING.
+              // - Nếu < 3 lần: tự động chuyển về AT_HUB (giữ nguyên deliveryFailedCount) để AI Gom Cụm điều phối giao lại luôn, không cần thao tác tay từng đơn.
+              const nextStatusAfterReturnScan = autoPromoteToReturning
+                ? OrderStatus.RETURNING
+                : OrderStatus.AT_HUB;
+
+              if (!autoPromoteToReturning) {
+                await tx.order.update({
+                  where: { id: freshOrder.id },
+                  data: {
+                    status: OrderStatus.AT_HUB,
+                    updatedBy: userId || undefined,
+                  },
+                });
+              } else {
+                await tx.order.update({
+                  where: { id: freshOrder.id },
+                  data: {
+                    updatedBy: userId || undefined,
+                  },
+                });
+              }
 
               await tx.orderStatusHistory.create({
                 data: {
                   orderId: freshOrder.id,
-                  status: OrderStatus.DELIVERY_FAILED,
+                  status: nextStatusAfterReturnScan,
                   changedByUserId: userId,
-                  reason: `Kho đã quét nhận lại bưu kiện giao thất bại vào ${resolvedZone.zoneName} (${resolvedZone.zoneCode}) — Sọt ${packOut.shortCode} tại ${currentFacility.facilityName} — chờ điều phối viên xử lý.`,
+                  reason: autoPromoteToReturning
+                    ? `Bưu cục ${currentFacility.facilityName} đã tiếp nhận lại kiện hàng sau ${freshOrder.deliveryFailedCount ?? 3} lần giao không thành công và đang tiến hành chuyển hoàn về người gửi.`
+                    : `Bưu cục ${currentFacility.facilityName} đã tiếp nhận lại kiện hàng sau lần giao chưa thành công và đang sắp xếp giao lại.`,
                 },
               });
 
@@ -4952,15 +5027,23 @@ export class OrderService {
               };
             }
 
-            // Bảo vệ trạng thái khi quét phân khu lại đối với đơn đang chuyển hoàn (RETURNING)
-            // hoặc đơn giao thất bại đã hoàn kho (DELIVERY_FAILED): tuyệt đối không ép ngược thành AT_HUB.
+            // Bảo vệ trạng thái khi quét phân khu lại đối với đơn đang chuyển hoàn (RETURNING);
+            // riêng DELIVERY_FAILED (< 3 lần) tự động chuyển về AT_HUB để sẵn sàng giao lại.
             if (
               freshOrder.status === OrderStatus.RETURNING ||
               freshOrder.status === OrderStatus.DELIVERY_FAILED
             ) {
+              const targetNonDeliveryStatus =
+                freshOrder.status === OrderStatus.RETURNING
+                  ? OrderStatus.RETURNING
+                  : OrderStatus.AT_HUB;
+
               await tx.order.update({
                 where: { id: freshOrder.id },
                 data: {
+                  ...(targetNonDeliveryStatus !== freshOrder.status
+                    ? { status: targetNonDeliveryStatus }
+                    : {}),
                   updatedBy: userId || undefined,
                 },
               });
@@ -4968,9 +5051,13 @@ export class OrderService {
               await tx.orderStatusHistory.create({
                 data: {
                   orderId: freshOrder.id,
-                  status: freshOrder.status,
+                  status: targetNonDeliveryStatus,
                   changedByUserId: userId,
-                  reason: `Bưu kiện (${freshOrder.status}) đã được quét kiểm lưu tại ${resolvedZone.zoneName} (${resolvedZone.zoneCode}) — Sọt ${packOut.shortCode} - ${currentFacility.facilityName}`,
+                  reason: autoPromoteToReturning
+                    ? `Bưu cục ${currentFacility.facilityName} đã tiếp nhận lại kiện hàng sau ${freshOrder.deliveryFailedCount ?? 3} lần giao không thành công và đang tiến hành chuyển hoàn về người gửi.`
+                    : targetNonDeliveryStatus === OrderStatus.RETURNING
+                      ? `Bưu cục ${currentFacility.facilityName} đã tiếp nhận và phân loại kiện hàng chuyển hoàn.`
+                      : `Bưu cục ${currentFacility.facilityName} đã tiếp nhận lại kiện hàng sau lần giao chưa thành công và đang sắp xếp giao lại.`,
                 },
               });
 

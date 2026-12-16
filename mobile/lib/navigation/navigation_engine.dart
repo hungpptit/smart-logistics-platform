@@ -179,6 +179,82 @@ class NavigationEngine extends ChangeNotifier {
   SpeedFilter get speedFilter => _speedFilter;
 
   TrafficCamera? _activeAlertCamera;
+  List<({TrafficCamera camera, double routeProgressMeters, double offsetMeters})>
+      _routeCameras = const [];
+
+  void _refreshRouteCameras() {
+    if (_route.isEmpty || _cameraService.cameras.isEmpty) {
+      _routeCameras = const [];
+      return;
+    }
+    _routeCameras = _cameraService.findCamerasAlongRoute(
+      routePoints: _route.points,
+      cumDist: _route.cumDist,
+      corridorMeters: 25.0,
+    );
+  }
+
+  CameraNearbyResult? _findRouteMatchedCamera({
+    required LatLng rawGps,
+    required double progressMeters,
+    required double offRouteMeters,
+    required double speedKmh,
+  }) {
+    final bool isOffRoute =
+        offRouteMeters > NavConfig.offRouteMinDistanceMeters ||
+            _simulatedOffRouteOffsetMeters > 0;
+
+    if (isOffRoute) {
+      return _cameraService.findNearbyAlertCamera(
+        currentPosition: rawGps,
+        searchRadiusMeters: 450.0,
+        vehicleBearingDegrees:
+            (_isAutoDriving || speedKmh > NavConfig.minMovingSpeedKmh)
+                ? _currentBearing
+                : null,
+        maxBearingDiffDegrees: 115.0,
+      );
+    }
+
+    if (_routeCameras.isEmpty) return null;
+
+    TrafficCamera? closestCam;
+    double minDistance = double.infinity;
+    final bool checkBearing =
+        _isAutoDriving || speedKmh > NavConfig.minMovingSpeedKmh;
+
+    for (final entry in _routeCameras) {
+      final cam = entry.camera;
+      if (!cam.isActive) continue;
+
+      final double aheadMeters = entry.routeProgressMeters - progressMeters;
+      // Chỉ xét camera đang ở phía trước trên tuyến (cho phép trễ nhẹ -15m do sai số GPS)
+      if (aheadMeters < -15.0 || aheadMeters > 450.0) continue;
+
+      if (checkBearing && cam.bearing != null) {
+        final diff = ((cam.bearing! - _currentBearing + 540) % 360) - 180;
+        if (diff.abs() > 115.0) continue;
+      }
+
+      final double distance = Geolocator.distanceBetween(
+        rawGps.latitude,
+        rawGps.longitude,
+        cam.latitude,
+        cam.longitude,
+      );
+      cam.currentDistanceMeters = distance;
+
+      if (distance <= 450.0 && distance < minDistance) {
+        minDistance = distance;
+        closestCam = cam;
+      }
+    }
+
+    if (closestCam != null) {
+      return CameraNearbyResult(camera: closestCam, distanceMeters: minDistance);
+    }
+    return null;
+  }
 
   RerouteCallback? onRerouteRequested;
   LatLng? destination;
@@ -256,6 +332,7 @@ class NavigationEngine extends ChangeNotifier {
     await _voiceGuide.init();
     await _cameraService.loadCameras();
     _cameraService.resetAnnouncements();
+    _refreshRouteCameras();
 
     // Nạp giới hạn tốc độ đường bộ từ OSM & Thông tư 38/2024
     _prefetchSpeedLimits();
@@ -383,6 +460,7 @@ class NavigationEngine extends ChangeNotifier {
     _route = newRoute;
     _offRouteDetector.onRerouteSuccess();
     _initFromRoute();
+    _refreshRouteCameras();
     _prefetchSpeedLimits();
     _voiceGuide.speakRerouting();
   }
@@ -515,12 +593,12 @@ class NavigationEngine extends ChangeNotifier {
       }
     }
 
-    // 7.5. 🎯 Quét phát hiện Camera phạt nguội gần nhất (2 tầng: Bounding Box + WGS-84)
-    final camResult = _cameraService.findNearbyAlertCamera(
-      currentPosition: rawGps,
-      searchRadiusMeters: 450.0,
-      vehicleBearingDegrees: _isAutoDriving ? _currentBearing : null,
-      maxBearingDiffDegrees: 135.0,
+    // 7.5. 🎯 Quét phát hiện Camera phạt nguội theo đúng tuyến đường (chỉ cảnh báo cam phía trước trên tuyến; fallback bán kính nếu đang lệch tuyến)
+    final camResult = _findRouteMatchedCamera(
+      rawGps: rawGps,
+      progressMeters: snap.progressMeters,
+      offRouteMeters: snap.offRouteMeters,
+      speedKmh: smoothedSpeedKmh,
     );
 
     if (camResult != null) {
@@ -1293,7 +1371,7 @@ class NavigationEngine extends ChangeNotifier {
     final along = _cameraService.findCamerasAlongRoute(
       routePoints: _route.points,
       cumDist: _route.cumDist,
-      corridorMeters: 260.0,
+      corridorMeters: 25.0,
       cameraTypeFilter: 'SPEED',
     );
 
@@ -1355,7 +1433,7 @@ class NavigationEngine extends ChangeNotifier {
     final along = _cameraService.findCamerasAlongRoute(
       routePoints: _route.points,
       cumDist: _route.cumDist,
-      corridorMeters: 260.0,
+      corridorMeters: 25.0,
       cameraTypeFilter: 'RED_LIGHT',
     );
 

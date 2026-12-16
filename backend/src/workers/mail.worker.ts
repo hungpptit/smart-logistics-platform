@@ -57,6 +57,8 @@ class MailWorker {
             await this.sendOtpEmail(content);
           } else if (content.type === 'FORGOT_PASSWORD_OTP') {
             await this.sendForgotPasswordOtpEmail(content);
+          } else if (content.type === 'RETURN_PICKUP_OTP') {
+            await this.sendReturnOtpEmail(content);
           }
 
           channel.ack(msg);
@@ -187,6 +189,48 @@ class MailWorker {
 
     await this.transporter.sendMail(mailOptions);
     console.log(`[MailWorker] Verification OTP email successfully sent to ${data.email}`);
+  }
+
+  private async sendReturnOtpEmail(data: {
+    email: string;
+    fullName?: string;
+    orderCode: string;
+    facilityName: string;
+    returnFee?: number;
+    otp: string;
+  }) {
+    const feeText =
+      typeof data.returnFee === 'number' && data.returnFee > 0
+        ? `<p>Phí hoàn hàng chiều về (70% cước gốc) cần thanh toán khi nhận lại: <strong>${data.returnFee.toLocaleString('vi-VN')} đ</strong>.</p>`
+        : '';
+
+    const mailOptions = {
+      from: `"Velocity Logistics" <${process.env.EMAIL_USER}>`,
+      to: data.email,
+      subject: `[Velocity Logistics] Mã OTP nhận lại hàng hoàn đơn ${data.orderCode}`,
+      html: `
+        <div style="font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; max-width: 600px; margin: 0 auto; border: 1px solid #e2e8f0; border-radius: 8px; overflow: hidden;">
+          <div style="background-color: #bc0100; padding: 20px; text-align: center; color: white;">
+            <h1 style="margin: 0; font-size: 18px; text-transform: uppercase;">Velocity Logistics</h1>
+            <p style="margin: 4px 0 0 0; font-size: 12px; opacity: 0.9;">Xác Thực Nhận Lại Hàng Hoàn Tại Bưu Cục</p>
+          </div>
+          <div style="padding: 24px; background-color: #ffffff; color: #1a202c; line-height: 1.6;">
+            <p>Xin chào <strong>${data.fullName || data.email}</strong>,</p>
+            <p>Đơn hàng <strong>${data.orderCode}</strong> đã được chuyển hoàn về <strong>${data.facilityName}</strong>. Vui lòng cung cấp mã OTP dưới đây cho nhân viên bưu cục khi bạn trực tiếp nhận lại kiện hàng:</p>
+            <div style="background-color: #f7fafc; border: 1px solid #edf2f7; padding: 18px; border-radius: 6px; margin: 18px 0; text-align: center;">
+              <span style="font-family: monospace; font-size: 30px; font-weight: bold; color: #bc0100; letter-spacing: 6px;">${data.otp}</span>
+            </div>
+            ${feeText}
+            <p style="background-color: #fffaf0; border-left: 4px solid #dd6b20; padding: 10px 12px; border-radius: 4px; font-size: 13px; color: #7b341e;">
+              <strong>Lưu ý bảo mật:</strong> Mã OTP có hiệu lực trong <strong>10 phút</strong>. Chỉ đọc mã này cho nhân viên khi bạn đã kiểm tra và nhận lại đúng kiện hàng tại quầy.
+            </p>
+          </div>
+        </div>
+      `,
+    };
+
+    await this.transporter.sendMail(mailOptions);
+    console.log(`[MailWorker] Return pickup OTP email sent to ${data.email} for ${data.orderCode}`);
   }
 
   private async sendForgotPasswordOtpEmail(data: {

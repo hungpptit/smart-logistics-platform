@@ -239,7 +239,9 @@ export const OrderRouteChecklist: React.FC<OrderRouteChecklistProps> = ({
                   <span className="text-[9px] text-gray-400">{formatDate(hist.createdAt)}</span>
                 </div>
                 {hist.reason && (
-                  <p className="text-gray-400 mt-1 italic leading-relaxed">"{hist.reason}"</p>
+                  <p className="text-gray-400 mt-1 italic leading-relaxed">
+                    "{hist.reason.replace(/\s*\[(?:Cảnh báo GPS|req):[^\]]*\]/gi, '').trim()}"
+                  </p>
                 )}
                 <p className="text-[10px] text-gray-400 mt-0.5 font-medium">
                   Thực hiện bởi: {getHistoryActorName(hist.changedBy)}
@@ -288,7 +290,7 @@ export const OrderRouteChecklist: React.FC<OrderRouteChecklistProps> = ({
                     </div>
                     {hist.reason && (
                       <p className="text-gray-400 mt-0.5 italic text-[11px] leading-relaxed">
-                        "{hist.reason.replace(/\s*\[Cảnh báo GPS:[^\]]*\]/gi, '')}"
+                        "{hist.reason.replace(/\s*\[(?:Cảnh báo GPS|req):[^\]]*\]/gi, '').trim()}"
                       </p>
                     )}
                     <p className="text-[10px] text-gray-400 mt-0.5">

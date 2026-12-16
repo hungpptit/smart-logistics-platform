@@ -52,6 +52,11 @@ export const TotePackageDetailModal: React.FC<TotePackageDetailModalProps> = ({
   const isLoaded = selectedToteModal?.status === 'LOADED' && !isInbound;
   const isSealed = selectedToteModal?.status === 'SEALED' || isLoaded || isInbound || localIsSealed;
   const isLegacy = Boolean(selectedToteModal?.isLegacy);
+  const zoneUpper = String(selectedToteModal?.zoneCode || '').toUpperCase();
+  const isLocalZone =
+    zoneUpper.includes('ZONE-W-LOCAL') ||
+    zoneUpper.endsWith('-LOCAL') ||
+    toteCode.toUpperCase().includes('ZONE-W-LOCAL');
   const qrCodeUrl = `https://api.qrserver.com/v1/create-qr-code/?size=180x180&data=${encodeURIComponent(toteCode)}`;
 
   const goodsWeightKg = Number(selectedToteModal?.currentWeightKg || 0);
@@ -229,7 +234,11 @@ export const TotePackageDetailModal: React.FC<TotePackageDetailModalProps> = ({
               <div className="space-y-2.5 flex-1 text-center sm:text-left">
                 <div>
                   <span className="text-[10px] font-bold text-amber-400 uppercase tracking-widest block">
-                    {isSealed ? 'MÃ QR QUÉT BỐC LÊN XE TẢI:' : 'SỌT ĐANG MỞ — CHƯA CHỐT NIÊM PHONG:'}
+                    {isSealed
+                      ? isLocalZone
+                        ? 'MÃ QR SỌT GIAO NỘI VÙNG (SHIPPER XE MÁY):'
+                        : 'MÃ QR QUÉT BỐC LÊN XE TẢI:'
+                      : 'SỌT ĐANG MỞ — CHƯA CHỐT NIÊM PHONG:'}
                   </span>
                   <h4 className="font-mono text-lg font-black text-white break-all">{toteCode}</h4>
                 </div>
@@ -241,7 +250,9 @@ export const TotePackageDetailModal: React.FC<TotePackageDetailModalProps> = ({
                     className="w-full py-2.5 bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs rounded-xl shadow transition flex items-center justify-center gap-2 cursor-pointer"
                   >
                     <Lock size={15} />
-                    <span>ĐÓNG SỌT & TẠO MÃ QR LÊN XE</span>
+                    <span>
+                      {isLocalZone ? 'ĐÓNG SỌT & TẠO MÃ QR GIAO HÀNG' : 'ĐÓNG SỌT & TẠO MÃ QR LÊN XE'}
+                    </span>
                   </button>
                 ) : (
                   <div className="py-2 px-3 bg-emerald-950/80 border border-emerald-500/50 rounded-xl text-emerald-300 font-extrabold text-xs flex items-center justify-center sm:justify-start gap-1.5">
@@ -249,8 +260,12 @@ export const TotePackageDetailModal: React.FC<TotePackageDetailModalProps> = ({
                     {isInbound
                       ? 'Sọt đã hạ xuống bãi nhập kho — chờ xé niêm phong & quét phân loại từng kiện.'
                       : isLoaded
-                        ? 'Sọt đã được bốc lên xe tải.'
-                        : 'Sọt đã đóng! Tài xế có thể quét mã QR để bốc lên xe.'}
+                        ? isLocalZone
+                          ? 'Sọt đã giao cho Shipper đi phát nội vùng.'
+                          : 'Sọt đã được bốc lên xe tải.'
+                        : isLocalZone
+                          ? 'Sọt đã đóng! Sẵn sàng phân tuyến AI & giao Shipper đi phát.'
+                          : 'Sọt đã đóng! Tài xế có thể quét mã QR để bốc lên xe.'}
                   </div>
                 )}
               </div>

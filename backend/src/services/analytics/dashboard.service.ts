@@ -29,6 +29,7 @@ const ORDER_SELECT = {
   status: true,
   createdAt: true,
   estimatedShippingFee: true,
+  estimatedInsuranceFee: true,
   estimatedDeliveryDate: true,
   serviceId: true,
   originFacilityId: true,
@@ -36,6 +37,9 @@ const ORDER_SELECT = {
   payment: {
     select: {
       finalShippingFee: true,
+      finalInsuranceFee: true,
+      expressReturnShippingFee: true,
+      expressReturnShippingCollected: true,
       finalCodAmount: true,
       actualCodCollected: true,
       codCollectionStatus: true,
@@ -51,8 +55,13 @@ const ORDER_SELECT = {
 
 type DashboardOrder = Prisma.OrderGetPayload<{ select: typeof ORDER_SELECT }>;
 
-const revenueOf = (o: DashboardOrder) =>
-  o.status === 'CANCELLED' ? 0 : num(o.payment?.finalShippingFee ?? o.estimatedShippingFee);
+const revenueOf = (o: DashboardOrder) => {
+  if (o.status === 'CANCELLED') return 0;
+  const shippingFee = num(o.payment?.finalShippingFee ?? o.estimatedShippingFee);
+  const insuranceFee = num(o.payment?.finalInsuranceFee ?? o.estimatedInsuranceFee);
+  const returnFee = num(o.payment?.expressReturnShippingCollected ?? o.payment?.expressReturnShippingFee);
+  return shippingFee + insuranceFee + returnFee;
+};
 
 const toDeliveryInput = (o: DashboardOrder) => ({
   status: o.status,

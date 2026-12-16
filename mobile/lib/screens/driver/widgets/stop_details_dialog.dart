@@ -72,9 +72,19 @@ class StopDetailsDialog extends StatelessWidget {
             stop['photo'] != null ||
             (stop['proofFileUrl']?.toString().isNotEmpty ?? false);
         final bool canComplete = isLinehaul ? true : (isCheckedIn && hasPhoto);
-        final bool isExpressReturnStop = stop['isExpressReturnToSender'] == true;
+        final String serviceCode =
+            stop['serviceCode']?.toString().trim().toUpperCase() ?? '';
+        final bool isExpressReturnStop =
+            stop['isExpressReturnToSender'] == true &&
+            (serviceCode.isEmpty || serviceCode == 'EXPRESS');
+        final bool isStandardReturnStop =
+            !isExpressReturnStop &&
+            ((stop['address']?.toString().trim().startsWith('[HOÀN TRẢ NGƯỜI GỬI]') ?? false) ||
+                (stop['addressSnapshot']?.toString().trim().startsWith('[HOÀN TRẢ NGƯỜI GỬI]') ?? false) ||
+                stop['isExpressReturnToSender'] == true);
+        final bool isReturnDeliveryStop = isExpressReturnStop || isStandardReturnStop;
         final bool isExpressHandoffStop = stop['isExpressDriverHandoff'] == true;
-        final bool isPickupStop = !isExpressReturnStop && !isExpressHandoffStop && _isPickupStop;
+        final bool isPickupStop = !isReturnDeliveryStop && !isExpressHandoffStop && _isPickupStop;
 
         return Dialog(
           backgroundColor: AppColors.pureWhite,
@@ -259,9 +269,11 @@ class StopDetailsDialog extends StatelessWidget {
                                       child: Text(
                                         isExpressHandoffStop
                                             ? 'NHẬN BÀN GIAO NGOÀI ĐƯỜNG (0 ĐỒNG)'
-                                            : isExpressReturnStop
+                                            : isReturnDeliveryStop
                                                 ? ((stop['totalToCollect'] as num? ?? 0) > 0
-                                                    ? 'CẦN THU NGƯỜI GỬI (HOÀN HỎA TỐC):'
+                                                    ? (isExpressReturnStop
+                                                        ? 'THU PHÍ HOÀN HỎA TỐC:'
+                                                        : 'THU PHÍ HOÀN HÀNG:')
                                                     : 'KHÔNG THU TIỀN NGƯỜI GỬI')
                                                 : ((stop['totalToCollect'] as num? ?? 0) > 0
                                                     ? (isPickupStop
@@ -297,9 +309,9 @@ class StopDetailsDialog extends StatelessWidget {
                                 Text(
                                   isExpressHandoffStop
                                       ? '✓ Quét mã QR đơn hàng để nhận bàn giao từ tài xế gặp sự cố.\n- Không thu tiền mặt tại điểm này.'
-                                      : isExpressReturnStop
+                                      : isReturnDeliveryStop
                                           ? ((stop['totalToCollect'] as num? ?? 0) > 0
-                                          ? '${(stop['outboundUnpaidAtReturn'] as num? ?? 0) > 0 ? '- Cước chiều đi chưa thu (100%): ${formatCurrency((stop['outboundUnpaidAtReturn'] as num? ?? 0))}\n' : '✓ Cước chiều đi: Đã thanh toán / đã thu.\n'}- Cước hoàn trả hỏa tốc (70%): ${formatCurrency((stop['expressReturnShippingFee'] as num? ?? 0))}\n- Tiền COD: 0 đ (Đơn hoàn trả, không thu COD)'
+                                          ? '${(stop['outboundUnpaidAtReturn'] as num? ?? 0) > 0 ? '- Cước chiều đi chưa thu (100%): ${formatCurrency((stop['outboundUnpaidAtReturn'] as num? ?? 0))}\n' : '✓ Cước chiều đi: Đã thanh toán / đã thu.\n'}- Phí hoàn trả (70%): ${formatCurrency((stop['expressReturnShippingFee'] as num? ?? 0))}\n- Tiền COD: 0 đ (Đơn hoàn trả, không thu COD)'
                                           : '✓ Cước chiều đi & cước hoàn trả (70%) đã được thu đủ.\n- Tiền COD: 0 đ (Đơn hoàn trả)')
                                       : (isPickupStop
                                           ? ((stop['totalToCollect'] as num? ?? 0) > 0
@@ -503,7 +515,7 @@ class StopDetailsDialog extends StatelessWidget {
                               child: Text(
                                 isExpressHandoffStop
                                     ? 'XÁC NHẬN NHẬN BÀN GIAO'
-                                    : isExpressReturnStop
+                                    : isReturnDeliveryStop
                                         ? 'XÁC NHẬN ĐÃ TRẢ NGƯỜI GỬI'
                                         : (isPickupStop ? 'XÁC NHẬN ĐÃ LẤY HÀNG' : 'XÁC NHẬN ĐÃ GIAO HÀNG'),
                                 textAlign: TextAlign.center,
@@ -540,7 +552,9 @@ class StopDetailsDialog extends StatelessWidget {
                                     const Icon(Icons.warning_amber_rounded, size: 16, color: AppColors.error),
                                     const SizedBox(height: 2),
                                     Text(
-                                      isPickupStop ? 'Báo Lấy Thất Bại' : 'Báo Giao Thất Bại',
+                                      isStandardReturnStop
+                                          ? 'Báo Trả Thất Bại'
+                                          : (isPickupStop ? 'Báo Lấy Thất Bại' : 'Báo Giao Thất Bại'),
                                       textAlign: TextAlign.center,
                                       maxLines: 2,
                                       overflow: TextOverflow.ellipsis,

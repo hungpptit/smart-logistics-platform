@@ -119,7 +119,8 @@ export class BaseAgentService {
     }
 
     // 5. Thêm tin nhắn người dùng hiện tại (Multimodal Text + Image nếu có)
-    if (image && typeof image === 'string' && image.startsWith('data:image')) {
+    const hasImage = Boolean(image && typeof image === 'string' && image.startsWith('data:image'));
+    if (hasImage) {
       messages.push({
         role: 'user',
         content: [
@@ -127,7 +128,7 @@ export class BaseAgentService {
           {
             type: 'image_url',
             image_url: {
-              url: image,
+              url: image!,
             },
           },
         ],
@@ -137,14 +138,15 @@ export class BaseAgentService {
     }
 
     // 6. Gọi Model LLM (Lưu ý: Bỏ thuộc tính tools nếu danh sách rỗng để tránh lỗi API)
-    // Dùng 4096 tokens vì model reasoning dùng chung quota cho cả reasoning_content và câu trả lời tiếng Việt
-    const maxTokens = Number(process.env.NVIDIA_MAX_TOKENS) || 4096;
+    // Dùng 4096 tokens cho chat thường; riêng lượt có ảnh giới hạn 1024 tokens & bỏ tools để tránh timeout model Vision
+    const defaultMaxTokens = Number(process.env.NVIDIA_MAX_TOKENS) || 4096;
+    const maxTokens = hasImage ? Math.min(defaultMaxTokens, 1024) : defaultMaxTokens;
     const chatPayload: any = {
       messages,
       temperature: 0.3,
       maxTokens,
     };
-    if (config.tools && config.tools.length > 0) {
+    if (!hasImage && config.tools && config.tools.length > 0) {
       chatPayload.tools = config.tools;
     }
 

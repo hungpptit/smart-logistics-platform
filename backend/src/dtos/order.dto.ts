@@ -209,6 +209,10 @@ export class UpdateOrderStatusDto {
   fileUrl?: string;
 
   @IsOptional()
+  @IsString({ message: 'Mã OTP xác nhận nhận hoàn phải là chuỗi ký tự' })
+  returnOtp?: string;
+
+  @IsOptional()
   @IsNumber({}, { message: 'Vĩ độ xác thực phải là số thực' })
   @Type(() => Number)
   verifiedLatitude?: number;

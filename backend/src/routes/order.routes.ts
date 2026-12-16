@@ -323,6 +323,12 @@ router.put(
 );
 
 router.post(
+  '/:id/standard-return/send-otp',
+  requireRoles(['ADMIN', 'STAFF']),
+  orderController.sendStandardReturnOtp
+);
+
+router.post(
   '/:id/proof-photo',
   requireRoles(['ADMIN', 'STAFF', 'SHIPPER', 'DRIVER']),
   validationMiddleware(UploadProofPhotoDto),

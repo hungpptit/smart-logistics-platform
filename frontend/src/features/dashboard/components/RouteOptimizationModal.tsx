@@ -8,12 +8,30 @@ interface RouteOptimizationModalProps {
   onSuccess: (routesData?: any) => void;
   token: string | null;
   facilityId?: string;
+  assignedFacility?: { id: string; facilityCode: string; facilityName: string } | null;
   facilities?: Array<{ id: string; facilityCode: string; facilityName: string }>;
   isAdmin?: boolean;
   initialRouteType?: 'ALL' | 'PICKUP' | 'DELIVERY';
 }
 
-const getVnHourNow = (): number => new Date(Date.now() + 7 * 60 * 60 * 1000).getUTCHours();
+const getVnNowParts = () => {
+  const vn = new Date(Date.now() + 7 * 60 * 60 * 1000);
+  const vnHour = vn.getUTCHours();
+  const isAfterAfternoon = vnHour >= 18;
+  const isMorningExpired = !isAfterAfternoon && vnHour >= 12;
+  const targetDate = new Date(
+    Date.UTC(vn.getUTCFullYear(), vn.getUTCMonth(), vn.getUTCDate() + (isAfterAfternoon ? 1 : 0))
+  );
+  const dd = String(targetDate.getUTCDate()).padStart(2, '0');
+  const mm = String(targetDate.getUTCMonth() + 1).padStart(2, '0');
+  const yyyy = targetDate.getUTCFullYear();
+  return {
+    vnHour,
+    isAfterAfternoon,
+    isMorningExpired,
+    targetDateLabel: `${dd}/${mm}/${yyyy}`,
+  };
+};
 
 export const RouteOptimizationModal: React.FC<RouteOptimizationModalProps> = ({
   isOpen,
@@ -21,6 +39,7 @@ export const RouteOptimizationModal: React.FC<RouteOptimizationModalProps> = ({
   onSuccess,
   token,
   facilityId = '',
+  assignedFacility = null,
   facilities = [],
   isAdmin = false,
   initialRouteType = 'DELIVERY',
@@ -29,9 +48,11 @@ export const RouteOptimizationModal: React.FC<RouteOptimizationModalProps> = ({
   const [routeType, setRouteType] = useState<'ALL' | 'PICKUP' | 'DELIVERY'>(
     initialRouteType === 'ALL' ? 'DELIVERY' : initialRouteType
   );
-  const [isMorningExpired, setIsMorningExpired] = useState(() => getVnHourNow() >= 12);
+  const [isAfterAfternoon, setIsAfterAfternoon] = useState(() => getVnNowParts().isAfterAfternoon);
+  const [isMorningExpired, setIsMorningExpired] = useState(() => getVnNowParts().isMorningExpired);
+  const [targetShiftDateLabel, setTargetShiftDateLabel] = useState(() => getVnNowParts().targetDateLabel);
   const [pickupShift, setPickupShift] = useState<'MORNING' | 'AFTERNOON'>(() =>
-    getVnHourNow() >= 12 ? 'AFTERNOON' : 'MORNING'
+    getVnNowParts().isMorningExpired ? 'AFTERNOON' : 'MORNING'
   );
   const [populationSize, setPopulationSize] = useState('100');
   const [generations, setGenerations] = useState('200');
@@ -53,22 +74,31 @@ export const RouteOptimizationModal: React.FC<RouteOptimizationModalProps> = ({
   }, [initialRouteType, isOpen]);
 
   React.useEffect(() => {
+    if (!isAdmin) {
+      const staffFacId = facilityId || assignedFacility?.id || '';
+      if (staffFacId) {
+        setSelectedFacilityId(staffFacId);
+      }
+      return;
+    }
     if (facilityId) {
       setSelectedFacilityId(facilityId);
     } else if (facilities.length > 0 && !selectedFacilityId) {
       setSelectedFacilityId(facilities[0].id);
     }
-  }, [facilityId, facilities]);
+  }, [isAdmin, facilityId, assignedFacility?.id, facilities]);
 
   // Reset state when opening
   React.useEffect(() => {
     if (isOpen) {
-      const morningPassed = getVnHourNow() >= 12;
+      const vnParts = getVnNowParts();
       setPreviewResult(null);
       setError(null);
       setExpandedRouteIndex(null);
-      setIsMorningExpired(morningPassed);
-      setPickupShift(morningPassed ? 'AFTERNOON' : 'MORNING');
+      setIsAfterAfternoon(vnParts.isAfterAfternoon);
+      setIsMorningExpired(vnParts.isMorningExpired);
+      setTargetShiftDateLabel(vnParts.targetDateLabel);
+      setPickupShift(vnParts.isMorningExpired ? 'AFTERNOON' : 'MORNING');
     }
   }, [isOpen]);
 
@@ -175,7 +205,11 @@ export const RouteOptimizationModal: React.FC<RouteOptimizationModalProps> = ({
     }
   };
 
-  const selectedFacility = facilities.find(f => f.id === selectedFacilityId);
+  const selectedFacility =
+    facilities.find(f => f.id === selectedFacilityId) ||
+    (assignedFacility && (!selectedFacilityId || assignedFacility.id === selectedFacilityId)
+      ? assignedFacility
+      : undefined);
   const previewRoutes = Array.isArray(previewResult)
     ? previewResult
     : (previewResult?.routes || []);
@@ -221,24 +255,41 @@ export const RouteOptimizationModal: React.FC<RouteOptimizationModalProps> = ({
             </div>
           )}
 
-          {/* 1. Select Facility */}
-          <div className="bg-slate-50 border border-slate-200 rounded-lg p-4 space-y-3">
-            <label className="text-xs font-bold text-slate-700 uppercase tracking-wider flex items-center gap-2">
-              <MapPin size={14} className="text-[#bc0100]" /> 1. Bưu cục / Kho thực hiện AI Gom cụm
-            </label>
-            <select
-              value={selectedFacilityId}
-              onChange={(e) => setSelectedFacilityId(e.target.value)}
-              disabled={!isAdmin && Boolean(facilityId)}
-              className="w-full px-3 py-2 text-xs border border-slate-300 rounded-md bg-white font-semibold text-slate-800 focus:ring-2 focus:ring-[#bc0100] focus:outline-none disabled:bg-slate-100 disabled:text-slate-600 cursor-pointer"
-            >
-              <option value="">-- Chọn Bưu cục điều phối --</option>
-              {facilities.map((f) => (
-                <option key={f.id} value={f.id}>
-                  {f.facilityName} ({f.facilityCode})
-                </option>
-              ))}
-            </select>
+          {/* 1. Facility Section: Admin selects facility; Staff sees fixed assigned facility */}
+          <div className="bg-slate-50 border border-slate-200 rounded-lg p-4 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <label className="text-xs font-bold text-slate-700 uppercase tracking-wider flex items-center gap-2">
+                <MapPin size={14} className="text-[#bc0100]" /> 1. Bưu cục / Kho thực hiện AI Gom cụm
+              </label>
+              {!isAdmin && (
+                <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-slate-200/80 text-slate-700">
+                  Cố định theo tài khoản quản lý
+                </span>
+              )}
+            </div>
+
+            {isAdmin ? (
+              <select
+                value={selectedFacilityId}
+                onChange={(e) => setSelectedFacilityId(e.target.value)}
+                className="w-full px-3 py-2 text-xs border border-slate-300 rounded-md bg-white font-semibold text-slate-800 focus:ring-2 focus:ring-[#bc0100] focus:outline-none cursor-pointer"
+              >
+                <option value="">-- Chọn Bưu cục điều phối --</option>
+                {facilities.map((f) => (
+                  <option key={f.id} value={f.id}>
+                    {f.facilityName} ({f.facilityCode})
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <div className="w-full px-3.5 py-2.5 text-xs border border-slate-200 rounded-md bg-white font-semibold text-slate-800 flex items-center justify-between gap-2">
+                <span>
+                  {selectedFacility
+                    ? `${selectedFacility.facilityName} (${selectedFacility.facilityCode})`
+                    : 'Chưa xác định được bưu cục phụ trách (vui lòng tải lại trang hoặc đăng nhập lại)'}
+                </span>
+              </div>
+            )}
           </div>
 
           {/* 2. Select Route Type (Gom Lấy Hàng, Gom Giao Hàng) */}
@@ -314,10 +365,14 @@ export const RouteOptimizationModal: React.FC<RouteOptimizationModalProps> = ({
               <div className="pt-2 border-t border-slate-200/80 space-y-2">
                 <div className="flex items-center justify-between text-[11px]">
                   <span className="font-bold text-slate-700 uppercase tracking-wider">
-                    Chọn Ca Lấy Hàng Hôm Nay ({new Date().toLocaleDateString('vi-VN')})
+                    {isAfterAfternoon
+                      ? `Chọn Ca Lấy Hàng Ngày Mai (${targetShiftDateLabel})`
+                      : `Chọn Ca Lấy Hàng Hôm Nay (${targetShiftDateLabel})`}
                   </span>
                   <span className="text-[10px] text-slate-500">
-                    Đơn ca khác &amp; ngày mai chưa đưa vào AI
+                    {isAfterAfternoon
+                      ? 'Đã qua 18:00 · Gom đơn ngày mai + đơn miss ca trước'
+                      : 'Đơn ca khác & ngày mai chưa đưa vào AI'}
                   </span>
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -347,7 +402,9 @@ export const RouteOptimizationModal: React.FC<RouteOptimizationModalProps> = ({
                     <p className="text-[10px] font-normal mt-0.5 text-slate-500">
                       {isMorningExpired
                         ? 'Đã qua 12:00 · Đơn sót tự gom bù vào Ca Chiều'
-                        : 'Chỉ gom đơn Ca Sáng hôm nay'}
+                        : isAfterAfternoon
+                          ? 'Gom Ca Sáng ngày mai + đơn miss hôm nay'
+                          : 'Chỉ gom đơn Ca Sáng hôm nay'}
                     </p>
                   </button>
                   <button
@@ -370,7 +427,9 @@ export const RouteOptimizationModal: React.FC<RouteOptimizationModalProps> = ({
                     <p className="text-[10px] font-normal mt-0.5 text-slate-500">
                       {isMorningExpired
                         ? 'Gồm Ca Chiều + đơn miss Ca Sáng (nếu có)'
-                        : 'Tách riêng Ca Chiều (chưa gộp Ca Sáng)'}
+                        : isAfterAfternoon
+                          ? 'Gom Ca Chiều ngày mai (tách riêng Ca Sáng ngày mai)'
+                          : 'Tách riêng Ca Chiều (chưa gộp Ca Sáng)'}
                     </p>
                   </button>
                 </div>

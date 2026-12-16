@@ -846,7 +846,13 @@ class _OrderDetailScreenState extends State<OrderDetailScreen> {
                 final isLast = index == historyList.length - 1;
 
                 final status = history['status'] ?? '';
-                final reason = history['reason'] ?? '';
+                final rawReason = (history['reason'] ?? '').toString();
+                final reason = rawReason
+                    .replaceAll(
+                      RegExp(r'\s*\[(?:Cảnh báo GPS|req):[^\]]*\]', caseSensitive: false),
+                      '',
+                    )
+                    .trim();
                 final date = history['createdAt'] != null
                     ? DateTime.parse(history['createdAt']).toLocal().toString().substring(0, 16)
                     : '';

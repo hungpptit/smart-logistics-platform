@@ -142,7 +142,10 @@ export class ChatController {
         data: result,
       });
     } catch (error: any) {
-      console.error('[ChatController] Lỗi khi xử lý chat khách hàng:', error);
+      console.error(
+        '[ChatController] Lỗi khi xử lý chat khách hàng:',
+        error?.code ? `${error.code}: ${error.message}` : (error?.message || error)
+      );
       res.status(500).json({
         success: false,
         message: 'Đã có lỗi xảy ra trong quá trình xử lý câu trả lời từ AI.',

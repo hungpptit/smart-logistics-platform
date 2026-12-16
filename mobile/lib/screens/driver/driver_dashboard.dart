@@ -1179,6 +1179,12 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
     final orderCode = stop['orderCode'];
     final bool isExpressHandoffStop = stop['isExpressDriverHandoff'] == true;
     final bool isExpressReturnStop = stop['isExpressReturnToSender'] == true;
+    final bool isStandardReturnStop =
+        !isExpressReturnStop &&
+        isExpressReturnAddressSnapshot(
+          (stop['address'] ?? stop['addressSnapshot'])?.toString(),
+        );
+    final bool isReturnDeliveryStop = isExpressReturnStop || isStandardReturnStop;
     if (isExpressHandoffStop) {
       if (_activeRouteId == null || orderCode == null) return;
       final handoffRes = await DriverService.confirmExpressHandoffScan(
@@ -1211,7 +1217,7 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
       return;
     }
 
-    final bool isPickupStop = !isExpressReturnStop &&
+    final bool isPickupStop = !isReturnDeliveryStop &&
         (stop['isPickup'] == true ||
             stop['stopType'] == 'PICKUP' ||
             stop['title']?.toString().toLowerCase().contains('lay hang') == true ||
@@ -1221,12 +1227,14 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
 
     final String nextStatus = isPickupStop
         ? 'PICKED_UP'
-        : (isExpressReturnStop ? 'RETURNED' : 'DELIVERED');
+        : (isReturnDeliveryStop ? 'RETURNED' : 'DELIVERED');
     String reason = isPickupStop
         ? 'Shipper đã xác nhận lấy hàng từ người gửi thành công'
         : (isExpressReturnStop
             ? 'Shipper Hỏa tốc đã hoàn trả kiện hàng tận tay cho Người gửi'
-            : 'Shipper đã hoàn thành giao hàng cho người nhận');
+            : isStandardReturnStop
+                ? 'Shipper đã giao trả hàng hoàn tận tay cho Người gửi'
+                : 'Shipper đã hoàn thành giao hàng cho người nhận');
 
     // Kiểm tra khoảng cách GPS với điểm lấy/giao (ngưỡng 100m) cho luồng Last-Mile
     final bool hasReadyGps = await _ensureFreshGpsBeforeStopCheck();
@@ -1324,9 +1332,9 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
     if (AppFeatureFlags.enableMobileDriverCashCollection &&
         orderCode != null &&
         orderCode.toString().isNotEmpty) {
-      if (isExpressReturnStop) {
+      if (isReturnDeliveryStop) {
         final double expectedReturnCash =
-            (stop['totalExpressReturnToCollect'] as num? ?? 0).toDouble();
+            (stop['totalExpressReturnToCollect'] as num? ?? stop['totalToCollect'] as num? ?? 0).toDouble();
         final double outboundUnpaid =
             (stop['outboundUnpaidAtReturn'] as num? ?? 0).toDouble();
         final double return70 =
@@ -1336,9 +1344,9 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
             context: context,
             barrierDismissible: false,
             builder: (dialogCtx) => AlertDialog(
-              title: const Text(
-                'Thu cước hoàn trả Hỏa tốc',
-                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+              title: Text(
+                isExpressReturnStop ? 'Thu cước hoàn trả Hỏa tốc' : 'Thu cước hoàn trả Người gửi',
+                style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
               ),
               content: Column(
                 mainAxisSize: MainAxisSize.min,
@@ -1349,7 +1357,7 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
                   if (outboundUnpaid > 0)
                     Text('• Cước chiều đi chưa thu (100%): ${_formatCurrency(outboundUnpaid)}'),
                   if (return70 > 0)
-                    Text('• Phí hoàn Hỏa tốc (70%): ${_formatCurrency(return70)}'),
+                    Text('• Phí hoàn trả (70%): ${_formatCurrency(return70)}'),
                   const Divider(height: 16),
                   Text(
                     'Tổng cần thu tiền mặt từ Người gửi: ${_formatCurrency(expectedReturnCash)}',

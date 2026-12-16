@@ -547,20 +547,26 @@ export class CratePackingService {
       const oldTote = scan.toteBag;
       if (!oldTote) continue;
       if (oldTote.status === ToteStatus.SEALED || oldTote.status === ToteStatus.LOADED) {
-        // Strict guard: only standard RETURNING orders that have genuinely left this facility
-        // (either scanned at another warehouse OR dispatched for last-mile delivery and returned)
-        // may bypass historical forward-leg SEALED/LOADED totes (never bypass a RETURN tote itself).
-        if (isReturningPkg && !oldTote.zoneCode.toUpperCase().includes('RETURN')) {
-          const leftFacilityAfterScan = await tx.warehouseScan.findFirst({
-            where: {
-              packageId: pkg.id,
-              facilityId: { not: facilityId },
-              scannedAt: { gt: scan.scannedAt },
-            },
-            select: { id: true },
-          });
-          if (leftFacilityAfterScan) {
-            continue;
+        // Strict guard: only RETURNING orders (excluding RETURN totes) or DELIVERY_FAILED
+        // orders returning from a delivery attempt may bypass historical forward-leg SEALED/LOADED totes.
+        const canBypassForReturning =
+          isReturningPkg && !oldTote.zoneCode.toUpperCase().includes('RETURN');
+        const canBypassForRedelivery =
+          currentOrderStatus === OrderStatus.DELIVERY_FAILED;
+
+        if (canBypassForReturning || canBypassForRedelivery) {
+          if (canBypassForReturning) {
+            const leftFacilityAfterScan = await tx.warehouseScan.findFirst({
+              where: {
+                packageId: pkg.id,
+                facilityId: { not: facilityId },
+                scannedAt: { gt: scan.scannedAt },
+              },
+              select: { id: true },
+            });
+            if (leftFacilityAfterScan) {
+              continue;
+            }
           }
           const attemptedDeliveryAfterScan = await tx.orderStatusHistory.findFirst({
             where: {

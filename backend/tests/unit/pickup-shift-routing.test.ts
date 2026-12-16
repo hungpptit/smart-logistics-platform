@@ -103,7 +103,7 @@ test('filterPickupOrdersForShift pulls READY_FOR_PICKUP early, enforces shift/da
   assert.equal(earlyAfternoonRes.missedMorningCount, 0);
   assert.equal(earlyAfternoonRes.deferredCount, 3);
 
-  // 3. Lúc 14:55 VN (>= 12:00): khóa về AFTERNOON, gom bù c-today-am bị miss, vẫn chặn c-tomorrow-am & c-dropoff
+  // 3. Lúc 14:55 VN (>= 12:00, < 18:00): khóa về AFTERNOON, gom bù c-today-am bị miss, vẫn chặn c-tomorrow-am & c-dropoff
   const lateAfternoonRes = filterPickupOrdersForShift(orders, 'MORNING', nowAfternoon);
   assert.equal(lateAfternoonRes.shift, 'AFTERNOON');
   assert.deepEqual(
@@ -112,6 +112,23 @@ test('filterPickupOrdersForShift pulls READY_FOR_PICKUP early, enforces shift/da
   );
   assert.equal(lateAfternoonRes.missedMorningCount, 1);
   assert.equal(lateAfternoonRes.deferredCount, 2); // c-tomorrow-am, c-dropoff
+
+  // 4. Lúc 23:20 VN (>= 18:00): nhảy sang ngày hôm sau (08/12), mặc định MORNING,
+  //    gom đơn miss các ca trước (c-overdue, c-today-am, c-today-pm) + đơn Ca Sáng ngày mai (c-tomorrow-am),
+  //    vẫn chặn đơn Ca Chiều ngày mai (c-tomorrow-pm) & DROP_OFF
+  const nowNight = new Date('2026-12-07T16:20:00.000Z'); // 23:20 VN ngày 07/12
+  const ordersWithTomorrowPm = [
+    ...orders,
+    { id: 'c-tomorrow-pm', status: OrderStatus.CREATED, pickupType: 'PICKUP', scheduledPickupAt: '2026-12-08T10:00:00.000Z' },
+  ];
+  const nightRes = filterPickupOrdersForShift(ordersWithTomorrowPm, undefined, nowNight);
+  assert.equal(nightRes.todayKey, '2026-12-08');
+  assert.equal(nightRes.shift, 'MORNING');
+  assert.deepEqual(
+    nightRes.matchedOrders.map((o) => o.id),
+    ['c-overdue', 'c-unscheduled', 'c-today-am', 'c-today-pm', 'c-tomorrow-am', 'r-tomorrow-am']
+  );
+  assert.equal(nightRes.deferredCount, 2); // c-dropoff, c-tomorrow-pm
 });
 
 test('resolveNearestPickupSlot returns current/next shift slot in UTC+7', () => {

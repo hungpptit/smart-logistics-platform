@@ -323,7 +323,12 @@ class _OrderRouteChecklistCardState extends State<OrderRouteChecklistCard> {
               ...List.generate(widget.statusHistory.length, (i) {
                 final h = widget.statusHistory[widget.statusHistory.length - 1 - i];
                 final st = h['status']?.toString() ?? '';
-                final rsn = h['reason']?.toString() ?? '';
+                final rsn = (h['reason']?.toString() ?? '')
+                    .replaceAll(
+                      RegExp(r'\s*\[(?:Cảnh báo GPS|req):[^\]]*\]', caseSensitive: false),
+                      '',
+                    )
+                    .trim();
                 final tm = _formatTime(h['createdAt']);
                 return Padding(
                   padding: const EdgeInsets.only(bottom: 10.0, left: 6.0),
