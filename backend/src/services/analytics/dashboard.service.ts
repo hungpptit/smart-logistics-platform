@@ -38,6 +38,7 @@ const ORDER_SELECT = {
     select: {
       finalShippingFee: true,
       finalInsuranceFee: true,
+      feePayer: true,
       expressReturnShippingFee: true,
       expressReturnShippingCollected: true,
       shippingPaymentStatus: true,
@@ -59,13 +60,23 @@ const ORDER_SELECT = {
 
 type DashboardOrder = Prisma.OrderGetPayload<{ select: typeof ORDER_SELECT }>;
 
-const revenueOf = (o: DashboardOrder) => {
-  if (o.status === 'CANCELLED') return 0;
-  const shippingFee = num(o.payment?.finalShippingFee ?? o.estimatedShippingFee);
-  const insuranceFee = num(o.payment?.finalInsuranceFee ?? o.estimatedInsuranceFee);
-  const returnFee = num(o.payment?.expressReturnShippingCollected ?? o.payment?.expressReturnShippingFee);
-  return shippingFee + insuranceFee + returnFee;
+const scopedFeeParts = (o: DashboardOrder, facilityUuid: string | null) => {
+  if (o.status === 'CANCELLED') return { forwardFee: 0, returnFee: 0, total: 0 };
+  const rawForward =
+    num(o.payment?.finalShippingFee ?? o.estimatedShippingFee) +
+    num(o.payment?.finalInsuranceFee ?? o.estimatedInsuranceFee);
+  const rawReturn = num(o.payment?.expressReturnShippingCollected ?? o.payment?.expressReturnShippingFee);
+
+  const forwardOwnerId = o.payment?.feePayer === 'RECEIVER' ? o.destinationFacilityId : o.originFacilityId;
+  const returnOwnerId = o.originFacilityId;
+
+  const forwardFee = !facilityUuid || forwardOwnerId === facilityUuid ? rawForward : 0;
+  const returnFee = !facilityUuid || returnOwnerId === facilityUuid ? rawReturn : 0;
+  return { forwardFee, returnFee, total: forwardFee + returnFee };
 };
+
+const revenueOf = (o: DashboardOrder, facilityUuid: string | null = null) =>
+  scopedFeeParts(o, facilityUuid).total;
 
 const toDeliveryInput = (o: DashboardOrder) => ({
   status: o.status,
@@ -172,6 +183,7 @@ export class DashboardService {
       }),
       prisma.staff.findMany({
         where: {
+          employmentStatus: { not: 'DISABLED' },
           OR: [{ position: 'DRIVER' }, { driverLicenseNumber: { not: null } }, { driverTypes: { some: {} } }],
           ...(facilityUuid ? { assignedFacilityId: facilityUuid } : {}),
         },
@@ -220,8 +232,10 @@ export class DashboardService {
     // ---------------- KPIs ----------------
     const current = computeDeliveryKpis(orders.map(toDeliveryInput));
     const previous = computeDeliveryKpis(previousOrders.map(toDeliveryInput));
-    const revenue = sum(orders.map(revenueOf));
-    const previousRevenue = sum(previousOrders.map(revenueOf));
+    const revenue = sum(orders.map(o => revenueOf(o, facilityUuid)));
+    const previousRevenue = sum(previousOrders.map(o => revenueOf(o, facilityUuid)));
+    const revenueOrderCount = orders.filter(o => o.status !== 'CANCELLED' && revenueOf(o, facilityUuid) > 0).length;
+    const prevRevenueOrderCount = previousOrders.filter(o => o.status !== 'CANCELLED' && revenueOf(o, facilityUuid) > 0).length;
     const cancelled = orders.filter(o => o.status === 'CANCELLED').length;
     const previousCancelled = previousOrders.filter(o => o.status === 'CANCELLED').length;
 
@@ -240,7 +254,7 @@ export class DashboardService {
       const row = trendMap.get(bucketKey(o.createdAt, period.bucket));
       if (row) {
         row.created++;
-        row.revenue += revenueOf(o);
+        row.revenue += revenueOf(o, facilityUuid);
       }
     }
     const countedDelivery = new Set<string>();
@@ -277,7 +291,9 @@ export class DashboardService {
 
     const onlineCutoff = now.getTime() - ONLINE_WINDOW_MS;
     const activeDrivers = driverStaff.filter(d => d.employmentStatus === 'ACTIVE');
-    const onlineDrivers = driverStaff.filter(d => d.location && d.location.recordedAt.getTime() >= onlineCutoff);
+    const onlineDrivers = driverStaff.filter(
+      d => d.employmentStatus === 'ACTIVE' || (d.location && d.location.recordedAt.getTime() >= onlineCutoff)
+    );
 
     const routeStatus = { PLANNED: 0, ASSIGNED: 0, IN_PROGRESS: 0, COMPLETED: 0, CANCELLED: 0 } as Record<string, number>;
     for (const r of routes) routeStatus[r.status] = (routeStatus[r.status] || 0) + 1;
@@ -337,7 +353,7 @@ export class DashboardService {
     for (const o of orders) {
       const s = serviceStats.get(o.serviceId) || { orders: 0, revenue: 0, delivered: 0 };
       s.orders++;
-      s.revenue += revenueOf(o);
+      s.revenue += revenueOf(o, facilityUuid);
       if (DELIVERED_STATUSES.includes(o.status)) s.delivered++;
       serviceStats.set(o.serviceId, s);
     }
@@ -366,7 +382,7 @@ export class DashboardService {
         const key = `${o.originFacilityId}>${o.destinationFacilityId}`;
         const lane = laneStats.get(key) || { from: o.originFacilityId, to: o.destinationFacilityId, orders: 0, delivered: 0, revenue: 0 };
         lane.orders++;
-        lane.revenue += revenueOf(o);
+        lane.revenue += revenueOf(o, facilityUuid);
         if (DELIVERED_STATUSES.includes(o.status)) lane.delivered++;
         laneStats.set(key, lane);
       }
@@ -411,9 +427,12 @@ export class DashboardService {
 
     // ---------------- COD ----------------
     // Đơn đã hủy hoặc đang/đã hoàn trả sẽ không thu hộ COD từ người nhận (trừ khi đã thu trước đó)
+    // COD chỉ tính cho bưu cục đích (nơi tài xế đi giao thu tiền hộ và nộp về bưu cục)
     const NON_COLLECTIBLE_COD_STATUSES = new Set(['CANCELLED', 'RETURNING', 'RETURNED']);
     let codTotal = 0, codCollected = 0, codRemitted = 0, codPending = 0, codOrders = 0;
     for (const o of orders) {
+      const codOwnerId = o.destinationFacilityId ?? o.originFacilityId;
+      if (facilityUuid && codOwnerId !== facilityUuid) continue;
       const p = o.payment;
       const amount = num(p?.finalCodAmount);
       const isAlreadyCollected = p?.codCollectionStatus === 'COLLECTED' || p?.codCollectionStatus === 'REMITTED';
@@ -436,11 +455,7 @@ export class DashboardService {
     for (const o of orders) {
       if (o.status === 'CANCELLED') continue;
       const p = o.payment;
-      const baseShipping = num(p?.finalShippingFee ?? o.estimatedShippingFee);
-      const insurance = num(p?.finalInsuranceFee ?? o.estimatedInsuranceFee);
-      const forwardFee = baseShipping + insurance;
-      const returnFee = num(p?.expressReturnShippingCollected ?? p?.expressReturnShippingFee);
-      const orderTotal = forwardFee + returnFee;
+      const { forwardFee, returnFee, total: orderTotal } = scopedFeeParts(o, facilityUuid);
       if (orderTotal <= 0) continue;
 
       shipOrders++;
@@ -493,10 +508,8 @@ export class DashboardService {
         avgLeadTimeHours: kpi(current.avgLeadTimeHours, previous.avgLeadTimeHours),
         cancelRate: kpi(pct(cancelled, orders.length), pct(previousCancelled, previousOrders.length)),
         avgRevenuePerOrder: kpi(
-          orders.length - cancelled > 0 ? Math.round(revenue / (orders.length - cancelled)) : null,
-          previousOrders.length - previousCancelled > 0
-            ? Math.round(previousRevenue / (previousOrders.length - previousCancelled))
-            : null
+          revenueOrderCount > 0 ? Math.round(revenue / revenueOrderCount) : null,
+          prevRevenueOrderCount > 0 ? Math.round(previousRevenue / prevRevenueOrderCount) : null
         ),
       },
       trend: [...trendMap.values()],
