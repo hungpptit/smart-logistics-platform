@@ -31,6 +31,7 @@ export interface ReadySettlementOrder {
   receiverName: string;
   feePayer: 'SENDER' | 'RECEIVER';
   shippingPaymentStatus: string;
+  shippingCollectionStatus?: string;
   deliveredAt: string;
   grossCodAmount: number | string;
   deductedShippingAmount: number | string;
@@ -70,6 +71,7 @@ export interface ShopSettlementItem {
     id: string;
     feePayer: string;
     shippingPaymentStatus: string;
+    shippingCollectionStatus?: string;
     order?: {
       id: string;
       orderCode: string;

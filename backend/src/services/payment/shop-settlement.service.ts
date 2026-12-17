@@ -464,6 +464,7 @@ export class ShopSettlementService {
         receiverName: entry.payment.order.receiverName,
         feePayer: entry.payment.feePayer,
         shippingPaymentStatus: entry.payment.shippingPaymentStatus,
+        shippingCollectionStatus: entry.payment.shippingCollectionStatus,
         deliveredAt: entry.deliveredAt,
         grossCodAmount: entry.grossCodAmount,
         deductedShippingAmount: entry.deductedShippingAmount,
@@ -864,6 +865,7 @@ export class ShopSettlementService {
                 id: true,
                 feePayer: true,
                 shippingPaymentStatus: true,
+                shippingCollectionStatus: true,
                 order: {
                   select: {
                     id: true,
@@ -950,6 +952,7 @@ export class ShopSettlementService {
         receiverName: o.payment.order.receiverName,
         feePayer: o.payment.feePayer,
         shippingPaymentStatus: o.payment.shippingPaymentStatus,
+        shippingCollectionStatus: o.payment.shippingCollectionStatus,
         deliveredAt: o.deliveredAt,
         grossCodAmount: o.grossCodAmount,
         deductedShippingAmount: o.deductedShippingAmount,

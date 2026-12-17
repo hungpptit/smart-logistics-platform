@@ -1,4 +1,4 @@
-import { FeePayer, PaymentStatus, Prisma } from '@prisma/client';
+import { CodCollectionStatus, FeePayer, PaymentStatus, Prisma } from '@prisma/client';
 
 /**
  * Chuẩn hóa tên tiếng Việt (bỏ dấu, viết hoa, gom khoảng trắng) để so khớp chủ tài khoản ngân hàng.
@@ -38,6 +38,7 @@ export interface OrderShopSettlementInput {
   actualCodCollected?: Prisma.Decimal | number | string | null;
   feePayer: FeePayer;
   shippingPaymentStatus: PaymentStatus;
+  shippingCollectionStatus?: CodCollectionStatus | string | null;
   finalShippingFee: Prisma.Decimal | number | string;
   finalInsuranceFee: Prisma.Decimal | number | string;
 }
@@ -49,8 +50,8 @@ export interface OrderShopSettlementAmounts {
 }
 
 /**
- * Tính tiền COD thu hộ, cước bị khấu trừ (chỉ trừ nếu SENDER & chưa PAID), và thực nhận của 1 đơn hàng.
- * Không bao giờ trừ trùng cước đối với đơn PREPAID / ON_PICKUP đã thanh toán hoặc đơn RECEIVER trả phí.
+ * Tính tiền COD thu hộ, cước bị khấu trừ (chỉ trừ nếu SENDER chưa thanh toán và tài xế chưa thu tiền mặt), và thực nhận của 1 đơn hàng.
+ * Không bao giờ trừ trùng cước đối với đơn PREPAID đã trả online, đơn ON_PICKUP đã thu tiền mặt từ Shop (COLLECTED/REMITTED), hoặc đơn RECEIVER trả phí.
  */
 export function computeOrderShopSettlementAmounts(
   input: OrderShopSettlementInput
@@ -58,8 +59,13 @@ export function computeOrderShopSettlementAmounts(
   const rawCod = new Prisma.Decimal(input.actualCodCollected ?? input.finalCodAmount ?? 0);
   const grossCodAmount = rawCod.gt(0) ? rawCod : new Prisma.Decimal(0);
 
+  const isShippingSettledOrCollected =
+    input.shippingPaymentStatus === PaymentStatus.PAID ||
+    input.shippingCollectionStatus === CodCollectionStatus.COLLECTED ||
+    input.shippingCollectionStatus === CodCollectionStatus.REMITTED;
+
   const shouldDeductShipping =
-    input.feePayer === FeePayer.SENDER && input.shippingPaymentStatus !== PaymentStatus.PAID;
+    input.feePayer === FeePayer.SENDER && !isShippingSettledOrCollected;
 
   const deductedShippingAmount = shouldDeductShipping
     ? Prisma.Decimal.max(

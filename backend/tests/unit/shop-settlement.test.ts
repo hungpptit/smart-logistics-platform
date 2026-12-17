@@ -69,6 +69,32 @@ test('computeOrderShopSettlementAmounts never double-deducts PREPAID/PAID shippi
   assert.equal(unpaidSender.deductedShippingAmount.toNumber(), 31000);
   assert.equal(unpaidSender.netAmount.toNumber(), 169000);
 
+  // SENDER + ON_PICKUP đã thu tiền mặt từ Shop (COLLECTED nhưng tài xế lấy chưa nộp về kho) -> trừ 0đ
+  const collectedOnPickup = computeOrderShopSettlementAmounts({
+    finalCodAmount: 2000000,
+    actualCodCollected: 2000000,
+    feePayer: FeePayer.SENDER,
+    shippingPaymentStatus: PaymentStatus.UNPAID,
+    shippingCollectionStatus: CodCollectionStatus.COLLECTED,
+    finalShippingFee: 115000,
+    finalInsuranceFee: 10000,
+  });
+  assert.equal(collectedOnPickup.deductedShippingAmount.toNumber(), 0);
+  assert.equal(collectedOnPickup.netAmount.toNumber(), 2000000);
+
+  // SENDER + đã nộp cước về kho (REMITTED) -> trừ 0đ
+  const remittedShipping = computeOrderShopSettlementAmounts({
+    finalCodAmount: 800000,
+    actualCodCollected: 800000,
+    feePayer: FeePayer.SENDER,
+    shippingPaymentStatus: PaymentStatus.UNPAID,
+    shippingCollectionStatus: CodCollectionStatus.REMITTED,
+    finalShippingFee: 45000,
+    finalInsuranceFee: 0,
+  });
+  assert.equal(remittedShipping.deductedShippingAmount.toNumber(), 0);
+  assert.equal(remittedShipping.netAmount.toNumber(), 800000);
+
   // RECEIVER -> trừ 0đ
   const receiverPays = computeOrderShopSettlementAmounts({
     finalCodAmount: 150000,

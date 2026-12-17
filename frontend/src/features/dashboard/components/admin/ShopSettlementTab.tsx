@@ -516,7 +516,13 @@ export const ShopSettlementTab: React.FC = () => {
                                   {formatVietnamDateTime(ord.deliveredAt)}
                                 </td>
                                 <td className="py-2 px-2">
-                                  {ord.feePayer} • {ord.shippingPaymentStatus}
+                                  {ord.feePayer} •{' '}
+                                  {ord.shippingPaymentStatus === 'PAID' ||
+                                  ord.shippingCollectionStatus === 'REMITTED'
+                                    ? 'PAID'
+                                    : ord.shippingCollectionStatus === 'COLLECTED'
+                                      ? 'ĐÃ THU TIỀN MẶT'
+                                      : ord.shippingPaymentStatus}
                                 </td>
                                 <td className="py-2 px-2 font-semibold">{formatVND(ord.grossCodAmount)}</td>
                                 <td className="py-2 px-2 text-amber-700 font-semibold">
