@@ -493,7 +493,7 @@ async function main() {
   // Province to Region Mapping (Official 34 Post-Merger Provinces)
   const provinceRegionMap: Record<string, number> = {
     // Vùng 1: Trung du và miền núi phía Bắc
-    '14': 1, '15': 1, '19': 1, '20': 1, '22': 1, '24': 1, '25': 1, '11': 1, '12': 1, '04': 1,
+    '04': 1, '08': 1, '11': 1, '12': 1, '14': 1, '15': 1, '19': 1, '20': 1, '22': 1, '24': 1, '25': 1,
     // Vùng 2: Đồng bằng sông Hồng
     '01': 2, '31': 2, '33': 2, '37': 2,
     // Vùng 3: Bắc Trung Bộ
@@ -578,6 +578,7 @@ async function main() {
     const realProvAddressMap: Record<string, { address: string; lat: number; lng: number }> = {
       '01': { address: 'Số 1 Phố Hàng Bài, Phường Tràng Tiền, Quận Hoàn Kiếm, TP. Hà Nội', lat: 21.0285, lng: 105.8542 },
       '04': { address: 'Số 12 Đường Bằng Giang, Phường Hợp Giang, TP. Cao Bằng, Tỉnh Cao Bằng', lat: 22.6657, lng: 106.2573 },
+      '08': { address: 'Số 10 Đường 17 Tháng 8, Phường Minh Xuân, TP. Tuyên Quang, Tỉnh Tuyên Quang', lat: 21.8233, lng: 105.2142 },
       '11': { address: 'Số 88 Đường Võ Nguyên Giáp, Phường Mường Thanh, TP. Điện Biên Phủ, Tỉnh Điện Biên', lat: 21.3853, lng: 103.0182 },
       '12': { address: 'Số 15 Đường Trần Phú, Phường Tân Phong, TP. Lai Châu, Tỉnh Lai Châu', lat: 22.3965, lng: 103.4589 },
       '14': { address: 'Số 45 Đường Tô Hiệu, Phường Tô Hiệu, TP. Sơn La, Tỉnh Sơn La', lat: 21.3283, lng: 103.9142 },

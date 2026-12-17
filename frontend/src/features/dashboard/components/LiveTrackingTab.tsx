@@ -1775,7 +1775,8 @@ export const LiveTrackingTab: React.FC = () => {
           fetchRoutes();
         }}
         token={token}
-        facilityId={facilityFilter || userAssignedFacilityId || undefined}
+        facilityId={isAdmin ? (facilityFilter || undefined) : (userAssignedFacilityId || facilityFilter || undefined)}
+        assignedFacility={user?.staffProfile?.assignedFacility || null}
         facilities={facilities}
         isAdmin={isAdmin}
       />

@@ -1,3 +1,4 @@
+import { randomBytes } from 'crypto';
 import { prisma } from '../config/prisma';
 import { CreateShipmentDto, UpdateShipmentStatusDto } from '../dtos/shipment.dto';
 import { BadRequestException, NotFoundException, ForbiddenException } from '../middlewares/error.middleware';
@@ -5,7 +6,8 @@ import { Prisma, ShipmentStatus, TrackingEventType, OrderStatus, RouteStatus, Ro
 import { TRACKING_EVENT_CONFIG } from '../constants/tracking.constant';
 import { SHIPMENT_TO_TRACKING_EVENT_MAP, SHIPMENT_TO_ORDER_SYNC_MAP } from '../constants/status.constant';
 import { getTrackingGateway } from '../gateways/tracking.gateway';
-import { resolveOrderFacilityPipeline } from './routing/facility_pipeline.helper';
+import { resolveOrderNextFacilityId } from './routing/facility_pipeline.helper';
+import { isStandardReturningOrder } from './returns/standard-return.util';
 import { cratePackingService, EffectiveToteLoad, withDbRetry } from './warehouse/crate-packing.service';
 import { extractShortToteCode } from './warehouse/packing.engine';
 import {
@@ -21,6 +23,57 @@ import { evaluateTruckLoad, validateAddToteToTruck } from './warehouse/truck-loa
 import { warehouseConfigService, WarehouseRuntimeConfig } from './warehouse/warehouse-config.service';
 import { formatWarehouseErrorMessage, WarehouseMessages } from './warehouse/warehouse-messages';
 import { evaluateShipmentScanGuard } from './warehouse/shipment-scan-guard.util';
+
+const TERMINAL_ORDER_STATUSES: ReadonlySet<OrderStatus> = new Set([
+  OrderStatus.COMPLETED,
+  OrderStatus.RETURNED,
+  OrderStatus.CANCELLED,
+]);
+
+function resolveSyncedShipmentOrderStatus(
+  order: { status?: OrderStatus | null; service?: { serviceCode?: string | null } | null } | null | undefined,
+  mappedStatus: OrderStatus,
+  facName: string,
+  shipmentCode: string,
+  direction: 'OUTBOUND' | 'INBOUND'
+): { nextOrderStatus: OrderStatus; isTerminal: boolean; reason: string } {
+  const currentStatus = order?.status ?? null;
+  if (currentStatus && TERMINAL_ORDER_STATUSES.has(currentStatus)) {
+    return {
+      nextOrderStatus: currentStatus,
+      isTerminal: true,
+      reason:
+        direction === 'OUTBOUND'
+          ? `Chuyến xe ${shipmentCode} rời ${facName} (giữ nguyên trạng thái kết thúc ${currentStatus})`
+          : `Chuyến xe ${shipmentCode} nhập ${facName} (giữ nguyên trạng thái kết thúc ${currentStatus})`,
+    };
+  }
+
+  const isReturningPkg = isStandardReturningOrder({
+    status: currentStatus,
+    serviceCode: order?.service?.serviceCode,
+  });
+
+  if (isReturningPkg) {
+    return {
+      nextOrderStatus: OrderStatus.RETURNING,
+      isTerminal: false,
+      reason:
+        direction === 'OUTBOUND'
+          ? `Đơn chuyển hoàn đã xuất kho rời ${facName} (Chuyến xe ${shipmentCode})`
+          : `Đơn chuyển hoàn đã nhập kho tại ${facName}`,
+    };
+  }
+
+  return {
+    nextOrderStatus: mappedStatus,
+    isTerminal: false,
+    reason:
+      direction === 'OUTBOUND'
+        ? `Đã xuất kho trung chuyển từ ${facName} (Chuyến xe ${shipmentCode})`
+        : `Đã nhập kho thành công tại ${facName}`,
+  };
+}
 
 export interface ShipmentLoadSummary {
   shipmentId: string;
@@ -117,8 +170,7 @@ export class ShipmentService {
     }
 
     // 3. Generate unique shipmentCode
-    const count = await prisma.shipment.count();
-    const shipmentCode = `SHP-${Date.now().toString().slice(-4)}${String(count + 1).padStart(6, '0')}`;
+    const shipmentCode = `SHP-${Date.now().toString().slice(-6)}${randomBytes(3).toString('hex').toUpperCase()}`;
 
     // 4. Create Shipment in Transaction
     return await prisma.$transaction(async (tx) => {
@@ -631,9 +683,134 @@ export class ShipmentService {
     return result;
   }
 
+  private async resolveToteRoutingDestination(
+    tx: Prisma.TransactionClient | typeof prisma,
+    tote: {
+      id: string;
+      zoneCode: string;
+      facilityId?: string | null;
+      destinationFacilityId?: string | null;
+    },
+    originFacContext?: {
+      facilityTypeCode?: string | null;
+      provinceCode?: string | null;
+      parentFacilityId?: string | null;
+    }
+  ): Promise<{
+    isLocalOnly: boolean;
+    isMixed: boolean;
+    nextFacilityId: string | null;
+  }> {
+    if ((tote.zoneCode || '').toUpperCase().includes('LOCAL')) {
+      return { isLocalOnly: true, isMixed: false, nextFacilityId: null };
+    }
+
+    let facType = originFacContext?.facilityTypeCode ?? null;
+    let facProv = originFacContext?.provinceCode ?? null;
+    let facParentId = originFacContext?.parentFacilityId ?? null;
+
+    if (!facType && tote.facilityId) {
+      const originFac = await tx.facility.findUnique({
+        where: { id: tote.facilityId },
+        include: { facilityType: true },
+      });
+      facType = originFac?.facilityType?.typeCode ?? null;
+      facProv = originFac?.provinceCode ?? null;
+      facParentId = originFac?.parentFacilityId ?? null;
+    }
+
+    const scans = await tx.warehouseScan.findMany({
+      where: { toteBagId: tote.id, packageId: { not: null } },
+      select: {
+        package: {
+          select: {
+            id: true,
+            orderId: true,
+          },
+        },
+      },
+    });
+
+    const uniqueOrderIds = Array.from(
+      new Set(scans.map((s) => s.package?.orderId).filter((id): id is string => Boolean(id)))
+    );
+
+    if (uniqueOrderIds.length === 0) {
+      return {
+        isLocalOnly: false,
+        isMixed: false,
+        nextFacilityId: tote.destinationFacilityId ?? null,
+      };
+    }
+
+    const orders = await tx.order.findMany({
+      where: { id: { in: uniqueOrderIds } },
+      include: {
+        service: { select: { serviceCode: true } },
+        destinationFacility: {
+          include: {
+            address: true,
+            facilityType: true,
+            parentFacility: { include: { facilityType: true, parentFacility: true } },
+          },
+        },
+        originFacility: {
+          include: {
+            address: true,
+            facilityType: true,
+            parentFacility: { include: { facilityType: true, parentFacility: true } },
+          },
+        },
+        pickupAddress: {
+          include: { wardRelation: { include: { province: { include: { administrativeRegion: true } } } } },
+        },
+        deliveryAddress: {
+          include: { wardRelation: { include: { province: { include: { administrativeRegion: true } } } } },
+        },
+      },
+    });
+
+    const destIds = new Set<string>();
+    let hasLocalPkg = false;
+
+    for (const ord of orders) {
+      const res = await resolveOrderNextFacilityId(ord, tote.facilityId, {
+        zoneCode: tote.zoneCode,
+        facilityTypeCode: facType,
+        facilityProvinceCode: facProv,
+        parentFacilityId: facParentId,
+      });
+      if (res.isLocalDelivery) {
+        hasLocalPkg = true;
+      } else if (res.nextFacilityId) {
+        destIds.add(res.nextFacilityId);
+      }
+    }
+
+    if (destIds.size > 1 || (hasLocalPkg && destIds.size > 0)) {
+      return { isLocalOnly: false, isMixed: true, nextFacilityId: null };
+    }
+
+    if (hasLocalPkg && destIds.size === 0) {
+      return { isLocalOnly: true, isMixed: false, nextFacilityId: null };
+    }
+
+    const pkgDestId = destIds.size === 1 ? Array.from(destIds)[0] : null;
+    if (tote.destinationFacilityId && pkgDestId && tote.destinationFacilityId !== pkgDestId) {
+      return { isLocalOnly: false, isMixed: true, nextFacilityId: null };
+    }
+
+    return {
+      isLocalOnly: false,
+      isMixed: false,
+      nextFacilityId: tote.destinationFacilityId ?? pkgDestId ?? null,
+    };
+  }
+
   /**
    * Shared guard (C2) for ALL paths loading a tote onto a truck:
    * - Locks ToteBag row (FOR UPDATE) & verifies status === SEALED
+   * - Enforces destination homogeneity inside tote & alignment with shipment.destinationFacilityId
    * - Computes effective tote load (goods + tare) & outer physical volume (m³)
    * - Enforces refrigeration, <=100% weight, and <=100% outer volume via validateAddToteToTruck
    */
@@ -643,6 +820,9 @@ export class ShipmentService {
       tote: {
         id: string;
         toteCode: string;
+        zoneCode: string;
+        facilityId?: string | null;
+        destinationFacilityId?: string | null;
         storageType: any;
         status: ToteStatus;
         innerLengthCm: any;
@@ -660,17 +840,34 @@ export class ShipmentService {
       currentlyLoadedTotes: TruckToteInput[];
       runtimeConfig: WarehouseRuntimeConfig;
       availableVehicles: CandidateVehicleInput[];
+      expectedDestinationFacilityId?: string | null;
+      preResolvedDestinationId?: string | null;
     }
   ): Promise<{
     allowed: boolean;
-    blockReasonCode?: TruckBlockReasonCode | 'TOTE_ALREADY_LOADED' | 'TOTE_NOT_SEALED';
+    blockReasonCode?:
+      | TruckBlockReasonCode
+      | 'TOTE_ALREADY_LOADED'
+      | 'TOTE_NOT_SEALED'
+      | 'TOTE_LOCAL_NOT_FOR_LINEHAUL'
+      | 'TOTE_MIXED_DESTINATION'
+      | 'TOTE_DESTINATION_MISMATCH';
     blockMessage?: string;
     blockDetails?: string;
     incomingEff: EffectiveToteLoad;
     incomingToteInput: TruckToteInput;
     evaluation: TruckLoadEvaluation;
+    resolvedDestinationFacilityId?: string | null;
   }> {
-    const { tote, vehicleInput, currentlyLoadedTotes, runtimeConfig, availableVehicles } = params;
+    const {
+      tote,
+      vehicleInput,
+      currentlyLoadedTotes,
+      runtimeConfig,
+      availableVehicles,
+      expectedDestinationFacilityId,
+      preResolvedDestinationId,
+    } = params;
     const shortCode = extractShortToteCode(tote.toteCode);
 
     const lockedTotes = await tx.$queryRaw<Array<{ id: string; status: string }>>`
@@ -730,6 +927,98 @@ export class ShipmentService {
       };
     }
 
+    // Destination homogeneity & linehaul-vs-LOCAL guard
+    let resolvedDestId = preResolvedDestinationId ?? tote.destinationFacilityId ?? null;
+    if (!resolvedDestId || (tote.zoneCode || '').toUpperCase().includes('LOCAL')) {
+      const routingCheck = await this.resolveToteRoutingDestination(tx, tote);
+      if (routingCheck.isLocalOnly || (!routingCheck.isMixed && !routingCheck.nextFacilityId)) {
+        const evalCurrent = evaluateTruckLoad(
+          vehicleInput,
+          currentlyLoadedTotes,
+          runtimeConfig.truckLoadConfig,
+          availableVehicles
+        );
+        const formatted = formatWarehouseErrorMessage('TOTE_LOCAL_NOT_FOR_LINEHAUL', { shortCode });
+        return {
+          allowed: false,
+          blockReasonCode: 'TOTE_LOCAL_NOT_FOR_LINEHAUL',
+          blockMessage: formatted.message,
+          blockDetails: formatted.details,
+          incomingEff,
+          incomingToteInput,
+          evaluation: evalCurrent,
+        };
+      }
+      if (routingCheck.isMixed) {
+        const evalCurrent = evaluateTruckLoad(
+          vehicleInput,
+          currentlyLoadedTotes,
+          runtimeConfig.truckLoadConfig,
+          availableVehicles
+        );
+        const formatted = formatWarehouseErrorMessage('TOTE_MIXED_DESTINATION', { shortCode });
+        return {
+          allowed: false,
+          blockReasonCode: 'TOTE_MIXED_DESTINATION',
+          blockMessage: formatted.message,
+          blockDetails: formatted.details,
+          incomingEff,
+          incomingToteInput,
+          evaluation: evalCurrent,
+        };
+      }
+      resolvedDestId = routingCheck.nextFacilityId;
+    } else if (!preResolvedDestinationId) {
+      // Even when ToteBag.destinationFacilityId is set, verify no legacy mixed-destination scan slipped in
+      const routingCheck = await this.resolveToteRoutingDestination(tx, tote);
+      if (routingCheck.isMixed) {
+        const evalCurrent = evaluateTruckLoad(
+          vehicleInput,
+          currentlyLoadedTotes,
+          runtimeConfig.truckLoadConfig,
+          availableVehicles
+        );
+        const formatted = formatWarehouseErrorMessage('TOTE_MIXED_DESTINATION', { shortCode });
+        return {
+          allowed: false,
+          blockReasonCode: 'TOTE_MIXED_DESTINATION',
+          blockMessage: formatted.message,
+          blockDetails: formatted.details,
+          incomingEff,
+          incomingToteInput,
+          evaluation: evalCurrent,
+        };
+      }
+    }
+
+    if (expectedDestinationFacilityId && resolvedDestId && resolvedDestId !== expectedDestinationFacilityId) {
+      const evalCurrent = evaluateTruckLoad(
+        vehicleInput,
+        currentlyLoadedTotes,
+        runtimeConfig.truckLoadConfig,
+        availableVehicles
+      );
+      const facs = await tx.facility.findMany({
+        where: { id: { in: [resolvedDestId, expectedDestinationFacilityId] } },
+        select: { id: true, facilityName: true },
+      });
+      const facMap = new Map(facs.map((f) => [f.id, f.facilityName]));
+      const formatted = formatWarehouseErrorMessage('TOTE_DESTINATION_MISMATCH', {
+        shortCode,
+        toteDestName: facMap.get(resolvedDestId),
+        shipmentDestName: facMap.get(expectedDestinationFacilityId),
+      });
+      return {
+        allowed: false,
+        blockReasonCode: 'TOTE_DESTINATION_MISMATCH',
+        blockMessage: formatted.message,
+        blockDetails: formatted.details,
+        incomingEff,
+        incomingToteInput,
+        evaluation: evalCurrent,
+      };
+    }
+
     const truckCheck = validateAddToteToTruck(
       vehicleInput,
       currentlyLoadedTotes,
@@ -756,6 +1045,7 @@ export class ShipmentService {
       incomingEff,
       incomingToteInput,
       evaluation: truckCheck.evaluation,
+      resolvedDestinationFacilityId: resolvedDestId,
     };
   }
 
@@ -813,10 +1103,24 @@ export class ShipmentService {
           data: { currentFacilityId: null, currentZoneId: null },
         });
         if (item.orderId) {
-          await tx.order.update({
+          const ord = await tx.order.findUnique({
             where: { id: item.orderId },
-            data: { status: OrderStatus.IN_TRANSIT },
+            select: {
+              status: true,
+              service: { select: { serviceCode: true } },
+            },
           });
+          const isTerminal = Boolean(ord?.status && TERMINAL_ORDER_STATUSES.has(ord.status));
+          const isReturningPkg = isStandardReturningOrder({
+            status: ord?.status,
+            serviceCode: ord?.service?.serviceCode,
+          });
+          if (!isTerminal && !isReturningPkg) {
+            await tx.order.update({
+              where: { id: item.orderId },
+              data: { status: OrderStatus.IN_TRANSIT },
+            });
+          }
         }
       }
     }
@@ -1020,7 +1324,17 @@ export class ShipmentService {
       const shipmentPackages = await tx.shipmentPackage.findMany({
         where: { shipmentId: shipment.id },
         include: {
-          package: true,
+          package: {
+            include: {
+              order: {
+                select: {
+                  id: true,
+                  status: true,
+                  service: { select: { serviceCode: true } },
+                },
+              },
+            },
+          },
         },
       });
 
@@ -1041,6 +1355,7 @@ export class ShipmentService {
       }
 
       // 3. Update all packages parent Order status based on shipment transitions (using Centralized Sync Map)
+      let inboundReceivingZone: { zoneCode: string; zoneName: string } | null = null;
       const orderSyncMeta = SHIPMENT_TO_ORDER_SYNC_MAP[dto.status];
       if (orderSyncMeta) {
         const reason = orderSyncMeta.getReason(shipment.shipmentCode, dto.notes);
@@ -1055,13 +1370,14 @@ export class ShipmentService {
           if (dto.status === 'IN_TRANSIT') {
             // 🚚 NGHIỆP VỤ XUẤT KHO TRUNG CHUYỂN (GATE OUT):
             // Hàng hóa rời kho lên xe tải -> currentFacilityId = null, lý do xuất kho
-            const outReason = `Đã xuất kho trung chuyển từ ${facName} (Chuyến xe ${shipment.shipmentCode})`;
-
             for (const sp of shipmentPackages) {
-              await tx.order.update({
-                where: { id: sp.package.orderId },
-                data: { status: orderSyncMeta.orderStatus },
-              });
+              const syncResolution = resolveSyncedShipmentOrderStatus(
+                sp.package.order,
+                orderSyncMeta.orderStatus,
+                facName,
+                shipment.shipmentCode,
+                'OUTBOUND'
+              );
 
               await tx.package.update({
                 where: { id: sp.package.id },
@@ -1071,14 +1387,21 @@ export class ShipmentService {
                 },
               });
 
-              await tx.orderStatusHistory.create({
-                data: {
-                  orderId: sp.package.orderId,
-                  status: orderSyncMeta.orderStatus,
-                  changedByUserId: userId,
-                  reason: outReason,
-                },
-              });
+              if (!syncResolution.isTerminal) {
+                await tx.order.update({
+                  where: { id: sp.package.orderId },
+                  data: { status: syncResolution.nextOrderStatus },
+                });
+
+                await tx.orderStatusHistory.create({
+                  data: {
+                    orderId: sp.package.orderId,
+                    status: syncResolution.nextOrderStatus,
+                    changedByUserId: userId,
+                    reason: syncResolution.reason,
+                  },
+                });
+              }
             }
           } else {
             // 🏢 NGHIỆP VỤ NHẬP KHO TIẾP NHẬN (GATE IN / AT_HUB):
@@ -1088,6 +1411,12 @@ export class ShipmentService {
                 zoneType: 'RECEIVING',
               },
             });
+            if (receivingZone) {
+              inboundReceivingZone = {
+                zoneCode: receivingZone.zoneCode,
+                zoneName: receivingZone.zoneName,
+              };
+            }
 
             // Không tự tạo sọt kiểu cũ (TOTE-<FAC>-<ZONE>-001) khi quét nhập kho chuyến xe trung chuyển.
             // Các kiện nhập kho được ghi nhận ở WarehouseScan (toteBagId = null) và cập nhật vị trí receivingZone.
@@ -1110,17 +1439,24 @@ export class ShipmentService {
               });
             }
 
-            const inboundReason = `Đã nhập kho thành công tại ${facName}`;
-
             for (const sp of shipmentPackages) {
               const alreadySortedAtTargetFacility =
                 sp.package.currentFacilityId === targetFacilityId &&
                 Boolean(sp.package.currentZoneId);
+              const syncResolution = resolveSyncedShipmentOrderStatus(
+                sp.package.order,
+                orderSyncMeta.orderStatus,
+                facName,
+                shipment.shipmentCode,
+                'INBOUND'
+              );
 
-              await tx.order.update({
-                where: { id: sp.package.orderId },
-                data: { status: orderSyncMeta.orderStatus },
-              });
+              if (!syncResolution.isTerminal) {
+                await tx.order.update({
+                  where: { id: sp.package.orderId },
+                  data: { status: syncResolution.nextOrderStatus },
+                });
+              }
 
               await tx.package.update({
                 where: { id: sp.package.id },
@@ -1136,6 +1472,7 @@ export class ShipmentService {
                 where: {
                   facilityId: targetFacilityId,
                   packageId: sp.package.id,
+                  shipmentId: shipment.id,
                 },
               });
 
@@ -1151,13 +1488,13 @@ export class ShipmentService {
                 });
               }
 
-              if (!alreadySortedAtTargetFacility) {
+              if (!alreadySortedAtTargetFacility && !syncResolution.isTerminal) {
                 await tx.orderStatusHistory.create({
                   data: {
                     orderId: sp.package.orderId,
-                    status: orderSyncMeta.orderStatus,
+                    status: syncResolution.nextOrderStatus,
                     changedByUserId: userId,
-                    reason: inboundReason,
+                    reason: syncResolution.reason,
                   },
                 });
               }
@@ -1211,10 +1548,22 @@ export class ShipmentService {
             });
 
             // Nếu kho đang quét là trạm ghé trung chuyển (hoặc có sọt SEALED chờ bốc tại kho),
-            // tự động nạp các sọt SEALED qua CÙNG 1 guard (assertToteCanBeLoaded + applyToteLoad).
+            // chỉ tự động nạp các sọt SEALED CÙNG ĐIỂM ĐẾN với chuyến xe (bỏ qua LOCAL và sọt khác hướng).
             // Sọt bị chặn (FROZEN lên xe thường, vượt tải, vượt thể tích) -> BỎ QUA + ghi warnings/audit, KHÔNG làm fail cả chuyến.
             const localSealedTotes = await tx.toteBag.findMany({
-              where: { facilityId: targetFacilityId, status: 'SEALED' },
+              where: {
+                facilityId: targetFacilityId,
+                status: 'SEALED',
+                NOT: { zoneCode: { contains: 'LOCAL' } },
+                ...(shipment.destinationFacilityId
+                  ? {
+                      OR: [
+                        { destinationFacilityId: shipment.destinationFacilityId },
+                        { destinationFacilityId: null },
+                      ],
+                    }
+                  : {}),
+              },
               include: { warehouseScans: { include: { package: true } } },
               orderBy: { createdAt: 'asc' },
             });
@@ -1258,10 +1607,18 @@ export class ShipmentService {
                   currentlyLoadedTotes: cumulativeLoadedTotes,
                   runtimeConfig,
                   availableVehicles: availableVehiclesForAutoLoad,
+                  expectedDestinationFacilityId: shipment.destinationFacilityId ?? null,
                 });
 
                 if (!check.allowed) {
                   const reasonCode = check.blockReasonCode || 'TRUCK_LOAD_BLOCKED';
+                  // Sọt thuộc hướng/tuyến khác hoặc giao nội phường chỉ đơn giản là không thuộc chuyến này -> bỏ qua êm, không cảnh báo nhầm
+                  if (
+                    reasonCode === 'TOTE_DESTINATION_MISMATCH' ||
+                    reasonCode === 'TOTE_LOCAL_NOT_FOR_LINEHAUL'
+                  ) {
+                    continue;
+                  }
                   const msg = WarehouseMessages.autoLoadSkippedSingle(
                     check.incomingEff.shortCode,
                     reasonCode
@@ -1382,10 +1739,21 @@ export class ShipmentService {
       }
 
       // 4. Dynamic Mid-Route Consolidation Check (< 80% Truck Utilization for 6-Region Network)
+      // Chỉ xét chèn trạm ghé trung gian lúc xe mới bắt đầu xuất bến từ kho gốc (chưa phải đang tiếp tục từ trạm trung gian).
       let consolidatedAdded = false;
       let intermediateFacilityName = '';
 
-      if (dto.status === 'IN_TRANSIT' && shipment.routeId && shipment.originFacilityId && shipment.destinationFacilityId) {
+      const isInitialOriginDispatchForMidRoute =
+        (!targetFacilityId || targetFacilityId === shipment.originFacilityId) &&
+        (shipment.status === ShipmentStatus.CREATED || shipment.status === ShipmentStatus.ASSIGNED);
+
+      if (
+        dto.status === 'IN_TRANSIT' &&
+        isInitialOriginDispatchForMidRoute &&
+        shipment.routeId &&
+        shipment.originFacilityId &&
+        shipment.destinationFacilityId
+      ) {
         const originFac = await tx.facility.findUnique({
           where: { id: shipment.originFacilityId },
           include: { facilityType: true },
@@ -1501,6 +1869,7 @@ export class ShipmentService {
         requiresUnderloadConfirm: false as const,
         consolidatedAdded,
         intermediateFacilityName,
+        ...(inboundReceivingZone ? { inboundZone: inboundReceivingZone } : {}),
         ...(finalLoadSummary
           ? {
               loadSummary: finalLoadSummary,
@@ -1635,6 +2004,11 @@ export class ShipmentService {
                 },
               },
             },
+            service: {
+              select: {
+                serviceCode: true,
+              },
+            },
           },
         },
       },
@@ -1690,9 +2064,19 @@ export class ShipmentService {
 
     // =========================================================================
     // THUẬT TOÁN PHÂN GIẢI ĐIỂM ĐẾN TRUNG CHUYỂN LINH HOẠT THEO 4 KỊCH BẢN (3-2-1-1-2-3)
-    // Pipeline tự động tính chuỗi kho [Cấp 3 -> Cấp 2 -> Cấp 1 -> Cấp 1 -> Cấp 2 -> Cấp 3]
+    // Kiểm tra đồng nhất chặng kế tiếp của TẤT CẢ các đơn trong sọt (kể cả chiều RETURNING)
     // =========================================================================
-    let targetDestFacilityId: string | null = null;
+    if ((tote.zoneCode || '').toUpperCase().includes('LOCAL')) {
+      const formatted = formatWarehouseErrorMessage('TOTE_LOCAL_NOT_FOR_LINEHAUL', {
+        shortCode: shortToteCode,
+      });
+      throw new BadRequestException(
+        formatted.message,
+        [],
+        'TOTE_LOCAL_NOT_FOR_LINEHAUL',
+        formatted.details
+      );
+    }
 
     const originFacIdForRouting = tote.facilityId || staff?.assignedFacilityId;
     const originFac = originFacIdForRouting
@@ -1702,89 +2086,105 @@ export class ShipmentService {
         })
       : null;
 
-    const samplePkg = packages[0];
-    const sampleOrder = samplePkg?.order;
+    const uniqueOrdersMap = new Map<string, NonNullable<(typeof packages)[number]['order']>>();
+    for (const pkg of packages) {
+      if (pkg.order && !uniqueOrdersMap.has(pkg.order.id)) {
+        uniqueOrdersMap.set(pkg.order.id, pkg.order);
+      }
+    }
 
-    if (sampleOrder && originFac) {
-      const {
-        validPipeline,
-        wsOrigin,
-        hubOrigin,
-        scOrigin,
-        wsDest,
-        hubDest,
-        scDest,
-        senderProvCode,
-        receiverProvCode,
-      } = await resolveOrderFacilityPipeline(sampleOrder);
+    const resolvedDestIds = new Set<string>();
+    let hasLocalPkg = false;
+    let hasReturningOrder = false;
+    let hasForwardOrder = false;
+    for (const ord of uniqueOrdersMap.values()) {
+      if (TERMINAL_ORDER_STATUSES.has(ord.status)) {
+        throw new BadRequestException(
+          `Sọt ${shortToteCode} chứa đơn ${ord.orderCode} đã ở trạng thái kết thúc (${ord.status}), không thể bốc lên xe.`,
+          [],
+          'TRUCK_LOAD_BLOCKED'
+        );
+      }
 
-      // 5. Tìm vị trí của Kho hiện tại (originFac) trong Pipeline để xác định trạm tiếp theo theo chiều tịnh tiến (Forward progression):
-      let currentIdx = -1;
-      const matchingIndices: number[] = [];
-      validPipeline.forEach((node, idx) => {
-        if (node.id === originFac.id) matchingIndices.push(idx);
+      const ordIsReturning = isStandardReturningOrder({
+        status: ord.status,
+        serviceCode: ord.service?.serviceCode,
       });
-
-      if (matchingIndices.length === 1) {
-        currentIdx = matchingIndices[0];
-      } else if (matchingIndices.length > 1) {
-        currentIdx = matchingIndices[0];
+      if (ordIsReturning) {
+        hasReturningOrder = true;
       } else {
-        const originType = originFac.facilityType?.typeCode;
-        if (originType === 'WARD_STATION' || originType === 'LAST_MILE_STATION' || originType === 'MICRO_HUB') {
-          currentIdx = validPipeline.findIndex(p => p.id === wsOrigin?.id);
-        } else if (originType === 'PROVINCIAL_HUB') {
-          currentIdx = (senderProvCode === originFac.provinceCode)
-            ? validPipeline.findIndex(p => p.id === hubOrigin?.id)
-            : validPipeline.findIndex(p => p.id === hubDest?.id);
-        } else if (originType === 'SORTING_CENTER') {
-          currentIdx = (receiverProvCode === originFac.provinceCode || originFac.facilityCode?.includes('NORTH'))
-            ? validPipeline.findIndex(p => p.id === scDest?.id)
-            : validPipeline.findIndex(p => p.id === scOrigin?.id);
-        }
+        hasForwardOrder = true;
       }
 
-      if (currentIdx !== -1 && currentIdx < validPipeline.length - 1) {
-        targetDestFacilityId = validPipeline[currentIdx + 1].id;
-      } else if (currentIdx === validPipeline.length - 1) {
-        targetDestFacilityId = validPipeline[currentIdx].id;
-      }
-    }
-
-    // Fallback: Nếu vẫn chưa có targetDestFacilityId
-    if (!targetDestFacilityId && originFac?.parentFacilityId) {
-      targetDestFacilityId = originFac.parentFacilityId;
-    }
-
-    if (!targetDestFacilityId && originFacIdForRouting) {
-      const otherFacs = await prisma.facility.findMany({
-        where: {
-          id: { not: originFacIdForRouting },
-          operatingStatus: 'ACTIVE',
-          addressId: { not: null },
-        },
-        include: { address: true },
+      const res = await resolveOrderNextFacilityId(ord, originFacIdForRouting, {
+        zoneCode: tote.zoneCode,
+        facilityTypeCode: originFac?.facilityType?.typeCode,
+        facilityProvinceCode: originFac?.provinceCode,
+        parentFacilityId: originFac?.parentFacilityId,
       });
-
-      if (originFac?.address?.latitude && originFac?.address?.longitude) {
-        let minDistance = Infinity;
-        let closestFacId: string | null = null;
-        const oLat = Number(originFac.address.latitude);
-        const oLng = Number(originFac.address.longitude);
-
-        for (const f of otherFacs) {
-          if (f.address?.latitude && f.address?.longitude) {
-            const fLat = Number(f.address.latitude);
-            const fLng = Number(f.address.longitude);
-            const dist = (fLat - oLat) * (fLat - oLat) + (fLng - oLng) * (fLng - oLng);
-            if (dist < minDistance) {
-              minDistance = dist;
-              closestFacId = f.id;
-            }
-          }
-        }
-        targetDestFacilityId = closestFacId;
+      if (res.isLocalDelivery) {
+        hasLocalPkg = true;
+      } else if (res.nextFacilityId) {
+        resolvedDestIds.add(res.nextFacilityId);
       }
+    }
+
+    if (hasReturningOrder && hasForwardOrder) {
+      throw new BadRequestException(
+        `Sọt ${shortToteCode} đang chứa lẫn đơn chiều giao và đơn chuyển hoàn. Vui lòng mở sọt phân loại lại trước khi bốc xe.`,
+        [],
+        'TOTE_MIXED_DESTINATION'
+      );
+    }
+
+    if (resolvedDestIds.size > 1 || (hasLocalPkg && resolvedDestIds.size > 0)) {
+      const formatted = formatWarehouseErrorMessage('TOTE_MIXED_DESTINATION', {
+        shortCode: shortToteCode,
+      });
+      throw new BadRequestException(
+        formatted.message,
+        [],
+        'TOTE_MIXED_DESTINATION',
+        formatted.details
+      );
+    }
+
+    if (hasLocalPkg && resolvedDestIds.size === 0) {
+      const formatted = formatWarehouseErrorMessage('TOTE_LOCAL_NOT_FOR_LINEHAUL', {
+        shortCode: shortToteCode,
+      });
+      throw new BadRequestException(
+        formatted.message,
+        [],
+        'TOTE_LOCAL_NOT_FOR_LINEHAUL',
+        formatted.details
+      );
+    }
+
+    const pkgDestId = resolvedDestIds.size === 1 ? Array.from(resolvedDestIds)[0] : null;
+    if (tote.destinationFacilityId && pkgDestId && tote.destinationFacilityId !== pkgDestId) {
+      const formatted = formatWarehouseErrorMessage('TOTE_MIXED_DESTINATION', {
+        shortCode: shortToteCode,
+      });
+      throw new BadRequestException(
+        formatted.message,
+        [],
+        'TOTE_MIXED_DESTINATION',
+        formatted.details
+      );
+    }
+
+    const targetDestFacilityId: string | null = tote.destinationFacilityId ?? pkgDestId ?? null;
+    if (!targetDestFacilityId) {
+      const formatted = formatWarehouseErrorMessage('TRUCK_LOAD_BLOCKED', {
+        shortCode: shortToteCode,
+      });
+      throw new BadRequestException(
+        'Không xác định được kho đích cho sọt hàng này.',
+        [],
+        'TRUCK_LOAD_BLOCKED',
+        formatted.details
+      );
     }
 
     const runtimeConfig = await warehouseConfigService.getRuntimeConfig();
@@ -1875,6 +2275,8 @@ export class ShipmentService {
             currentlyLoadedTotes: currentlyLoadedToteInputs,
             runtimeConfig,
             availableVehicles,
+            expectedDestinationFacilityId: shipment?.destinationFacilityId ?? null,
+            preResolvedDestinationId: targetDestFacilityId,
           });
           const incomingEff = truckCheck.incomingEff;
 
@@ -1891,8 +2293,7 @@ export class ShipmentService {
           }
 
           if (!shipment) {
-            const count = await tx.shipment.count();
-            const shipmentCode = `SHP-LH-${Date.now().toString().slice(-4)}${String(count + 1).padStart(4, '0')}`;
+            const shipmentCode = `SHP-LH-${Date.now().toString().slice(-6)}${randomBytes(3).toString('hex').toUpperCase()}`;
             shipment = await tx.shipment.create({
               data: {
                 shipmentCode,
@@ -1907,7 +2308,8 @@ export class ShipmentService {
             if (shipment.status === ShipmentStatus.CREATED) {
               updateData.status = ShipmentStatus.ASSIGNED;
             }
-            if (targetDestFacilityId && shipment.destinationFacilityId !== targetDestFacilityId) {
+            // Chỉ gán destinationFacilityId nếu chuyến xe chưa có điểm đến; tuyệt đối không ghi đè tuyến đã chốt
+            if (targetDestFacilityId && !shipment.destinationFacilityId) {
               updateData.destinationFacilityId = targetDestFacilityId;
             }
             if (Object.keys(updateData).length > 0) {
@@ -1920,7 +2322,7 @@ export class ShipmentService {
 
       // Create or update assigned Route for Linehaul Transfer Driver
       const originFacId = tote.facilityId || staff?.assignedFacilityId || shipment.originFacilityId;
-      const destFacId = targetDestFacilityId || shipment.destinationFacilityId;
+      const destFacId = shipment.destinationFacilityId || targetDestFacilityId;
 
       const originFac = originFacId
         ? await tx.facility.findUnique({ where: { id: originFacId }, include: { address: true } })
@@ -1954,7 +2356,7 @@ export class ShipmentService {
         : null;
 
       if (!route) {
-        const routeCode = `RT-LH-${Date.now().toString().slice(-4)}${Math.floor(1000 + Math.random() * 9000)}`;
+        const routeCode = `RT-LH-${Date.now().toString().slice(-6)}${randomBytes(3).toString('hex').toUpperCase()}`;
         route = await tx.route.create({
           data: {
             routeCode,
@@ -1978,7 +2380,7 @@ export class ShipmentService {
           where: { id: route.id },
           data: {
             driverVehicleAssignmentId: dva?.id || route.driverVehicleAssignmentId,
-            endFacilityId: destFacId || route.endFacilityId,
+            endFacilityId: route.endFacilityId || destFacId,
             plannedDistanceKm,
             plannedDurationMin,
           },
@@ -2035,9 +2437,9 @@ export class ShipmentService {
           data: { totalStops: 2 },
         });
       } else {
-        // Update destination stop sequence 2 if destFac changed
+        // Chỉ điền facilityId cho trạm cuối nếu chưa có, không ghi đè điểm đến đã chốt
         const lastStop = existingStops[existingStops.length - 1];
-        if (lastStop && destFac && lastStop.facilityId !== destFac.id) {
+        if (lastStop && destFac && !lastStop.facilityId) {
           await tx.routeStop.update({
             where: { id: lastStop.id },
             data: {
@@ -2151,6 +2553,355 @@ export class ShipmentService {
         suggestedLoadingOrder: evalRes.loadingOrder,
       };
     }),
+      3
+    );
+
+    try {
+      getTrackingGateway()?.broadcastRoutesUpdated();
+    } catch (_) { }
+
+    return result;
+  }
+
+  /**
+   * Unload a Tote Bag from an un-dispatched Linehaul Shipment (CREATED or ASSIGNED).
+   * Isolates mistake recovery (e.g. accidentally scanning the wrong destination tote first):
+   * - Reverts ToteBag.status from LOADED -> SEALED
+   * - Clears WarehouseScan.shipmentId = null for this tote on this shipment
+   * - Removes ShipmentPackage links for packages in this tote on this shipment
+   * - If 0 totes remain on a self-created SHP-LH-* shipment, cancels the empty Shipment & Route
+   *   so the next loadToteIntoShipment scan creates a clean shipment/route for the right destination.
+   */
+  public async unloadToteFromShipment(
+    actorUserId: string,
+    toteCode: string,
+    shipmentIdOrCode?: string
+  ) {
+    const cleanToteCode = (toteCode || '').trim();
+    if (!cleanToteCode) {
+      const formatted = formatWarehouseErrorMessage('TOTE_NOT_FOUND', { rawCode: '' });
+      throw new NotFoundException(formatted.message, 'TOTE_NOT_FOUND', formatted.details);
+    }
+
+    const tote = await prisma.toteBag.findUnique({
+      where: { toteCode: cleanToteCode },
+    });
+
+    if (!tote) {
+      const formatted = formatWarehouseErrorMessage('TOTE_NOT_FOUND', { rawCode: cleanToteCode });
+      throw new NotFoundException(formatted.message, 'TOTE_NOT_FOUND', formatted.details);
+    }
+
+    const shortToteCode = extractShortToteCode(cleanToteCode);
+
+    if (tote.status !== ToteStatus.LOADED) {
+      const formatted = formatWarehouseErrorMessage('TOTE_NOT_LOADED_ON_SHIPMENT', {
+        shortCode: shortToteCode,
+      });
+      throw new BadRequestException(
+        formatted.message,
+        [],
+        'TOTE_NOT_LOADED_ON_SHIPMENT',
+        formatted.details
+      );
+    }
+
+    const attachedScan = await prisma.warehouseScan.findFirst({
+      where: {
+        toteBagId: tote.id,
+        shipmentId: { not: null },
+      },
+      include: {
+        shipment: {
+          include: {
+            route: {
+              include: {
+                driverVehicleAssignment: {
+                  include: { vehicle: true },
+                },
+              },
+            },
+          },
+        },
+      },
+      orderBy: { scannedAt: 'desc' },
+    });
+
+    const targetShipment = attachedScan?.shipment;
+    if (!targetShipment) {
+      const formatted = formatWarehouseErrorMessage('TOTE_NOT_LOADED_ON_SHIPMENT', {
+        shortCode: shortToteCode,
+      });
+      throw new BadRequestException(
+        formatted.message,
+        [],
+        'TOTE_NOT_LOADED_ON_SHIPMENT',
+        formatted.details
+      );
+    }
+
+    const cleanTargetRef = (shipmentIdOrCode || '').trim();
+    if (cleanTargetRef) {
+      const matchesTarget =
+        targetShipment.id === cleanTargetRef ||
+        targetShipment.shipmentCode === cleanTargetRef ||
+        targetShipment.routeId === cleanTargetRef ||
+        targetShipment.route?.routeCode === cleanTargetRef;
+      if (!matchesTarget) {
+        const formatted = formatWarehouseErrorMessage('TOTE_NOT_LOADED_ON_SHIPMENT', {
+          shortCode: shortToteCode,
+        });
+        throw new BadRequestException(
+          formatted.message,
+          [],
+          'TOTE_NOT_LOADED_ON_SHIPMENT',
+          formatted.details
+        );
+      }
+    }
+
+    if (
+      targetShipment.status !== ShipmentStatus.CREATED &&
+      targetShipment.status !== ShipmentStatus.ASSIGNED
+    ) {
+      const formatted = formatWarehouseErrorMessage('UNLOAD_BLOCKED_AFTER_DISPATCH', {
+        shortCode: shortToteCode,
+        shipmentCode: targetShipment.shipmentCode,
+      });
+      throw new BadRequestException(
+        formatted.message,
+        [],
+        'UNLOAD_BLOCKED_AFTER_DISPATCH',
+        formatted.details
+      );
+    }
+
+    const [actorUser, actorStaff, managedFacility] = await Promise.all([
+      prisma.user.findUnique({
+        where: { id: actorUserId },
+        select: {
+          id: true,
+          role: { select: { roleCode: true } },
+        },
+      }),
+      prisma.staff.findUnique({
+        where: { userId: actorUserId },
+        include: {
+          driverTypes: true,
+        },
+      }),
+      prisma.facility.findFirst({
+        where: { managerUserId: actorUserId },
+        select: { id: true },
+      }),
+    ]);
+
+    const roleUpper = String(actorUser?.role?.roleCode || '').toUpperCase();
+    const isAdmin = roleUpper === 'ADMIN';
+    let isAuthorized = isAdmin;
+
+    if (!isAuthorized && actorStaff) {
+      const driverTypesList = actorStaff.driverTypes?.map((dt) => dt.driverType) || [];
+      const isLinehaulDriver =
+        driverTypesList.includes('LINEHAUL_TRANSFER' as any) &&
+        actorStaff.driverLicenseClass !== 'A1' &&
+        actorStaff.driverLicenseClass !== 'A2';
+
+      if (roleUpper === 'DRIVER' || roleUpper === 'SHIPPER') {
+        const shipmentVehicleId = targetShipment.route?.driverVehicleAssignment?.vehicleId;
+        const actorAssignments = await prisma.driverVehicleAssignment.findMany({
+          where: { driverId: actorStaff.id, isActive: true },
+          select: { vehicleId: true },
+        });
+        const actorVehicleIds = new Set(actorAssignments.map((a) => a.vehicleId));
+        const matchesShipmentCreator = targetShipment.createdBy === actorUserId;
+        const matchesShipmentVehicle = Boolean(
+          shipmentVehicleId && actorVehicleIds.has(shipmentVehicleId)
+        );
+        isAuthorized = isLinehaulDriver && (matchesShipmentCreator || matchesShipmentVehicle);
+      } else if (roleUpper === 'STAFF') {
+        const staffFacilityId = actorStaff.assignedFacilityId || managedFacility?.id || null;
+        isAuthorized =
+          !targetShipment.originFacilityId ||
+          (Boolean(staffFacilityId) && staffFacilityId === targetShipment.originFacilityId);
+      }
+    } else if (!isAuthorized && managedFacility?.id) {
+      isAuthorized =
+        !targetShipment.originFacilityId ||
+        managedFacility.id === targetShipment.originFacilityId;
+    }
+
+    if (!isAuthorized) {
+      const formatted = formatWarehouseErrorMessage('UNLOAD_UNAUTHORIZED', {
+        shortCode: shortToteCode,
+      });
+      throw new ForbiddenException(formatted.message, 'UNLOAD_UNAUTHORIZED');
+    }
+
+    const runtimeConfig = await warehouseConfigService.getRuntimeConfig();
+    const lockVehicleId = targetShipment.route?.driverVehicleAssignment?.vehicleId ?? null;
+
+    const result = await withDbRetry(
+      () =>
+        prisma.$transaction(async (tx) => {
+          await this.acquireTruckLoadLock(tx, lockVehicleId, targetShipment.createdBy);
+
+          const lockedShipments = await tx.$queryRaw<Array<{ id: string; status: string }>>`
+            SELECT id, status::text FROM "shipments" WHERE id = ${targetShipment.id}::uuid FOR UPDATE
+          `;
+          const lockedShipmentStatus = lockedShipments[0]?.status as ShipmentStatus | undefined;
+
+          if (
+            lockedShipmentStatus !== ShipmentStatus.CREATED &&
+            lockedShipmentStatus !== ShipmentStatus.ASSIGNED
+          ) {
+            const formatted = formatWarehouseErrorMessage('UNLOAD_BLOCKED_AFTER_DISPATCH', {
+              shortCode: shortToteCode,
+              shipmentCode: targetShipment.shipmentCode,
+            });
+            throw new BadRequestException(
+              formatted.message,
+              [],
+              'UNLOAD_BLOCKED_AFTER_DISPATCH',
+              formatted.details
+            );
+          }
+
+          const lockedTotes = await tx.$queryRaw<Array<{ id: string; status: string }>>`
+            SELECT id, status::text FROM "tote_bags" WHERE id = ${tote.id}::uuid FOR UPDATE
+          `;
+          if (lockedTotes[0]?.status !== ToteStatus.LOADED) {
+            const formatted = formatWarehouseErrorMessage('TOTE_NOT_LOADED_ON_SHIPMENT', {
+              shortCode: shortToteCode,
+            });
+            throw new BadRequestException(
+              formatted.message,
+              [],
+              'TOTE_NOT_LOADED_ON_SHIPMENT',
+              formatted.details
+            );
+          }
+
+          const toteScansOnShipment = await tx.warehouseScan.findMany({
+            where: {
+              toteBagId: tote.id,
+              shipmentId: targetShipment.id,
+            },
+            select: { id: true, packageId: true },
+          });
+
+          if (toteScansOnShipment.length === 0) {
+            const formatted = formatWarehouseErrorMessage('TOTE_NOT_LOADED_ON_SHIPMENT', {
+              shortCode: shortToteCode,
+            });
+            throw new BadRequestException(
+              formatted.message,
+              [],
+              'TOTE_NOT_LOADED_ON_SHIPMENT',
+              formatted.details
+            );
+          }
+
+          const packageIdsToDetach = Array.from(
+            new Set(
+              toteScansOnShipment
+                .map((s) => s.packageId)
+                .filter((id): id is string => Boolean(id))
+            )
+          );
+
+          await tx.toteBag.update({
+            where: { id: tote.id },
+            data: { status: ToteStatus.SEALED },
+          });
+
+          await tx.warehouseScan.updateMany({
+            where: {
+              toteBagId: tote.id,
+              shipmentId: targetShipment.id,
+            },
+            data: { shipmentId: null },
+          });
+
+          if (packageIdsToDetach.length > 0) {
+            await tx.shipmentPackage.deleteMany({
+              where: {
+                shipmentId: targetShipment.id,
+                packageId: { in: packageIdsToDetach },
+              },
+            });
+          }
+
+          const remainingScans = await tx.warehouseScan.findMany({
+            where: {
+              shipmentId: targetShipment.id,
+              toteBagId: { not: null },
+            },
+            select: { toteBagId: true },
+          });
+          const remainingToteCount = new Set(
+            remainingScans.map((s) => s.toteBagId).filter((id): id is string => Boolean(id))
+          ).size;
+
+          const shouldCancelEmptyLinehaul =
+            remainingToteCount === 0 && targetShipment.shipmentCode.startsWith('SHP-LH-');
+
+          if (shouldCancelEmptyLinehaul) {
+            await tx.shipment.update({
+              where: { id: targetShipment.id },
+              data: {
+                status: ShipmentStatus.CANCELLED,
+                updatedBy: actorUserId,
+              },
+            });
+
+            if (targetShipment.routeId) {
+              await tx.route.update({
+                where: { id: targetShipment.routeId },
+                data: { status: RouteStatus.CANCELLED },
+              });
+            }
+
+            await tx.shipmentTransfer.deleteMany({
+              where: {
+                shipmentId: targetShipment.id,
+                status: TransferStatus.PENDING,
+              },
+            });
+
+            return {
+              shipmentId: targetShipment.id,
+              shipmentCode: targetShipment.shipmentCode,
+              routeId: targetShipment.routeId,
+              routeCode: targetShipment.route?.routeCode ?? null,
+              toteCode: cleanToteCode,
+              shortCode: shortToteCode,
+              remainingToteCount: 0,
+              shipmentCancelled: true,
+              message: WarehouseMessages.unloadToteSuccess(shortToteCode, 0, true),
+              loadSummary: null,
+            };
+          }
+
+          const loadSummary = await this.getShipmentLoadSummary(
+            targetShipment.id,
+            tx,
+            runtimeConfig
+          );
+
+          return {
+            shipmentId: targetShipment.id,
+            shipmentCode: targetShipment.shipmentCode,
+            routeId: targetShipment.routeId,
+            routeCode: targetShipment.route?.routeCode ?? null,
+            toteCode: cleanToteCode,
+            shortCode: shortToteCode,
+            remainingToteCount,
+            shipmentCancelled: false,
+            message: WarehouseMessages.unloadToteSuccess(shortToteCode, remainingToteCount, false),
+            loadSummary,
+          };
+        }),
       3
     );
 

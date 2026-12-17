@@ -1,4 +1,5 @@
 import { Order } from '@prisma/client';
+import { fetchGoongJson, getGoongApiKeys } from '../../utils/goong-key-pool.util';
 
 export const URBAN_ROAD_TORTUOSITY_FACTOR = 1.76; // Hệ số uốn lượn đường phố đô thị TP.HCM (đo từ Goong Maps)
 export const URBAN_AVG_SPEED_KMH = 11; // Vận tốc xe máy trung bình nội đô tính cả dừng đèn đỏ & giao lộ
@@ -218,9 +219,8 @@ export class VRPService {
       return { distanceMatrix, durationMatrix, matrixSource: 'haversine' };
     }
 
-    // 1. Primary: Try Goong Maps Distance Matrix API if GOONG_API_KEY is available
-    const GOONG_API_KEY = process.env.GOONG_API_KEY;
-    if (GOONG_API_KEY) {
+    // 1. Primary: Try Goong Maps Distance Matrix API if any GOONG_API_KEY is available
+    if (getGoongApiKeys().length > 0) {
       try {
         const CHUNK_SIZE = 10;
         const chunks: { start: number; locs: Location[] }[] = [];
@@ -233,21 +233,16 @@ export class VRPService {
           const originsStr = originChunk.locs.map((l) => `${l.lat},${l.lng}`).join('|');
           for (const destChunk of chunks) {
             const destsStr = destChunk.locs.map((l) => `${l.lat},${l.lng}`).join('|');
-            const url = `https://rsapi.goong.io/DistanceMatrix?origins=${encodeURIComponent(originsStr)}&destinations=${encodeURIComponent(destsStr)}&vehicle=bike&api_key=${GOONG_API_KEY}`;
 
             promises.push(
               (async () => {
-                let res: Response | null = null;
-                for (let attempt = 0; attempt < 3; attempt++) {
-                  res = await fetch(url, { signal: AbortSignal.timeout(6000) });
-                  if (res.status === 429 && attempt < 2) {
-                    await new Promise((r) => setTimeout(r, 250 * (attempt + 1)));
-                    continue;
-                  }
-                  break;
-                }
-                if (!res || !res.ok) throw new Error(`Goong API HTTP error: ${res?.status}`);
-                const data = (await res.json()) as any;
+                const goongRes = await fetchGoongJson(
+                  (apiKey) =>
+                    `https://rsapi.goong.io/DistanceMatrix?origins=${encodeURIComponent(originsStr)}&destinations=${encodeURIComponent(destsStr)}&vehicle=bike&api_key=${apiKey}`,
+                  { timeoutMs: 6000 }
+                );
+                if (!goongRes.ok) throw new Error(`Goong API error: ${goongRes.error || goongRes.status}`);
+                const data = goongRes.data;
                 if (!data || !data.rows || data.rows.length !== originChunk.locs.length) {
                   throw new Error('Goong API: rows count mismatch');
                 }

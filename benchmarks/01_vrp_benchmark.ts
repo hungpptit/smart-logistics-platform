@@ -55,12 +55,20 @@ async function runSingleScale(
   const baseStartTime = new Date('2026-12-11T01:00:00.000Z');
   const orders = generateSyntheticHcmcOrders(scale.orders, 20261211 + runSeedOffset, baseStartTime);
 
-  const originalGoongKey = process.env.GOONG_API_KEY;
+  const savedGoongKeys: Record<string, string | undefined> = {
+    GOONG_API_KEY: process.env.GOONG_API_KEY,
+    GOONG_API_KEY_1: process.env.GOONG_API_KEY_1,
+    GOONG_API_KEY_2: process.env.GOONG_API_KEY_2,
+    GOONG_API_KEY_3: process.env.GOONG_API_KEY_3,
+  };
   const originalFetch = globalThis.fetch;
 
   if (!liveMatrix) {
     // Co lap offline Haversine chuan khi khong bat --live-matrix (tranh goi mang/rate-limit Goong/OSRM)
     delete process.env.GOONG_API_KEY;
+    delete process.env.GOONG_API_KEY_1;
+    delete process.env.GOONG_API_KEY_2;
+    delete process.env.GOONG_API_KEY_3;
     globalThis.fetch = (async () => {
       throw new Error('Offline benchmark mode: skipping external OSRM HTTP call');
     }) as typeof fetch;
@@ -145,7 +153,9 @@ async function runSingleScale(
       distanceReductionPct: Math.round(distanceReductionPct * 100) / 100,
     };
   } finally {
-    if (originalGoongKey !== undefined) process.env.GOONG_API_KEY = originalGoongKey;
+    for (const [k, v] of Object.entries(savedGoongKeys)) {
+      if (v !== undefined) process.env[k] = v;
+    }
     globalThis.fetch = originalFetch;
   }
 }

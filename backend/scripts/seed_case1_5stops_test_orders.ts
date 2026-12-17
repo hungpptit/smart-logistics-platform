@@ -15,7 +15,7 @@ const prisma = new PrismaClient();
 
 /**
  * Case 1B: 5 đơn hàng tại 5 địa chỉ LẤY HÀNG và 5 địa chỉ GIAO HÀNG khác nhau,
- * điểm gửi và điểm nhận ĐỀU thuộc Bưu cục cấp 3 Tăng Nhơn Phú (`FAC-TD-TANGNHONPHU`).
+ * điểm gửi và điểm nhận ĐỀU thuộc Bưu cục cấp 3 Tăng Nhơn Phú (`FAC-W-26842`).
  * Tọa độ đã được kiểm định & kéo tim đường Goong tại Phường Tăng Nhơn Phú A & B.
  */
 async function seedCase1FiveStopsTestOrders() {
@@ -48,11 +48,11 @@ async function seedCase1FiveStopsTestOrders() {
     })) || (await prisma.service.findFirst());
 
   const tangNhonPhuFac = await prisma.facility.findUnique({
-    where: { facilityCode: 'FAC-TD-TANGNHONPHU' },
+    where: { facilityCode: 'FAC-W-26842' },
   });
 
   if (!tangNhonPhuFac) {
-    throw new Error('Không tìm thấy Bưu cục Tăng Nhơn Phú (FAC-TD-TANGNHONPHU)!');
+    throw new Error('Không tìm thấy Bưu cục Tăng Nhơn Phú (FAC-W-26842)!');
   }
 
   // 5 đơn tại 5 điểm lấy hàng khác nhau & 5 điểm giao khác nhau đều trong P. Tăng Nhơn Phú A & B
@@ -261,7 +261,7 @@ async function seedCase1FiveStopsTestOrders() {
         {
           orderId: order.id,
           status: OrderStatus.READY_FOR_PICKUP,
-          reason: 'Đang chờ Shipper Bưu cục Tăng Nhơn Phú (FAC-TD-TANGNHONPHU) đến lấy hàng',
+          reason: 'Đang chờ Shipper Bưu cục Tăng Nhơn Phú (FAC-W-26842) đến lấy hàng',
           createdAt: new Date(baseTime.getTime() - 1000 * 60 * 10),
         },
       ],
@@ -273,9 +273,9 @@ async function seedCase1FiveStopsTestOrders() {
   }
 
   console.log(
-    '\n✅ Đã nạp thành công 5 đơn hàng (5 điểm lấy / 5 điểm giao nội bộ Bưu cục Tăng Nhơn Phú - FAC-TD-TANGNHONPHU)!'
+    '\n✅ Đã nạp thành công 5 đơn hàng (5 điểm lấy / 5 điểm giao nội bộ Bưu cục Tăng Nhơn Phú - FAC-W-26842)!'
   );
-  console.log('👉 Đăng nhập Kho Web: stf_tangnhonphu_1 / SlpTest@2026 | Shipper App: shp_tangnhonphu_1 / SlpTest@2026');
+  console.log('👉 Đăng nhập Kho Web: stf_w_26842 / SlpTest@2026 | Shipper App: shp_w_26842_1 / SlpTest@2026');
 }
 
 seedCase1FiveStopsTestOrders()

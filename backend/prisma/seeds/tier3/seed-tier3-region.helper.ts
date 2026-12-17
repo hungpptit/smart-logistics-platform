@@ -1,4 +1,6 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import bcrypt from 'bcryptjs';
 import {
   DriverEmploymentStatus,
@@ -120,7 +122,12 @@ export async function seedTier3ByRegion(regionId: number): Promise<void> {
       continue;
     }
 
-    const addressRows: Array<{
+    const wardCoordsPath = path.resolve(__dirname, 'ward_coordinates.json');
+  const wardCoordsMap: Record<string, { lat: number; lng: number }> = fs.existsSync(wardCoordsPath)
+    ? JSON.parse(fs.readFileSync(wardCoordsPath, 'utf-8'))
+    : {};
+
+  const addressRows: Array<{
       id: string;
       addressLine1: string;
       wardCode: string;
@@ -205,10 +212,15 @@ export async function seedTier3ByRegion(regionId: number): Promise<void> {
         );
       }
 
+      const cachedCoord = wardCoordsMap[ward.code];
       const baseLat = parentHub.address?.latitude ?? 10.78;
       const baseLng = parentHub.address?.longitude ?? 106.7;
-      const lat = Number((baseLat + deterministicOffset(ward.code + 'lat', 0.08)).toFixed(6));
-      const lng = Number((baseLng + deterministicOffset(ward.code + 'lng', 0.08)).toFixed(6));
+      const lat = cachedCoord
+        ? cachedCoord.lat
+        : Number((baseLat + deterministicOffset(ward.code + 'lat', 0.08)).toFixed(6));
+      const lng = cachedCoord
+        ? cachedCoord.lng
+        : Number((baseLng + deterministicOffset(ward.code + 'lng', 0.08)).toFixed(6));
 
       const addressId = crypto.randomUUID();
       const facilityId = crypto.randomUUID();

@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_styles.dart';
 import '../../../core/utils/currency_formatter.dart';
@@ -79,63 +78,15 @@ class PickupCashCollectionDialog extends StatefulWidget {
 
 class _PickupCashCollectionDialogState
     extends State<PickupCashCollectionDialog> {
-  late final TextEditingController _amountController;
-  final TextEditingController _noteController = TextEditingController();
-  String? _validationError;
-
-  @override
-  void initState() {
-    super.initState();
-    _amountController = TextEditingController(
-      text: widget.expectedShippingFee.round().toString(),
-    );
-  }
-
-  @override
-  void dispose() {
-    _amountController.dispose();
-    _noteController.dispose();
-    super.dispose();
-  }
-
-  double? get _parsedAmount {
-    final cleaned = _amountController.text.replaceAll(RegExp(r'[^0-9.]'), '');
-    if (cleaned.isEmpty) return null;
-    return double.tryParse(cleaned);
-  }
-
-  bool get _hasDifference {
-    final actual = _parsedAmount;
-    if (actual == null) return false;
-    return (actual.round() - widget.expectedShippingFee.round()).abs() > 0;
-  }
-
   void _confirmCash() {
-    final actual = _parsedAmount;
-    if (actual == null || actual < 0) {
-      setState(() => _validationError = 'Vui lòng nhập số tiền cước hợp lệ.');
-      return;
-    }
-
-    final note = _noteController.text.trim();
-    if (_hasDifference && note.isEmpty) {
-      setState(() {
-        _validationError =
-            'Số tiền thu lệch cước kỳ vọng — bắt buộc nhập ghi chú giải trình.';
-      });
-      return;
-    }
-
     Navigator.pop(
       context,
       PickupCollectionDialogResult(
         isFailureReported: false,
-        actualShippingCollected: actual,
-        shippingCollectionNote: note.isNotEmpty
-            ? note
-            : (widget.isUnpaidPrepaidPlanA
-                ? 'Thu tiền mặt cước vận chuyển thay thế lúc lấy hàng'
-                : 'Thu tiền mặt cước vận chuyển tại điểm lấy'),
+        actualShippingCollected: widget.expectedShippingFee,
+        shippingCollectionNote: widget.isUnpaidPrepaidPlanA
+            ? 'Thu tiền mặt cước vận chuyển thay thế lúc lấy hàng'
+            : 'Thu tiền mặt cước vận chuyển tại điểm lấy',
         requestId: buildDriverStatusRequestId(widget.orderCode, 'PICKED_UP'),
       ),
     );
@@ -174,12 +125,12 @@ class _PickupCashCollectionDialogState
   @override
   Widget build(BuildContext context) {
     return Dialog(
-      insetPadding: const EdgeInsets.symmetric(horizontal: 18, vertical: 24),
+      insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
       backgroundColor: AppColors.pureWhite,
       shape: RoundedRectangleBorder(borderRadius: AppStyles.roundedXl),
       child: SingleChildScrollView(
         child: Padding(
-          padding: const EdgeInsets.all(20.0),
+          padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -187,15 +138,15 @@ class _PickupCashCollectionDialogState
               Row(
                 children: [
                   Container(
-                    padding: const EdgeInsets.all(8),
+                    padding: const EdgeInsets.all(7),
                     decoration: BoxDecoration(
                       color: const Color(0xFFDCFCE7),
-                      borderRadius: BorderRadius.circular(10),
+                      borderRadius: BorderRadius.circular(9),
                     ),
                     child: const Icon(
                       Icons.payments_outlined,
                       color: Color(0xFF15803D),
-                      size: 22,
+                      size: 19,
                     ),
                   ),
                   const SizedBox(width: 10),
@@ -206,7 +157,7 @@ class _PickupCashCollectionDialogState
                         const Text(
                           'Thu cước tại điểm lấy hàng',
                           style: TextStyle(
-                            fontSize: 15,
+                            fontSize: 14.5,
                             fontWeight: FontWeight.bold,
                             color: AppColors.deepOnyx,
                           ),
@@ -214,7 +165,7 @@ class _PickupCashCollectionDialogState
                         Text(
                           'Đơn ${widget.orderCode}',
                           style: const TextStyle(
-                            fontSize: 12,
+                            fontSize: 11.5,
                             color: AppColors.logisticsRed,
                             fontWeight: FontWeight.bold,
                             fontFamily: 'monospace',
@@ -224,44 +175,46 @@ class _PickupCashCollectionDialogState
                     ),
                   ),
                   IconButton(
-                    icon: const Icon(Icons.close, color: AppColors.secondary),
+                    icon: const Icon(Icons.close, color: AppColors.secondary, size: 20),
+                    padding: const EdgeInsets.all(4),
+                    constraints: const BoxConstraints(),
                     onPressed: () => Navigator.pop(context),
                   ),
                 ],
               ),
-              const SizedBox(height: 12),
+              const SizedBox(height: 10),
               if (widget.isUnpaidPrepaidPlanA)
                 Container(
                   width: double.infinity,
-                  margin: const EdgeInsets.only(bottom: 12),
-                  padding: const EdgeInsets.all(10),
+                  margin: const EdgeInsets.only(bottom: 10),
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                   decoration: BoxDecoration(
                     color: const Color(0xFFFEF3C7),
                     borderRadius: BorderRadius.circular(8),
                     border: Border.all(color: const Color(0xFFF59E0B)),
                   ),
                   child: const Text(
-                    'Đơn SENDER chọn trả trước (PREPAID) nhưng chưa thanh toán ZaloPay. Bạn có thể thu tiền mặt thay thế ngay lúc lấy hàng, hoặc mở mã QR ZaloPay cho khách quét thanh toán trực tiếp.',
+                    'Đơn SENDER chọn trả trước (PREPAID) nhưng chưa thanh toán ZaloPay. Bạn có thể thu tiền mặt thay thế hoặc mở QR ZaloPay cho khách quét trực tiếp.',
                     style: TextStyle(
-                      fontSize: 11.5,
+                      fontSize: 11,
                       color: Color(0xFF92400E),
-                      height: 1.35,
+                      height: 1.3,
                     ),
                   ),
                 ),
               Container(
                 width: double.infinity,
-                padding: const EdgeInsets.all(12),
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
                 decoration: BoxDecoration(
                   color: AppColors.cloudGray,
-                  borderRadius: BorderRadius.circular(10),
+                  borderRadius: BorderRadius.circular(9),
                   border: Border.all(color: AppColors.surfaceContainerHighest),
                 ),
                 child: Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
                     const Text(
-                      'Cước vận chuyển phải thu:',
+                      'Cước phải thu:',
                       style: TextStyle(
                         fontSize: 12.5,
                         fontWeight: FontWeight.w600,
@@ -280,52 +233,13 @@ class _PickupCashCollectionDialogState
                 ),
               ),
               const SizedBox(height: 14),
-              TextField(
-                controller: _amountController,
-                keyboardType: TextInputType.number,
-                inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-                onChanged: (_) => setState(() => _validationError = null),
-                decoration: InputDecoration(
-                  labelText: 'Số tiền cước thực thu (VNĐ)',
-                  prefixIcon: const Icon(Icons.attach_money, size: 18),
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: _noteController,
-                maxLines: 2,
-                onChanged: (_) => setState(() => _validationError = null),
-                decoration: InputDecoration(
-                  labelText: _hasDifference
-                      ? 'Ghi chú giải trình (Bắt buộc do thu lệch)'
-                      : 'Ghi chú (Tùy chọn)',
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                ),
-              ),
-              if (_validationError != null) ...[
-                const SizedBox(height: 8),
-                Text(
-                  _validationError!,
-                  style: const TextStyle(
-                    fontSize: 12,
-                    color: AppColors.error,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-              ],
-              const SizedBox(height: 16),
               SizedBox(
                 width: double.infinity,
                 child: ConstrainedBox(
-                  constraints: const BoxConstraints(minHeight: 46),
+                  constraints: const BoxConstraints(minHeight: 41),
                   child: ElevatedButton.icon(
                     onPressed: _confirmCash,
-                    icon: const Icon(Icons.check_circle_outline, size: 18),
+                    icon: const Icon(Icons.check_circle_outline, size: 17),
                     label: const Text(
                       'Thu tiền mặt & Lấy hàng',
                       textAlign: TextAlign.center,
@@ -334,22 +248,22 @@ class _PickupCashCollectionDialogState
                     style: ElevatedButton.styleFrom(
                       backgroundColor: const Color(0xFF15803D),
                       foregroundColor: Colors.white,
-                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
                       shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(10),
+                        borderRadius: BorderRadius.circular(9),
                       ),
                     ),
                   ),
                 ),
               ),
-              const SizedBox(height: 8),
+              const SizedBox(height: 6),
               SizedBox(
                 width: double.infinity,
                 child: ConstrainedBox(
-                  constraints: const BoxConstraints(minHeight: 46),
+                  constraints: const BoxConstraints(minHeight: 41),
                   child: OutlinedButton.icon(
                     onPressed: _payWithZaloPayQr,
-                    icon: const Icon(Icons.qr_code_2, size: 20),
+                    icon: const Icon(Icons.qr_code_2, size: 18),
                     label: const Text(
                       'Khách quét QR ZaloPay',
                       textAlign: TextAlign.center,
@@ -357,20 +271,20 @@ class _PickupCashCollectionDialogState
                     ),
                     style: OutlinedButton.styleFrom(
                       foregroundColor: const Color(0xFF0068FF),
-                      side: const BorderSide(color: Color(0xFF0068FF), width: 1.4),
-                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                      side: const BorderSide(color: Color(0xFF0068FF), width: 1.3),
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
                       shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(10),
+                        borderRadius: BorderRadius.circular(9),
                       ),
                     ),
                   ),
                 ),
               ),
-              const SizedBox(height: 8),
+              const SizedBox(height: 6),
               SizedBox(
                 width: double.infinity,
                 child: ConstrainedBox(
-                  constraints: const BoxConstraints(minHeight: 44),
+                  constraints: const BoxConstraints(minHeight: 38),
                   child: OutlinedButton.icon(
                     onPressed: () {
                       Navigator.pop(
@@ -382,11 +296,11 @@ class _PickupCashCollectionDialogState
                     },
                     icon: const Icon(
                       Icons.warning_amber_rounded,
-                      size: 18,
+                      size: 16,
                       color: AppColors.error,
                     ),
                     label: const Text(
-                      'Người gửi không trả cước (Báo lấy thất bại)',
+                      'Người gửi không trả cước (Báo thất bại)',
                       textAlign: TextAlign.center,
                       style: TextStyle(
                         fontWeight: FontWeight.bold,
@@ -396,9 +310,9 @@ class _PickupCashCollectionDialogState
                     ),
                     style: OutlinedButton.styleFrom(
                       side: const BorderSide(color: AppColors.error),
-                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                       shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(10),
+                        borderRadius: BorderRadius.circular(9),
                       ),
                     ),
                   ),

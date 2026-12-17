@@ -245,7 +245,7 @@ class CustomerAiBubble extends StatelessWidget {
                         const SizedBox(height: 6.0),
                       ],
                       MarkdownBody(
-                        data: ChatMarkdownFormatter.format(msg.text),
+                        data: ChatMarkdownFormatter.format(_stripEmojiIcons(msg.text)),
                         selectable: false,
                         styleSheet: MarkdownStyleSheet(
                           p: const TextStyle(color: AppColors.deepOnyx, fontSize: 13.0, height: 1.5),
@@ -328,5 +328,23 @@ class CustomerAiBubble extends StatelessWidget {
         ],
       ),
     );
+  }
+
+  /// Strips unicode emoji characters for clean mobile chat display without altering backend/web.
+  static String _stripEmojiIcons(String raw) {
+    if (raw.isEmpty) return raw;
+    const emojiPattern = r'[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{FE00}-\u{FE0F}\u{200D}\u{20E3}]';
+    String text = raw.replaceAllMapped(
+      RegExp(
+        r'^[ \t]*(?:[-*][ \t]+)?(?:' + emojiPattern + r')+[ \t]*(?=\*{0,2}[^:\n]+:)',
+        multiLine: true,
+        unicode: true,
+      ),
+      (_) => '- ',
+    );
+    text = text.replaceAll(RegExp(emojiPattern, unicode: true), '');
+    text = text.replaceAll(RegExp(r'^[ \t]+', multiLine: true), '');
+    text = text.replaceAll(RegExp(r' {2,}'), ' ');
+    return text.trim();
   }
 }

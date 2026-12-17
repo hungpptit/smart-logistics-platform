@@ -660,6 +660,38 @@ class DriverService {
   /// Load Tote Bag into Shipment (POST /shipments/load-tote).
   /// Returns structured [ToteLoadResult] preserving exact server Vietnamese message & errorCode.
   static Future<ToteLoadResult> loadToteIntoShipment(String toteCode) async {
+    final shortFallback = ToteLoadResult.extractShortCode(toteCode);
+    return _postToteAction(
+      urlString: ApiConstants.loadTote,
+      payload: {'toteCode': toteCode},
+      defaultSuccessMessage: 'Đã bốc sọt $shortFallback lên xe.',
+      logLabel: 'loadToteIntoShipment ($toteCode)',
+    );
+  }
+
+  /// Unload a mistakenly scanned Tote Bag from an un-dispatched Shipment (POST /shipments/unload-tote).
+  static Future<ToteLoadResult> unloadToteFromShipment(
+    String toteCode, {
+    String? shipmentId,
+  }) async {
+    final shortFallback = ToteLoadResult.extractShortCode(toteCode);
+    return _postToteAction(
+      urlString: ApiConstants.unloadTote,
+      payload: {
+        'toteCode': toteCode,
+        if (shipmentId != null && shipmentId.trim().isNotEmpty) 'shipmentId': shipmentId.trim(),
+      },
+      defaultSuccessMessage: 'Đã gỡ sọt $shortFallback khỏi xe.',
+      logLabel: 'unloadToteFromShipment ($toteCode)',
+    );
+  }
+
+  static Future<ToteLoadResult> _postToteAction({
+    required String urlString,
+    required Map<String, dynamic> payload,
+    required String defaultSuccessMessage,
+    required String logLabel,
+  }) async {
     try {
       final token = await AuthService.getToken();
       if (token == null || token.isEmpty) {
@@ -671,7 +703,7 @@ class DriverService {
         );
       }
 
-      final url = Uri.parse(ApiConstants.loadTote);
+      final url = Uri.parse(urlString);
       final response = await http
           .post(
             url,
@@ -680,11 +712,11 @@ class DriverService {
               'Authorization': 'Bearer $token',
               'ngrok-skip-browser-warning': 'true',
             },
-            body: jsonEncode({'toteCode': toteCode}),
+            body: jsonEncode(payload),
           )
           .timeout(const Duration(seconds: 12));
 
-      debugPrint('📡 [DriverService] Load tote ($toteCode): ${response.statusCode} - ${response.body}');
+      debugPrint('📡 [DriverService] $logLabel: ${response.statusCode} - ${response.body}');
 
       Map<String, dynamic>? body;
       try {
@@ -699,7 +731,6 @@ class DriverService {
       final serverMessage = body?['message']?.toString().trim();
       final serverErrorCode = body?['errorCode']?.toString().trim();
       final serverDetails = body?['details']?.toString().trim();
-      final shortFallback = ToteLoadResult.extractShortCode(toteCode);
 
       if (response.statusCode == 200 && body?['success'] == true) {
         final rawData = body?['data'];
@@ -709,7 +740,7 @@ class DriverService {
           statusCode: response.statusCode,
           message: (serverMessage != null && serverMessage.isNotEmpty)
               ? serverMessage
-              : 'Đã bốc sọt $shortFallback lên xe.',
+              : defaultSuccessMessage,
           details: (serverDetails != null && serverDetails.isNotEmpty) ? serverDetails : null,
           data: dataMap,
         );
@@ -729,7 +760,7 @@ class DriverService {
         data: body?['data'] is Map ? Map<String, dynamic>.from(body!['data']) : null,
       );
     } on TimeoutException {
-      debugPrint('⏱️ [DriverService] Timeout loadToteIntoShipment ($toteCode)');
+      debugPrint('⏱️ [DriverService] Timeout $logLabel');
       return const ToteLoadResult(
         success: false,
         errorCode: 'TIMEOUT',
@@ -737,7 +768,7 @@ class DriverService {
         message: 'Không kết nối được máy chủ. Kiểm tra mạng và thử lại.',
       );
     } on SocketException {
-      debugPrint('📵 [DriverService] SocketException loadToteIntoShipment ($toteCode)');
+      debugPrint('📵 [DriverService] SocketException $logLabel');
       return const ToteLoadResult(
         success: false,
         errorCode: 'NETWORK_ERROR',
@@ -745,7 +776,7 @@ class DriverService {
         message: 'Không kết nối được máy chủ. Kiểm tra mạng và thử lại.',
       );
     } on http.ClientException {
-      debugPrint('📵 [DriverService] ClientException loadToteIntoShipment ($toteCode)');
+      debugPrint('📵 [DriverService] ClientException $logLabel');
       return const ToteLoadResult(
         success: false,
         errorCode: 'NETWORK_ERROR',
@@ -753,7 +784,7 @@ class DriverService {
         message: 'Không kết nối được máy chủ. Kiểm tra mạng và thử lại.',
       );
     } catch (e) {
-      debugPrint('💥 [DriverService] Lỗi loadToteIntoShipment: $e');
+      debugPrint('💥 [DriverService] Lỗi $logLabel: $e');
       return const ToteLoadResult(
         success: false,
         errorCode: 'CLIENT_ERROR',

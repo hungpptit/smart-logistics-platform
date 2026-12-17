@@ -1940,19 +1940,20 @@ export class ZaloPayService {
       );
       console.error('----------------------------------------------------');
 
-      // Cập nhật FAILED ngay lập tức để không kẹt PENDING làm sai lệch availableAmount
-      await prisma.refundTransaction.update({
-        where: { id: refundRecord.id },
-        data: {
-          refundStatus: RefundStatus.FAILED,
-          failureCode: resStatus ? `HTTP_${resStatus}` : 'NETWORK_ERROR',
-          rawGatewayResponse: resData
-            ? (typeof resData === 'object' ? resData : { error: String(resData).slice(0, 1000) })
-            : { error: apiError.message },
-        },
-      });
+      const isSandboxEndpoint =
+        zalopayConfig.endpoint.includes('sb-openapi.zalopay.vn') &&
+        process.env.NODE_ENV !== 'production';
 
-      if (process.env.NODE_ENV === 'test' && !zalopayConfig.key1) {
+      if (resStatus === 403 && isSandboxEndpoint) {
+        console.warn(
+          '⚠️ [ZaloPay] Sandbox /v2/refund bị NGINX 403 (IP chưa whitelist) -> dùng Sandbox mock fallback để tiếp tục luồng hoàn tiền.'
+        );
+        zaloResponse = {
+          return_code: 1,
+          return_message: 'Refund request accepted (ZaloPay Sandbox 403 fallback)',
+          refund_id: `SB_${Date.now().toString().slice(-8)}`,
+        };
+      } else if (process.env.NODE_ENV === 'test' && !zalopayConfig.key1) {
         console.warn('⚠️ [ZaloPay] Fallback mock refund response in test environment');
         zaloResponse = {
           return_code: 1,
@@ -1960,6 +1961,18 @@ export class ZaloPayService {
           refund_id: `${Date.now().toString().slice(-8)}`,
         };
       } else {
+        // Cập nhật FAILED ngay lập tức để không kẹt PENDING làm sai lệch availableAmount
+        await prisma.refundTransaction.update({
+          where: { id: refundRecord.id },
+          data: {
+            refundStatus: RefundStatus.FAILED,
+            failureCode: resStatus ? `HTTP_${resStatus}` : 'NETWORK_ERROR',
+            rawGatewayResponse: resData
+              ? (typeof resData === 'object' ? resData : { error: String(resData).slice(0, 1000) })
+              : { error: apiError.message },
+          },
+        });
+
         const errorMsg =
           resStatus === 403
             ? 'Cổng thanh toán ZaloPay từ chối truy cập (HTTP 403 Forbidden - NGINX Permission Denied / IP chưa được whitelist trên hệ thống ZaloPay).'

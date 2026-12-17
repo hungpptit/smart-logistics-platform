@@ -5,7 +5,20 @@
 
 ---
 
-## Thứ tự chạy chuẩn (từ DB trống hoặc sau khi reset)
+## Thứ tự chạy chuẩn (từ DB trống hoặc khi nạp lại toàn bộ mạng lưới)
+
+### Bước 0 (Khuyên dùng) — Dọn sạch dữ liệu đơn hàng, kho, nhân viên, tài xế & xe cũ
+Nếu DB trước đó đã từng nạp seed cũ (ví dụ còn `FAC-SC-NORTH`, `FAC-SC-SOUTH`, `FAC-HUB-HN`, `FAC-HUB-HCM` hoặc kho Cấp 3 cũ), cần dọn sạch trước khi nạp lại để tránh trùng mã nhân viên/xe hoặc sót kho cũ:
+
+```powershell
+cd backend
+npx tsx prisma/reset_all_test_data.ts
+npx tsx prisma/seeds/clear_facilities_staff.ts
+```
+
+> Lệnh trên giữ nguyên dữ liệu hành chính (`provinces`, `wards`), `Role`, `FacilityType`, `VehicleType`, tài khoản `ADMIN` và `CUSTOMER`.
+
+---
 
 ### Bước 1 — Seed dữ liệu nền & Kho Cấp 1 (6 Kho Miền) + Kho Cấp 2 (34 Kho Tỉnh)
 Tạo `Role`, `FacilityType`, `VehicleType`, đơn vị hành chính (`provinces`, `wards`), **6 Kho Tổng Miền** (`FAC-SC-REGION1` → `FAC-SC-REGION6`) và **34 Kho Tổng Tỉnh** (`FAC-HUB-PROV-*`):

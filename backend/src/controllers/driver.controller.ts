@@ -6,25 +6,44 @@ import { prisma } from '../config/prisma';
 export class DriverController {
   private driverService = new DriverService();
 
+  /**
+   * Returns the assignedFacilityId if the caller is a non-admin STAFF user,
+   * or null if the caller is ADMIN (unrestricted). Sends 403 and returns undefined
+   * if a STAFF user has no assigned facility.
+   */
+  private async resolveStaffFacilityScope(
+    req: Request,
+    res: Response,
+    missingFacilityMsg = 'Bạn chỉ có quyền quản lý tài xế thuộc bưu cục/kho được phân công.'
+  ): Promise<string | null | undefined> {
+    const user = (req as any).user;
+    const isAdmin = user?.roles?.includes('ADMIN');
+    const isStaff = user?.roles?.includes('STAFF') && !isAdmin;
+
+    if (!isStaff || !user?.id) return null;
+
+    const staffProfile = await prisma.staff.findUnique({
+      where: { userId: user.id },
+      select: { assignedFacilityId: true },
+    });
+    if (!staffProfile?.assignedFacilityId) {
+      res.status(403).json({ success: false, message: missingFacilityMsg });
+      return undefined;
+    }
+    return staffProfile.assignedFacilityId;
+  }
+
   public create = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     try {
-      const user = (req as any).user;
-      const isAdmin = user?.roles?.includes('ADMIN');
-      const isStaff = user?.roles?.includes('STAFF') && !isAdmin;
-
-      if (isStaff && user?.id) {
-        const staffProfile = await prisma.staff.findUnique({
-          where: { userId: user.id },
-        });
-        if (!staffProfile?.assignedFacilityId) {
-          res.status(403).json({
-            success: false,
-            message: 'Tài khoản nhân viên chưa được gán bưu cục làm việc, không thể tạo hồ sơ tài xế.',
-          });
-          return;
-        }
+      const scopedFacilityId = await this.resolveStaffFacilityScope(
+        req,
+        res,
+        'Tài khoản nhân viên chưa được gán bưu cục làm việc, không thể tạo hồ sơ tài xế.'
+      );
+      if (scopedFacilityId === undefined) return;
+      if (scopedFacilityId) {
         // Force driver to be created only in staff's own assigned facility
-        req.body.homeFacilityId = staffProfile.assignedFacilityId;
+        req.body.homeFacilityId = scopedFacilityId;
       }
 
       const result = await this.driverService.createDriver(req.body);
@@ -40,7 +59,14 @@ export class DriverController {
 
   public getAll = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     try {
-      const result = await this.driverService.getDrivers(req.query);
+      const scopedFacilityId = await this.resolveStaffFacilityScope(req, res);
+      if (scopedFacilityId === undefined) return;
+
+      const query = scopedFacilityId
+        ? { ...req.query, facilityId: scopedFacilityId }
+        : req.query;
+
+      const result = await this.driverService.getDrivers(query as any);
       res.status(200).json({
         success: true,
         message: 'Lấy danh sách tài xế thành công',
@@ -54,7 +80,18 @@ export class DriverController {
 
   public getById = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     try {
+      const scopedFacilityId = await this.resolveStaffFacilityScope(req, res);
+      if (scopedFacilityId === undefined) return;
+
       const result = await this.driverService.getDriverById(req.params.id);
+      if (scopedFacilityId && result.assignedFacilityId !== scopedFacilityId) {
+        res.status(403).json({
+          success: false,
+          message: 'Bạn chỉ có quyền xem tài xế thuộc bưu cục/kho được phân công.',
+        });
+        return;
+      }
+
       res.status(200).json({
         success: true,
         message: 'Lấy chi tiết thông tin tài xế thành công',
@@ -67,18 +104,15 @@ export class DriverController {
 
   public update = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     try {
-      const user = (req as any).user;
-      const isAdmin = user?.roles?.includes('ADMIN');
-      const isStaff = user?.roles?.includes('STAFF') && !isAdmin;
+      const scopedFacilityId = await this.resolveStaffFacilityScope(req, res);
+      if (scopedFacilityId === undefined) return;
 
-      if (isStaff && user?.id) {
-        const staffProfile = await prisma.staff.findUnique({
-          where: { userId: user.id },
-        });
+      if (scopedFacilityId) {
         const driver = await prisma.staff.findUnique({
           where: { id: req.params.id },
+          select: { assignedFacilityId: true },
         });
-        if (!staffProfile?.assignedFacilityId || driver?.assignedFacilityId !== staffProfile.assignedFacilityId) {
+        if (driver?.assignedFacilityId !== scopedFacilityId) {
           res.status(403).json({
             success: false,
             message: 'Bạn chỉ có quyền quản lý tài xế thuộc bưu cục/kho được phân công.',
@@ -86,7 +120,7 @@ export class DriverController {
           return;
         }
         // Staff cannot re-assign driver to another facility
-        req.body.homeFacilityId = staffProfile.assignedFacilityId;
+        req.body.homeFacilityId = scopedFacilityId;
       }
 
       const result = await this.driverService.updateDriver(req.params.id, req.body);
@@ -102,6 +136,23 @@ export class DriverController {
 
   public delete = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
     try {
+      const scopedFacilityId = await this.resolveStaffFacilityScope(req, res);
+      if (scopedFacilityId === undefined) return;
+
+      if (scopedFacilityId) {
+        const driver = await prisma.staff.findUnique({
+          where: { id: req.params.id },
+          select: { assignedFacilityId: true },
+        });
+        if (driver?.assignedFacilityId !== scopedFacilityId) {
+          res.status(403).json({
+            success: false,
+            message: 'Bạn chỉ có quyền xóa tài xế thuộc bưu cục/kho được phân công.',
+          });
+          return;
+        }
+      }
+
       const result = await this.driverService.deleteDriver(req.params.id);
       res.status(200).json({
         success: true,

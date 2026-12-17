@@ -287,7 +287,7 @@ test('assignPackageToZone Case 2 incident return transitions Order -> AT_HUB (no
   assert.ok(idxScan >= 0 && idxScan < idxOrder && idxOrder < idxStop && idxStop < idxDelPkg);
 });
 
-test('assignPackageToZone Case 2 DELIVERY_FAILED return keeps Order.status = DELIVERY_FAILED and does NOT delete ShipmentPackage', async () => {
+test('assignPackageToZone Case 2 DELIVERY_FAILED return auto-transitions Order -> AT_HUB (for <3 fails) and does NOT delete ShipmentPackage', async () => {
   const h = createZoneScanHarness({
     orderStatus: OrderStatus.DELIVERY_FAILED,
     stops: [
@@ -304,8 +304,8 @@ test('assignPackageToZone Case 2 DELIVERY_FAILED return keeps Order.status = DEL
   const svc = new OrderService();
   const res = await svc.assignPackageToZone('ORD-ord-1', 'zone-1', 'staff-1', undefined, 'RT-DEL-001', h.mockDb);
 
-  assert.equal(h.orderState.status, OrderStatus.DELIVERY_FAILED);
-  assert.equal(h.orderUpdates[0].status, undefined);
+  assert.equal(h.orderState.status, OrderStatus.AT_HUB);
+  assert.equal(h.orderUpdates[0].status, OrderStatus.AT_HUB);
   assert.equal(h.deletedShipmentPackages.length, 0);
   assert.equal(res.pickupHandover?.routeCompleted, true);
   assert.equal(h.routeState.status, RouteStatus.COMPLETED);

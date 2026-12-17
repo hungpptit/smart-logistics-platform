@@ -56,7 +56,7 @@ const BULK_22_SAMPLE_ROWS = [
     1200000,
     'Có',
     '',
-    'EXPRESS',
+    'SAVING',
     'PICKUP',
     'Hôm nay',
     'Ca Chiều',
@@ -266,7 +266,7 @@ export async function downloadBulkOrderExcelTemplate(params: {
     sheet.getCell(`N${r}`).dataValidation = {
       type: 'list',
       allowBlank: false,
-      formulae: ['"STANDARD,SAVING,EXPRESS,COLD_CHAIN"'],
+      formulae: ['"STANDARD,SAVING,COLD_CHAIN"'],
     };
     sheet.getCell(`O${r}`).dataValidation = {
       type: 'list',

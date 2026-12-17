@@ -167,7 +167,12 @@ export class DriverService {
     const limit = parseInt(query.limit || '10', 10);
     const skip = (page - 1) * limit;
 
-    const where: any = { user: { status: 'ACTIVE' }, position: 'DRIVER' };
+    const where: any = {
+      user: {
+        status: 'ACTIVE',
+        role: { roleCode: 'SHIPPER' },
+      },
+    };
 
     if (query.search) {
       where.OR = [

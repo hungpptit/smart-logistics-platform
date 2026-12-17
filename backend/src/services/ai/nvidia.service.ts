@@ -71,9 +71,12 @@ export class NvidiaAIService {
     this.apiKey = process.env.NVIDIA_API_KEY || '';
     this.defaultModel = process.env.NVIDIA_CHAT_MODEL || 'nvidia/nemotron-3.5-super-vl-120b-a12b';
 
+    const parsedTimeout = Number(process.env.NVIDIA_API_TIMEOUT_MS);
+    const timeoutMs = Number.isFinite(parsedTimeout) && parsedTimeout >= 10000 ? parsedTimeout : 120000;
+
     this.client = axios.create({
       baseURL: this.baseUrl,
-      timeout: 60000,
+      timeout: timeoutMs,
     });
   }
 
@@ -204,7 +207,41 @@ export class NvidiaAIService {
     return key;
   }
 
+  private sanitizeAxiosError(error: any): void {
+    if (!error || typeof error !== 'object') return;
+    if (error.config?.headers) {
+      if (typeof error.config.headers.set === 'function') {
+        try {
+          if (error.config.headers.get?.('Authorization')) {
+            error.config.headers.set('Authorization', 'Bearer ***[MASKED]***');
+          }
+        } catch {
+          // ignore
+        }
+      }
+      if (error.config.headers.Authorization) {
+        error.config.headers.Authorization = 'Bearer ***[MASKED]***';
+      }
+      if (error.config.headers.authorization) {
+        error.config.headers.authorization = 'Bearer ***[MASKED]***';
+      }
+    }
+    if (typeof error.request?._header === 'string') {
+      error.request._header = error.request._header.replace(
+        /Authorization:\s*Bearer\s+[^\r\n]+/gi,
+        'Authorization: Bearer ***[MASKED]***'
+      );
+    }
+    if (typeof error.request?._currentRequest?._header === 'string') {
+      error.request._currentRequest._header = error.request._currentRequest._header.replace(
+        /Authorization:\s*Bearer\s+[^\r\n]+/gi,
+        'Authorization: Bearer ***[MASKED]***'
+      );
+    }
+  }
+
   private handleApiError(error: any, modelName: string): void {
+    this.sanitizeAxiosError(error);
     if (error.response) {
       const status = error.response.status;
       const data = error.response.data;

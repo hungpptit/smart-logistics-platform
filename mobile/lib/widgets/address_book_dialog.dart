@@ -4,6 +4,7 @@ import '../core/theme/app_styles.dart';
 import '../core/theme/app_typography.dart';
 import '../services/auth_service.dart';
 import '../services/location_service.dart';
+import 'searchable_location_picker.dart';
 
 /// Shared Add / Edit Address Book modal using live Province & Ward dropdowns from DB.
 Future<void> showAddressBookDialog({
@@ -354,25 +355,13 @@ class _AddressBookDialogBodyState extends State<_AddressBookDialogBody> {
                   ],
                 )
               else
-                DropdownButtonFormField<String>(
-                  initialValue: _selectedProvinceCode,
-                  isExpanded: true,
-                  decoration: InputDecoration(
-                    hintText: '-- Chọn Tỉnh/TP --',
-                    border: OutlineInputBorder(borderRadius: AppStyles.roundedLg),
-                    contentPadding: const EdgeInsets.symmetric(horizontal: 12.0, vertical: 10.0),
-                  ),
-                  items: _provinces
-                      .map(
-                        (p) => DropdownMenuItem<String>(
-                          value: '${p['code']}',
-                          child: Text(
-                            (p['fullName'] ?? p['name'] ?? '').toString(),
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ),
-                      )
-                      .toList(),
+                SearchableLocationField(
+                  selectedCode: _selectedProvinceCode,
+                  items: _provinces,
+                  hintText: '-- Chọn Tỉnh/TP --',
+                  sheetTitle: 'Chọn Tỉnh / Thành phố',
+                  searchHint: 'Tìm Tỉnh/TP (vd: Ho Chi Minh, Ha Noi...)',
+                  prefixIcon: Icons.location_city_rounded,
                   onChanged: (val) {
                     if (val == null) return;
                     setState(() {
@@ -405,33 +394,20 @@ class _AddressBookDialogBodyState extends State<_AddressBookDialogBody> {
                   ],
                 )
               else
-                DropdownButtonFormField<String>(
-                  initialValue: _selectedWardCode,
-                  isExpanded: true,
-                  decoration: InputDecoration(
-                    hintText: _selectedProvinceCode == null ? '-- Chọn Tỉnh/TP trước --' : '-- Chọn Phường/Xã --',
-                    border: OutlineInputBorder(borderRadius: AppStyles.roundedLg),
-                    contentPadding: const EdgeInsets.symmetric(horizontal: 12.0, vertical: 10.0),
-                  ),
-                  items: _wards
-                      .map(
-                        (w) => DropdownMenuItem<String>(
-                          value: '${w['code']}',
-                          child: Text(
-                            (w['fullName'] ?? w['name'] ?? '').toString(),
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ),
-                      )
-                      .toList(),
-                  onChanged: _selectedProvinceCode == null
-                      ? null
-                      : (val) {
-                          setState(() {
-                            _selectedWardCode = val;
-                            _addressModified = true;
-                          });
-                        },
+                SearchableLocationField(
+                  selectedCode: _selectedWardCode,
+                  items: _wards,
+                  hintText: _selectedProvinceCode == null ? '-- Chọn Tỉnh/TP trước --' : '-- Chọn Phường/Xã --',
+                  sheetTitle: 'Chọn Phường / Xã',
+                  searchHint: 'Tìm Phường/Xã (vd: Tang Nhon Phu, Linh Trung...)',
+                  prefixIcon: Icons.map_outlined,
+                  enabled: _selectedProvinceCode != null,
+                  onChanged: (val) {
+                    setState(() {
+                      _selectedWardCode = val;
+                      _addressModified = true;
+                    });
+                  },
                 ),
               const SizedBox(height: 12.0),
               Text('Địa chỉ chi tiết (Số nhà, đường) *', style: AppTypography.labelMd.copyWith(color: AppColors.deepOnyx)),

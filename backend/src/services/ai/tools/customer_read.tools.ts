@@ -75,6 +75,11 @@ export async function trackOrder(
         service: true,
         destinationFacility: true,
         originFacility: true,
+        package: {
+          include: {
+            currentFacility: true,
+          },
+        },
         statusHistory: {
           orderBy: { createdAt: 'desc' },
           take: 6,
@@ -95,9 +100,13 @@ export async function trackOrder(
       };
     }
 
-    // Xác định vị trí/trạm hiện tại của đơn
+    // Xác định vị trí/trạm hiện tại thực tế của kiện hàng
     let currentLocation = 'Đang xử lý tại bưu cục nguồn';
-    if (order.destinationFacility && (order.status === 'AT_HUB' || order.status === 'OUT_FOR_DELIVERY')) {
+    if (order.package?.currentFacility) {
+      currentLocation = order.package.currentFacility.facilityName;
+    } else if (order.status === 'IN_TRANSIT') {
+      currentLocation = order.statusHistory[0]?.reason || 'Đang trung chuyển trên xe tải giữa các kho';
+    } else if (order.destinationFacility && order.status === 'OUT_FOR_DELIVERY') {
       currentLocation = `Kho giao hàng đích: ${order.destinationFacility.facilityName}`;
     } else if (order.originFacility) {
       currentLocation = `Bưu cục gửi: ${order.originFacility.facilityName}`;

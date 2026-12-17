@@ -119,7 +119,16 @@ export class BaseAgentService {
     }
 
     // 5. Thêm tin nhắn người dùng hiện tại (Multimodal Text + Image nếu có)
-    if (image && typeof image === 'string' && image.startsWith('data:image')) {
+    const hasImage = Boolean(image && typeof image === 'string' && image.startsWith('data:image'));
+    if (hasImage) {
+      if (messages[0]?.role === 'system' && typeof messages[0].content === 'string') {
+        messages[0] = {
+          ...messages[0],
+          content:
+            messages[0].content +
+            '\n\n[LƯU Ý LƯỢT CÓ ẢNH]: Hãy đọc thông tin/mã vận đơn trong ảnh và trả lời trực tiếp bằng tiếng Việt tự nhiên. Tuyệt đối KHÔNG tự viết thẻ XML <function_calls> hay <invoke>.',
+        };
+      }
       messages.push({
         role: 'user',
         content: [
@@ -127,7 +136,7 @@ export class BaseAgentService {
           {
             type: 'image_url',
             image_url: {
-              url: image,
+              url: image!,
             },
           },
         ],
@@ -137,14 +146,15 @@ export class BaseAgentService {
     }
 
     // 6. Gọi Model LLM (Lưu ý: Bỏ thuộc tính tools nếu danh sách rỗng để tránh lỗi API)
-    // Dùng 4096 tokens vì model reasoning dùng chung quota cho cả reasoning_content và câu trả lời tiếng Việt
-    const maxTokens = Number(process.env.NVIDIA_MAX_TOKENS) || 4096;
+    // Dùng 4096 tokens cho chat thường; riêng lượt có ảnh giới hạn 1024 tokens & bỏ tools để tránh timeout model Vision
+    const defaultMaxTokens = Number(process.env.NVIDIA_MAX_TOKENS) || 4096;
+    const maxTokens = hasImage ? Math.min(defaultMaxTokens, 1024) : defaultMaxTokens;
     const chatPayload: any = {
       messages,
       temperature: 0.3,
       maxTokens,
     };
-    if (config.tools && config.tools.length > 0) {
+    if (!hasImage && config.tools && config.tools.length > 0) {
       chatPayload.tools = config.tools;
     }
 
@@ -155,6 +165,56 @@ export class BaseAgentService {
     const MAX_TOOL_ITERATIONS = 3;
     const toolsUsed: string[] = [];
     let latestActionData: any = null;
+
+    // Fallback: Nếu lượt gửi ảnh model trả về XML <function_calls><invoke name="...">...</invoke></function_calls>
+    // (do bị tắt tools ở lượt Vision để tránh timeout), parse thành tool_calls chuẩn để thực thi luôn.
+    if (
+      hasImage &&
+      (!choice?.tool_calls || choice.tool_calls.length === 0) &&
+      typeof choice?.content === 'string' &&
+      /<invoke\s+name=["']([^"']+)["']>/i.test(choice.content)
+    ) {
+      const parsedToolCalls: any[] = [];
+      const invokeRegex = /<invoke\s+name=["']([^"']+)["']>([\s\S]*?)<\/invoke>/gi;
+      let match: RegExpExecArray | null;
+      let idx = 0;
+      while ((match = invokeRegex.exec(choice.content)) !== null) {
+        const fnName = match[1].trim();
+        const body = match[2] || '';
+        const args: Record<string, any> = {};
+        const paramRegex = /<parameter\s+name=["']([^"']+)["']>([\s\S]*?)<\/parameter>/gi;
+        let pMatch: RegExpExecArray | null;
+        while ((pMatch = paramRegex.exec(body)) !== null) {
+          const rawKey = pMatch[1].trim();
+          const camelKey = rawKey.replace(/_([a-z])/g, (_, c) => c.toUpperCase());
+          args[camelKey] = pMatch[2].trim();
+        }
+        parsedToolCalls.push({
+          id: `vision_xml_call_${Date.now()}_${idx++}`,
+          type: 'function',
+          function: {
+            name: fnName,
+            arguments: JSON.stringify(args),
+          },
+        });
+      }
+      if (parsedToolCalls.length > 0) {
+        choice = {
+          role: 'assistant',
+          content: null,
+          tool_calls: parsedToolCalls,
+        };
+        // Gỡ bỏ base64 ảnh khỏi lịch sử messages ở các lượt gọi lại sau khi đã đọc xong mã/thông tin
+        for (let i = 0; i < messages.length; i++) {
+          if (messages[i].role === 'user' && Array.isArray(messages[i].content)) {
+            messages[i] = {
+              role: 'user',
+              content: `${userQuery} (Đã đọc ảnh đính kèm)`,
+            };
+          }
+        }
+      }
+    }
 
     // 7. Vòng lặp Agentic Tool Calling Loop (chỉ chạy khi model yêu cầu gọi tool)
     while (choice?.tool_calls && choice.tool_calls.length > 0 && iterations < MAX_TOOL_ITERATIONS) {
@@ -305,7 +365,12 @@ export class BaseAgentService {
       config.defaultFallbackReply ||
       'Dạ em đã tra cứu thông tin cho quý khách, quý khách có cần hỗ trợ gì thêm không ạ?';
 
-    const aiReply = choice?.content || choice?.reasoning_content || defaultReply;
+    const rawReply = choice?.content || choice?.reasoning_content || defaultReply;
+    const cleanedReply =
+      typeof rawReply === 'string'
+        ? rawReply.replace(/<function_calls>[\s\S]*?<\/function_calls>/gi, '').trim()
+        : '';
+    const aiReply = cleanedReply || defaultReply;
 
     // 8. Lưu câu trả lời cuối cùng vào DB (kèm dữ liệu thẻ hành động nếu có)
     if (activeConversationId) {

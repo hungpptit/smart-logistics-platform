@@ -237,6 +237,50 @@ DriverStopPaymentBreakdown resolveDriverStopPayment({
     );
   }
 
+  final bool isStandardReturnToSenderStop =
+      stopType.toUpperCase() == 'DELIVERY' &&
+      stop?['facilityId'] == null &&
+      isExpressReturnAddressSnapshot(addressSnap) &&
+      serviceCode.isNotEmpty &&
+      serviceCode != 'EXPRESS';
+
+  if (isStandardReturnToSenderStop) {
+    final double baseShip =
+        double.tryParse(paymentInfo?['finalShippingFee']?.toString() ?? '') ??
+            shippingFee.toDouble();
+    final bool isOutboundSettled =
+        shippingPaymentStatus == 'PAID' ||
+        shippingCollectionStatus == 'COLLECTED' ||
+        shippingCollectionStatus == 'REMITTED';
+    final double outboundUnpaid = isOutboundSettled ? 0.0 : baseShip;
+    final double ret70 = baseShip > 0 ? (baseShip * 0.7).roundToDouble() : 0.0;
+    final double totalReturnToCollect = outboundUnpaid + ret70;
+
+    return DriverStopPaymentBreakdown(
+      feePayer: feePayer,
+      shippingPaymentTiming: shippingPaymentTiming,
+      shippingPaymentStatus: shippingPaymentStatus,
+      codCollectionStatus: codCollectionStatus,
+      shippingCollectionStatus: shippingCollectionStatus,
+      codAmount: 0.0,
+      shippingFee: shippingFee.toDouble(),
+      isReceiverPayFee: false,
+      pickupShippingToCollect: 0.0,
+      deliveryCodToCollect: 0.0,
+      deliveryShippingToCollect: 0.0,
+      totalDeliveryToCollect: 0.0,
+      totalToCollect: totalReturnToCollect,
+      requiresPickupCashCollection: false,
+      isUnpaidPrepaidPlanA: false,
+      isPickupOnlineSettled: false,
+      requiresDeliveryCollection: false,
+      isDeliveryOnlineSettled: totalReturnToCollect <= 0,
+      expressReturnShippingFee: ret70,
+      outboundUnpaidAtReturn: outboundUnpaid,
+      totalExpressReturnToCollect: totalReturnToCollect,
+    );
+  }
+
   // --- DELIVERY ---
   final bool hasCod = codAmount > 0;
   final bool isCodCollectedOrRemitted =

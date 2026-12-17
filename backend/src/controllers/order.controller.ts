@@ -4,6 +4,7 @@ import { PricingService } from '../services/pricing/pricing.service';
 import { CloudinaryService } from '../services/cloudinary.service';
 import { cratePackingService } from '../services/warehouse/crate-packing.service';
 import { WarehouseMessages } from '../services/warehouse/warehouse-messages';
+import { standardReturnService } from '../services/returns/standard-return.service';
 import { RequestWithUser } from '../middlewares/auth.middleware';
 import { prisma } from '../config/prisma';
 import {
@@ -90,6 +91,25 @@ export class OrderController {
       res.status(200).json({
         success: true,
         message: 'Lấy thông tin chi tiết đơn hàng thành công',
+        data: result,
+      });
+    } catch (error) {
+      next(error);
+    }
+  };
+
+  public bulkReadyForPickup = async (req: RequestWithUser, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const userId = req.user?.id!;
+      const roles = req.user?.roles || [];
+      const orderIds = Array.isArray(req.body?.orderIds) ? req.body.orderIds : undefined;
+      const result = await this.orderService.bulkReadyForPickup(userId, roles, { orderIds });
+      res.status(200).json({
+        success: true,
+        message:
+          result.updatedCount > 0
+            ? `Đã chuyển ${result.updatedCount} đơn hàng sang Sẵn sàng lấy hàng`
+            : 'Không có đơn Lấy tận nơi nào ở trạng thái Đã tạo đơn để cập nhật',
         data: result,
       });
     } catch (error) {
@@ -436,6 +456,26 @@ export class OrderController {
       res.status(200).json({
         success: true,
         message: result.message || WarehouseMessages.crateManualSealed(result.shortCode),
+        data: result,
+      });
+    } catch (error) {
+      next(error);
+    }
+  };
+
+  public sendStandardReturnOtp = async (req: RequestWithUser, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const { id } = req.params;
+      const userId = req.user?.id!;
+      const userRoles = req.user?.roles || [];
+      const result = await standardReturnService.sendReturnPickupOtp({
+        orderId: id,
+        userId,
+        userRoles,
+      });
+      res.status(200).json({
+        success: true,
+        message: `Đã gửi mã OTP nhận hàng hoàn về email ${result.maskedEmail}.`,
         data: result,
       });
     } catch (error) {

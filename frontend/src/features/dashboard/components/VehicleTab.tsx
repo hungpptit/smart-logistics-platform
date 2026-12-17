@@ -125,12 +125,20 @@ export const VehicleTab: React.FC = () => {
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
 
+  const userAssignedFacilityId = currentUser?.staffProfile?.assignedFacilityId;
+
   // Search & Filter States
   const [searchTerm, setSearchTerm] = useState<string>('');
-  const [facilityFilter, setFacilityFilter] = useState<string>('');
+  const [facilityFilter, setFacilityFilter] = useState<string>(userAssignedFacilityId || '');
   const [statusFilter, setStatusFilter] = useState<string>('');
   const [typeFilter, setTypeFilter] = useState<string>('');
   const [currentPage, setCurrentPage] = useState<number>(1);
+
+  useEffect(() => {
+    if (userAssignedFacilityId && !facilityFilter) {
+      setFacilityFilter(userAssignedFacilityId);
+    }
+  }, [userAssignedFacilityId]);
 
   // Modal States
   const [showVehicleModal, setShowVehicleModal] = useState<boolean>(false);
@@ -173,6 +181,8 @@ export const VehicleTab: React.FC = () => {
   const [actionLoading, setActionLoading] = useState<boolean>(false);
   const [actionError, setActionError] = useState<string | null>(null);
 
+  const isAdmin = currentUser?.roles.includes('ADMIN');
+  const isStaff = currentUser?.roles.includes('STAFF') && !isAdmin;
   const canManage = currentUser?.roles.includes('ADMIN') || currentUser?.permissions.includes('VEHICLE_MANAGE');
 
   useEffect(() => {
@@ -180,8 +190,9 @@ export const VehicleTab: React.FC = () => {
   }, [token]);
 
   useEffect(() => {
+    if (isStaff && !facilityFilter) return;
     fetchVehicles(currentPage);
-  }, [currentPage, facilityFilter, statusFilter, typeFilter]);
+  }, [currentPage, facilityFilter, statusFilter, typeFilter, isStaff]);
 
   const fetchInitialData = async () => {
     if (!token) return;
@@ -267,11 +278,10 @@ export const VehicleTab: React.FC = () => {
 
   const handleResetFilters = () => {
     setSearchTerm('');
-    setFacilityFilter('');
+    setFacilityFilter(isStaff ? (userAssignedFacilityId || '') : '');
     setStatusFilter('');
     setTypeFilter('');
     setCurrentPage(1);
-    fetchVehicles(1);
   };
 
   const handleOpenAddModal = () => {
@@ -571,19 +581,21 @@ export const VehicleTab: React.FC = () => {
           </div>
 
           <div className="flex items-center gap-2">
-            {/* Facility filter */}
-            <select
-              value={facilityFilter}
-              onChange={(e) => setFacilityFilter(e.target.value)}
-              className="px-3 py-2 border border-[#e2e8f0] rounded-md text-xs focus:border-[#bc0100] outline-none bg-white min-w-[180px]"
-            >
-              <option value="">Tất cả kho bãi</option>
-              {facilities.map((fac) => (
-                <option key={fac.id} value={fac.id}>
-                  {fac.facilityName} ({fac.facilityCode})
-                </option>
-              ))}
-            </select>
+            {/* Facility filter (Admin only) */}
+            {!isStaff && (
+              <select
+                value={facilityFilter}
+                onChange={(e) => setFacilityFilter(e.target.value)}
+                className="px-3 py-2 border border-[#e2e8f0] rounded-md text-xs focus:border-[#bc0100] outline-none bg-white min-w-[180px]"
+              >
+                <option value="">Tất cả kho bãi</option>
+                {facilities.map((fac) => (
+                  <option key={fac.id} value={fac.id}>
+                    {fac.facilityName} ({fac.facilityCode})
+                  </option>
+                ))}
+              </select>
+            )}
 
             {/* Vehicle Type filter */}
             <select

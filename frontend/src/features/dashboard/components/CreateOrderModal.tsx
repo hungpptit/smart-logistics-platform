@@ -81,6 +81,7 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
   const [feePayer, setFeePayer] = useState<'SENDER' | 'RECEIVER'>('SENDER');
   const [paymentMethod, setPaymentMethod] = useState<'CASH' | 'BANK_TRANSFER' | 'E_WALLET' | 'COD'>('CASH');
   const [codAmount, setCodAmount] = useState<number>(0);
+  const [activeFeeHint, setActiveFeeHint] = useState<'distance' | 'weight' | 'insurance' | null>(null);
   const [pickupType, setPickupType] = useState<'PICKUP' | 'DROP_OFF'>('PICKUP');
 
   // Saved Addresses Quick Selector States (Shopee Style)
@@ -1842,13 +1843,15 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
                   <div className="flex flex-col gap-1">
                     <label className="font-bold text-gray-500 uppercase text-[9px] tracking-wider">Khai giá hàng hóa (VNĐ)</label>
                     <input
-                      type="number"
-                      min="0"
-                      step="1000"
+                      type="text"
+                      inputMode="numeric"
                       disabled={isPaymentLockedForEdit}
-                      placeholder="Ví dụ: 500000"
-                      value={declaredValue}
-                      onChange={(e) => setDeclaredValue(e.target.value ? parseFloat(e.target.value) : '')}
+                      placeholder="Ví dụ: 500.000"
+                      value={declaredValue === '' ? '' : Number(declaredValue).toLocaleString('vi-VN')}
+                      onChange={(e) => {
+                        const raw = e.target.value.replace(/\D/g, '');
+                        setDeclaredValue(raw ? Number(raw) : '');
+                      }}
                       className="w-full px-3 py-2 border border-[#e2e8f0] rounded outline-none focus:border-[#bc0100] font-mono disabled:bg-gray-100 disabled:cursor-not-allowed"
                     />
                   </div>
@@ -2211,12 +2214,15 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
                 <div className="flex flex-col gap-1">
                   <label className="font-bold text-gray-500 uppercase text-[9px] tracking-wider">Tiền thu hộ COD (nếu có)</label>
                   <input
-                    type="number"
-                    min="0"
+                    type="text"
+                    inputMode="numeric"
                     disabled={isPaymentLockedForEdit}
                     placeholder="0"
-                    value={codAmount === 0 ? '' : codAmount}
-                    onChange={(e) => setCodAmount(Number(e.target.value))}
+                    value={codAmount === 0 ? '' : Number(codAmount).toLocaleString('vi-VN')}
+                    onChange={(e) => {
+                      const raw = e.target.value.replace(/\D/g, '');
+                      setCodAmount(raw ? Number(raw) : 0);
+                    }}
                     className="w-full px-3 py-2 border border-[#e2e8f0] rounded outline-none focus:border-[#bc0100] font-mono text-amber-600 font-bold disabled:bg-gray-100 disabled:cursor-not-allowed"
                   />
                   <span className="text-[10px] text-gray-400 mt-0.5 leading-relaxed">
@@ -2241,18 +2247,46 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
                           <span className="font-medium text-gray-800">{formatCurrency(basePrice)}</span>
                         </div>
                         {distanceFee > 0 && (
-                          <div className="flex justify-between items-center text-gray-500">
-                            <span>Phí vượt cự ly (vượt {billableDistance} km):</span>
-                            <span className="font-medium text-gray-800">+{formatCurrency(distanceFee)}</span>
+                          <div className="flex flex-col gap-1">
+                            <div className="flex justify-between items-center text-gray-500">
+                              <button
+                                type="button"
+                                onClick={() => setActiveFeeHint((prev) => (prev === 'distance' ? null : 'distance'))}
+                                className="inline-flex items-center gap-1 hover:text-gray-800 transition-colors cursor-pointer"
+                              >
+                                <span>Phí vượt cự ly (vượt {billableDistance} km):</span>
+                                <HelpCircle size={13} className="text-gray-400" />
+                              </button>
+                              <span className="font-medium text-gray-800">+{formatCurrency(distanceFee)}</span>
+                            </div>
+                            {activeFeeHint === 'distance' && (
+                              <div className="text-[10px] text-gray-600 bg-white border border-gray-200 rounded px-2.5 py-1.5">
+                                Áp dụng cho gói Hỏa tốc / Chuỗi Lạnh khi quãng đường vượt quá mức miễn phí ban đầu của gói cước.
+                              </div>
+                            )}
                           </div>
                         )}
                         {weightFee > 0 && (
-                          <div className="flex justify-between items-center text-gray-500">
-                            <span>
-                              Phí quá tải (vượt {billableWeight.toFixed(2)} kg
-                              {((length * width * height) / 5000) > weight ? ' - quy đổi thể tích' : ''}):
-                            </span>
-                            <span className="font-medium text-gray-800">+{formatCurrency(weightFee)}</span>
+                          <div className="flex flex-col gap-1">
+                            <div className="flex justify-between items-center text-gray-500">
+                              <button
+                                type="button"
+                                onClick={() => setActiveFeeHint((prev) => (prev === 'weight' ? null : 'weight'))}
+                                className="inline-flex items-center gap-1 hover:text-gray-800 transition-colors cursor-pointer"
+                              >
+                                <span>
+                                  Phí quá tải (vượt {billableWeight.toFixed(2)} kg
+                                  {((length * width * height) / 5000) > weight ? ' - quy đổi thể tích' : ''}):
+                                </span>
+                                <HelpCircle size={13} className="text-gray-400" />
+                              </button>
+                              <span className="font-medium text-gray-800">+{formatCurrency(weightFee)}</span>
+                            </div>
+                            {activeFeeHint === 'weight' && (
+                              <div className="text-[10px] text-gray-600 bg-white border border-gray-200 rounded px-2.5 py-1.5">
+                                Tính trên phần cân nặng vượt mức miễn phí (lấy giá trị lớn hơn giữa cân nặng thực và cân nặng quy đổi D×R×C / 5.000).
+                              </div>
+                            )}
                           </div>
                         )}
                         {fragileSurcharge > 0 && (
@@ -2262,15 +2296,38 @@ export const CreateOrderModal: React.FC<CreateOrderModalProps> = ({
                           </div>
                         )}
                         {insuranceFee > 0 && (
-                          <div className="flex justify-between items-center text-gray-500">
-                            <span>Phí bảo hiểm COD (0.5%):</span>
-                            <span className="font-medium text-gray-800">+{formatCurrency(insuranceFee)}</span>
+                          <div className="flex flex-col gap-1">
+                            <div className="flex justify-between items-center text-gray-500">
+                              <button
+                                type="button"
+                                onClick={() => setActiveFeeHint((prev) => (prev === 'insurance' ? null : 'insurance'))}
+                                className="inline-flex items-center gap-1 hover:text-gray-800 transition-colors cursor-pointer"
+                              >
+                                <span>Phí bảo hiểm COD (0.5%):</span>
+                                <HelpCircle size={13} className="text-gray-400" />
+                              </button>
+                              <span className="font-medium text-gray-800">+{formatCurrency(insuranceFee)}</span>
+                            </div>
+                            {activeFeeHint === 'insurance' && (
+                              <div className="text-[10px] text-gray-600 bg-white border border-gray-200 rounded px-2.5 py-1.5">
+                                Phí bảo hiểm COD = 0,5% × Tiền thu hộ COD (tối đa 50.000 đ), dùng để bảo vệ giá trị hàng hóa khi shipper thu hộ.
+                              </div>
+                            )}
                           </div>
                         )}
                         <div className="flex justify-between items-center font-bold text-sm border-t pt-2 mt-1">
                           <span className="text-[#161D25] uppercase tracking-wider text-[10px]">Tổng cước tạm tính:</span>
                           <span className="text-base text-[#bc0100] font-extrabold">{formatCurrency(totalAmount)}</span>
                         </div>
+                        {codAmount > 0 && (
+                          <div className="mt-1 p-2 bg-amber-50 border border-amber-200 rounded-md flex items-center justify-between">
+                            <div className="flex flex-col">
+                              <span className="text-[11px] font-bold text-amber-800">Tiền thu hộ COD</span>
+                              <span className="text-[9.5px] text-amber-700/80">Không tính vào cước (thu người nhận, hoàn trả người gửi)</span>
+                            </div>
+                            <span className="text-xs font-extrabold text-amber-700">{formatCurrency(codAmount)}</span>
+                          </div>
+                        )}
 
                         {formattedDeliveryEta && (
                           <div className="mt-2.5 p-2.5 bg-emerald-50 border border-emerald-200 rounded-lg flex items-center justify-between">

@@ -20,15 +20,33 @@ import { X, Minus, Plus, Locate, Maximize, Loader2 } from "lucide-react";
 
 import { cn } from "@/lib/utils";
 
-const GOONG_MAP_KEY = import.meta.env.VITE_GOONG_MAP_KEY;
+const GOONG_MAP_KEYS: string[] = Array.from(
+  new Set(
+    [
+      import.meta.env.VITE_GOONG_MAP_KEY,
+      import.meta.env.VITE_GOONG_MAP_KEY_1,
+      import.meta.env.VITE_GOONG_MAP_KEY_2,
+    ]
+      .map((k) => (typeof k === "string" ? k.trim() : ""))
+      .filter(Boolean)
+  )
+);
+
+const CARTO_FALLBACK_STYLES = {
+  dark: "https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json",
+  light: "https://basemaps.cartocdn.com/gl/positron-gl-style/style.json",
+};
+
+function getGoongStyleUrl(theme: "dark" | "light", keyIndex: number): string {
+  const key = GOONG_MAP_KEYS[keyIndex];
+  if (!key) return CARTO_FALLBACK_STYLES[theme];
+  const file = theme === "dark" ? "navigation_night.json" : "navigation_day.json";
+  return `https://tiles.goong.io/assets/${file}?api_key=${key}`;
+}
 
 const defaultStyles = {
-  dark: GOONG_MAP_KEY
-    ? `https://tiles.goong.io/assets/navigation_night.json?api_key=${GOONG_MAP_KEY}`
-    : "https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json",
-  light: GOONG_MAP_KEY
-    ? `https://tiles.goong.io/assets/navigation_day.json?api_key=${GOONG_MAP_KEY}`
-    : "https://basemaps.cartocdn.com/gl/positron-gl-style/style.json",
+  dark: getGoongStyleUrl("dark", 0),
+  light: getGoongStyleUrl("light", 0),
 };
 
 // A tile-less, dependency-free style with a transparent background. Use it for
@@ -314,9 +332,32 @@ const Map = forwardRef<MapRef, MapProps>(function Map(
       onViewportChangeRef.current?.(getViewport(map));
     };
 
+    let activeGoongKeyIndex = 0;
+    let switchedToCarto = GOONG_MAP_KEYS.length === 0;
+
+    const handleMapError = (e: any) => {
+      const status = e?.error?.status;
+      if (switchedToCarto) return;
+      if (status === 429 || status === 401 || status === 403) {
+        activeGoongKeyIndex++;
+        const themeKey = resolvedTheme === "dark" ? "dark" : "light";
+        if (activeGoongKeyIndex < GOONG_MAP_KEYS.length) {
+          const nextStyle = getGoongStyleUrl(themeKey, activeGoongKeyIndex);
+          currentStyleRef.current = nextStyle;
+          map.setStyle(nextStyle);
+        } else {
+          switchedToCarto = true;
+          const fallbackStyle = CARTO_FALLBACK_STYLES[themeKey];
+          currentStyleRef.current = fallbackStyle;
+          map.setStyle(fallbackStyle);
+        }
+      }
+    };
+
     map.on("load", loadHandler);
     map.on("styledata", styleDataHandler);
     map.on("move", handleMove);
+    map.on("error", handleMapError);
     setMapInstance(map);
 
     return () => {
@@ -324,6 +365,7 @@ const Map = forwardRef<MapRef, MapProps>(function Map(
       map.off("load", loadHandler);
       map.off("styledata", styleDataHandler);
       map.off("move", handleMove);
+      map.off("error", handleMapError);
       map.remove();
       setIsLoaded(false);
       setIsStyleLoaded(false);

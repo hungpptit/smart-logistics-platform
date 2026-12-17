@@ -29,7 +29,8 @@ import {
   Banknote,
   Clock,
   Pencil,
-  Zap
+  Zap,
+  X
 } from 'lucide-react';
 
 interface PackageItem {
@@ -57,6 +58,7 @@ interface OrderPayment {
   paymentMethod: 'CASH' | 'BANK_TRANSFER' | 'E_WALLET' | 'COD';
   paymentStatus: 'UNPAID' | 'PAID' | 'REFUNDED';
   shippingPaymentStatus?: 'UNPAID' | 'PAID' | 'REFUNDED';
+  shippingCollectionStatus?: string;
   codCollectionStatus?: string;
 }
 
@@ -81,6 +83,7 @@ interface Order {
   scheduledPickupAt?: string | null;
   originFacilityId?: string | null;
   destinationFacilityId?: string | null;
+  estimatedShippingFee?: number;
   senderName?: string;
   senderPhone?: string;
   pickupAddressText: string;
@@ -334,6 +337,117 @@ export const OrderTab: React.FC = () => {
     // Không hoàn cước chiều đi khi đơn đã chạy giao thất bại / chuyển hoàn / hoàn trả
     return ['PICK_FAILED', 'CANCELLED'].includes(order.status);
   };
+  const [returnOtpModal, setReturnOtpModal] = useState<{
+    isOpen: boolean;
+    order: Order | null;
+    otpCode: string;
+    sending: boolean;
+    confirming: boolean;
+    sentInfo: string | null;
+    error: string | null;
+  }>({
+    isOpen: false,
+    order: null,
+    otpCode: '',
+    sending: false,
+    confirming: false,
+    sentInfo: null,
+    error: null,
+  });
+
+  const handleSendReturnOtp = async (targetOrder: Order) => {
+    if (!token) return;
+    setReturnOtpModal((prev) => ({ ...prev, sending: true, error: null }));
+    try {
+      const response = await fetch(`${CONFIG.API_BASE_URL}/orders/${targetOrder.id}/standard-return/send-otp`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+      });
+      const data = await response.json();
+      if (response.ok && data.success) {
+        setReturnOtpModal((prev) => ({
+          ...prev,
+          sending: false,
+          sentInfo: data.message || `Đã gửi mã OTP về email ${data.data?.maskedEmail || 'người gửi'}.`,
+        }));
+      } else {
+        setReturnOtpModal((prev) => ({
+          ...prev,
+          sending: false,
+          error: data.message || 'Không thể gửi mã OTP hoàn hàng.',
+        }));
+      }
+    } catch {
+      setReturnOtpModal((prev) => ({
+        ...prev,
+        sending: false,
+        error: 'Không thể kết nối máy chủ để gửi mã OTP.',
+      }));
+    }
+  };
+
+  const handleConfirmReturnWithOtp = async () => {
+    if (!token || !returnOtpModal.order) return;
+    const cleanedOtp = returnOtpModal.otpCode.trim();
+    if (!cleanedOtp) {
+      setReturnOtpModal((prev) => ({ ...prev, error: 'Vui lòng nhập mã OTP 6 chữ số từ email người gửi.' }));
+      return;
+    }
+    const targetOrder = returnOtpModal.order;
+    const returnFee = getStandardReturnFee(targetOrder);
+    setReturnOtpModal((prev) => ({ ...prev, confirming: true, error: null }));
+    try {
+      const response = await fetch(`${CONFIG.API_BASE_URL}/orders/${targetOrder.id}/status`, {
+        method: 'PUT',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          status: 'RETURNED',
+          returnOtp: cleanedOtp,
+          reason: `Đã hoàn trả hàng cho người gửi tại bưu cục gốc (xác thực OTP email). Không hoàn cước chiều đi; phí hoàn chiều về (70% cước gốc) cần thu người gửi: ${returnFee.toLocaleString('vi-VN')} đ.`,
+        }),
+      });
+      const data = await response.json();
+      if (response.ok && data.success) {
+        setReturnOtpModal({
+          isOpen: false,
+          order: null,
+          otpCode: '',
+          sending: false,
+          confirming: false,
+          sentInfo: null,
+          error: null,
+        });
+        showAlert(
+          'XÁC NHẬN HOÀN TRẢ THÀNH CÔNG',
+          'Đã xác thực OTP và hoàn tất trả hàng cho người gửi.',
+          'success'
+        );
+        if (selectedOrder?.id === targetOrder.id) {
+          fetchOrderDetail(targetOrder.id);
+        }
+        fetchOrders(currentPage);
+      } else {
+        setReturnOtpModal((prev) => ({
+          ...prev,
+          confirming: false,
+          error: data.message || 'Mã OTP không hợp lệ hoặc đã hết hạn.',
+        }));
+      }
+    } catch {
+      setReturnOtpModal((prev) => ({
+        ...prev,
+        confirming: false,
+        error: 'Không thể kết nối máy chủ để xác nhận hoàn trả.',
+      }));
+    }
+  };
+
   const isStandardOrder = (order?: Order | null) =>
     Boolean(order && order.service?.serviceCode !== 'EXPRESS');
   const getStandardReturnFee = (order?: Order | null) => {
@@ -715,6 +829,67 @@ export const OrderTab: React.FC = () => {
           setActionLoading(false);
         }
       }
+    });
+  };
+
+  const handleBulkReadyForPickup = () => {
+    if (!token) return;
+    setConfirmDialog({
+      isOpen: true,
+      title: 'SẴN SÀNG LẤY HÀNG HÀNG LOẠT',
+      message:
+        'Chuyển toàn bộ đơn Lấy tận nơi đang ở trạng thái Đã tạo đơn sang Sẵn sàng lấy hàng để hệ thống điều phối tài xế? (Các đơn Gửi tại kho sẽ được giữ nguyên).',
+      type: 'info',
+      confirmText: 'Xác nhận hàng loạt',
+      cancelText: 'Hủy bỏ',
+      onConfirm: async () => {
+        setConfirmDialog((prev) => ({ ...prev, isOpen: false }));
+        setActionLoading(true);
+        try {
+          const response = await fetch(`${CONFIG.API_BASE_URL}/orders/bulk-ready-for-pickup`, {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${token}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({}),
+          });
+          const data = await response.json();
+          if (response.ok && data.success && data.data) {
+            const { updatedCount, failedCount, totalMatched } = data.data;
+            if (totalMatched === 0) {
+              showAlert(
+                'KHÔNG CÓ ĐƠN PHÙ HỢP',
+                'Hiện không có đơn Lấy tận nơi nào ở trạng thái Đã tạo đơn.',
+                'info'
+              );
+            } else if (failedCount > 0) {
+              showAlert(
+                'HOÀN TẤT MỘT PHẦN',
+                `Đã chuyển ${updatedCount}/${totalMatched} đơn sang Sẵn sàng lấy hàng (${failedCount} đơn không thể cập nhật).`,
+                'info'
+              );
+            } else {
+              showAlert(
+                'THÔNG BÁO THÀNH CÔNG',
+                `Đã chuyển ${updatedCount} đơn hàng sang trạng thái Sẵn sàng lấy hàng!`,
+                'success'
+              );
+            }
+            if (selectedOrder) {
+              fetchOrderDetail(selectedOrder.id);
+            }
+            fetchOrders(currentPage);
+          } else {
+            showAlert('LỖI CẬP NHẬT', data.message || 'Không thể cập nhật trạng thái hàng loạt.', 'error');
+          }
+        } catch (err) {
+          console.error(err);
+          showAlert('LỖI KẾT NỐI', 'Lỗi kết nối máy chủ khi cập nhật hàng loạt.', 'error');
+        } finally {
+          setActionLoading(false);
+        }
+      },
     });
   };
 
@@ -1258,6 +1433,22 @@ export const OrderTab: React.FC = () => {
                   <FileSpreadsheet size={16} />
                   <span>Tạo Đơn Loạt (Excel)</span>
                 </button>
+
+                {isCustomer && (
+                  <button
+                    onClick={handleBulkReadyForPickup}
+                    disabled={isCustomerDisabled || actionLoading}
+                    className={`text-white px-3.5 py-2 rounded text-xs font-bold uppercase tracking-wider transition-colors flex items-center gap-1.5 shadow-sm whitespace-nowrap shrink-0 ${
+                      isCustomerDisabled || actionLoading
+                        ? 'bg-gray-400 opacity-50 cursor-not-allowed'
+                        : 'bg-teal-600 hover:bg-teal-700 cursor-pointer'
+                    }`}
+                    title="Chuyển toàn bộ đơn Lấy tận nơi (Đã tạo đơn) sang Sẵn sàng lấy hàng"
+                  >
+                    <CheckCircle size={16} />
+                    <span>Sẵn sàng lấy hàng</span>
+                  </button>
+                )}
               </>
             )}
           </div>
@@ -1341,7 +1532,9 @@ export const OrderTab: React.FC = () => {
                                     Đã trả cước, cần xem xét lấy lại
                                   </span>
                                 )}
-                                {order.status === 'DELIVERY_FAILED' && (
+                                {(order.status === 'DELIVERY_FAILED' ||
+                                  ((order.status === 'AT_HUB' || order.status === 'OUT_FOR_DELIVERY') &&
+                                    (order.deliveryFailedCount ?? 0) > 0)) && (
                                   <span
                                     className={`inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold border ${
                                       (order.deliveryFailedCount ?? 1) >= 3
@@ -1351,7 +1544,7 @@ export const OrderTab: React.FC = () => {
                                   >
                                     {(order.deliveryFailedCount ?? 1) >= 3
                                       ? `Lần ${order.deliveryFailedCount}/3 • Đủ ĐK chuyển hoàn`
-                                      : `Lần ${order.deliveryFailedCount ?? 1}/3 • Bắt buộc giao lại`}
+                                      : `Giao thất bại ${order.deliveryFailedCount ?? 1}/3 • Bắt buộc giao lại`}
                                   </span>
                                 )}
                                 {order.hasSuccessfulRefund && (
@@ -1630,7 +1823,20 @@ export const OrderTab: React.FC = () => {
                         selectedOrder.status === 'RETURNING' ||
                         selectedOrder.status === 'RETURNED') ? (
                         <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-white/80 border border-current/20">
-                          Phí hoàn 70%: {formatPrice(getStandardReturnFee(selectedOrder))}
+                          {(() => {
+                            const retFee = getStandardReturnFee(selectedOrder);
+                            const pay = selectedOrder.payment;
+                            const isOutboundPaidOrCollected =
+                              pay?.shippingPaymentStatus === 'PAID' ||
+                              pay?.shippingCollectionStatus === 'COLLECTED' ||
+                              pay?.shippingCollectionStatus === 'REMITTED';
+                            const outboundUnpaid = !isOutboundPaidOrCollected
+                              ? Number(pay?.finalShippingFee ?? selectedOrder.estimatedShippingFee ?? 0)
+                              : 0;
+                            return outboundUnpaid > 0
+                              ? `Cần thu: ${formatPrice(outboundUnpaid + retFee)}`
+                              : `Phí hoàn 70%: ${formatPrice(retFee)}`;
+                          })()}
                         </span>
                       ) : (selectedOrder.collectedShippingAmount ?? 0) > 0 && (
                         <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-white/80 border border-current/20">
@@ -1643,11 +1849,28 @@ export const OrderTab: React.FC = () => {
                         ? 'Khoản cước trả trước của đơn hàng này đã được hoàn thủ công. Hệ thống đã khóa không cho đi giao lại.'
                         : selectedOrder.status === 'DELIVERY_FAILED' && (selectedOrder.deliveryFailedCount ?? 1) < 3
                           ? 'Theo quy định bắt buộc giao lại tối thiểu 2 lần (tổng 3 lần thất bại), hiện chưa được phép chuyển hoàn. Chỉ kho đang giữ hàng được bấm Cho đi giao lại.'
-                          : selectedOrder.status === 'RETURNING' && !isPackageBackAtOrigin(selectedOrder)
-                            ? `Đơn đang luân chuyển ngược chiều về bưu cục gốc (chưa về tới kho gốc nên chưa thể chốt hoàn trả). Không hoàn cước chiều đi; phí hoàn 70% cần thu người gửi: ${formatPrice(getStandardReturnFee(selectedOrder))}.`
-                            : selectedOrder.status === 'RETURNING' && isPackageBackAtOrigin(selectedOrder)
-                              ? `Kiện hàng đã về tới bưu cục gốc, sẵn sàng bàn giao trả lại người gửi. Không hoàn cước chiều đi; phí hoàn 70% cần thu người gửi: ${formatPrice(getStandardReturnFee(selectedOrder))}.`
-                              : `Không hoàn cước chiều đi; phí hoàn chiều về (70% cước gốc) thu từ người gửi: ${formatPrice(getStandardReturnFee(selectedOrder))}.`}
+                          : (() => {
+                              const retFee = getStandardReturnFee(selectedOrder);
+                              const pay = selectedOrder.payment;
+                              const isOutboundPaidOrCollected =
+                                pay?.shippingPaymentStatus === 'PAID' ||
+                                pay?.shippingCollectionStatus === 'COLLECTED' ||
+                                pay?.shippingCollectionStatus === 'REMITTED';
+                              const outboundUnpaid = !isOutboundPaidOrCollected
+                                ? Number(pay?.finalShippingFee ?? selectedOrder.estimatedShippingFee ?? 0)
+                                : 0;
+                              const feeSentence =
+                                outboundUnpaid > 0
+                                  ? `Chiều đi chưa thu (${formatPrice(outboundUnpaid)}) + phí hoàn 70% (${formatPrice(retFee)}) = Tổng cần thu người gửi: ${formatPrice(outboundUnpaid + retFee)}.`
+                                  : `Cước chiều đi đã thanh toán/đã thu (không hoàn lại); phí hoàn 70% cần thu người gửi: ${formatPrice(retFee)}.`;
+                              if (selectedOrder.status === 'RETURNING' && !isPackageBackAtOrigin(selectedOrder)) {
+                                return `Đơn đang luân chuyển ngược chiều về bưu cục gốc (chưa về tới kho gốc nên chưa thể chốt hoàn trả). ${feeSentence}`;
+                              }
+                              if (selectedOrder.status === 'RETURNING' && isPackageBackAtOrigin(selectedOrder)) {
+                                return `Kiện hàng đã về tới bưu cục gốc, sẵn sàng bàn giao trả lại người gửi. ${feeSentence}`;
+                              }
+                              return feeSentence;
+                            })()}
                     </p>
                   </div>
                 )}
@@ -1726,7 +1949,8 @@ export const OrderTab: React.FC = () => {
                       )
                     )}
                   </div>
-                ) : (selectedOrder.pickupType === 'PICKUP' || selectedOrder.scheduledPickupAt) && (() => {
+                ) : !['RETURNING', 'RETURNED', 'DELIVERED', 'COMPLETED', 'CANCELLED'].includes(selectedOrder.status) &&
+                  (selectedOrder.pickupType === 'PICKUP' || selectedOrder.scheduledPickupAt) && (() => {
                   const histories = selectedOrder.statusHistory || [];
                   const pickedUpEvent = histories.find((h) => h.status === 'PICKED_UP');
                   const hasPickFailedHistory = histories.some((h) => h.status === 'PICK_FAILED');
@@ -1865,14 +2089,30 @@ export const OrderTab: React.FC = () => {
                   </div>
                   <div className="text-[9px] text-gray-400 mt-1 uppercase font-bold tracking-wider flex items-center justify-between flex-wrap gap-1">
                     <span>Thanh toán bởi: {selectedOrder.payment?.feePayer === 'SENDER' ? 'Người gửi' : 'Người nhận'} ({selectedOrder.payment?.paymentMethod})</span>
-                    {selectedOrder.payment?.shippingPaymentStatus && (
-                      <span className={`px-1.5 py-0.5 rounded text-[9px] font-bold ${selectedOrder.payment.shippingPaymentStatus === 'PAID'
-                          ? 'bg-emerald-100 text-emerald-700'
-                          : 'bg-amber-100 text-amber-700'
-                        }`}>
-                        CƯỚC: {selectedOrder.payment.shippingPaymentStatus === 'PAID' ? 'ĐÃ THANH TOÁN' : 'CHƯA THANH TOÁN'}
-                      </span>
-                    )}
+                    {selectedOrder.payment?.shippingPaymentStatus && (() => {
+                      const pay = selectedOrder.payment!;
+                      const isPaid =
+                        pay.shippingPaymentStatus === 'PAID' ||
+                        pay.shippingCollectionStatus === 'REMITTED';
+                      const isCollectedCash = !isPaid && pay.shippingCollectionStatus === 'COLLECTED';
+                      return (
+                        <span
+                          className={`px-1.5 py-0.5 rounded text-[9px] font-bold ${
+                            isPaid
+                              ? 'bg-emerald-100 text-emerald-700'
+                              : isCollectedCash
+                                ? 'bg-teal-100 text-teal-800'
+                                : 'bg-amber-100 text-amber-700'
+                          }`}
+                        >
+                          {isPaid
+                            ? 'CƯỚC: ĐÃ THANH TOÁN'
+                            : isCollectedCash
+                              ? 'CƯỚC: ĐÃ THU TIỀN MẶT'
+                              : 'CƯỚC: CHƯA THANH TOÁN'}
+                        </span>
+                      );
+                    })()}
                   </div>
                   {isCustomer && isUnpaidShipping(selectedOrder) && (
                     <div className="mt-2 pt-2 border-t border-gray-200">
@@ -2067,14 +2307,26 @@ export const OrderTab: React.FC = () => {
                       (canConfirmStandardReturnAtOrigin(selectedOrder) ? (
                         <button
                           onClick={() => {
-                            const returnFee = getStandardReturnFee(selectedOrder);
-                            handleTransitionRecoveryStatus(
-                              selectedOrder,
-                              'RETURNED',
-                              'XÁC NHẬN ĐÃ HOÀN TRẢ NGƯỜI GỬI',
-                              `Xác nhận đã bàn giao trả lại kiện hàng ${selectedOrder.orderCode} cho người gửi tại bưu cục gốc? Không hoàn cước chiều đi; phí hoàn 70% cần thu người gửi: ${formatPrice(returnFee)}.`,
-                              `Đã hoàn trả hàng cho người gửi tại bưu cục gốc. Không hoàn cước chiều đi; phí hoàn chiều về (70% cước gốc) cần thu người gửi: ${returnFee.toLocaleString('vi-VN')} đ.`
-                            );
+                            if (isAdmin) {
+                              const returnFee = getStandardReturnFee(selectedOrder);
+                              handleTransitionRecoveryStatus(
+                                selectedOrder,
+                                'RETURNED',
+                                'XÁC NHẬN ĐÃ HOÀN TRẢ NGƯỜI GỬI',
+                                `Xác nhận đã bàn giao trả lại kiện hàng ${selectedOrder.orderCode} cho người gửi tại bưu cục gốc? Không hoàn cước chiều đi; phí hoàn 70% cần thu người gửi: ${formatPrice(returnFee)}.`,
+                                `Đã hoàn trả hàng cho người gửi tại bưu cục gốc. Không hoàn cước chiều đi; phí hoàn chiều về (70% cước gốc) cần thu người gửi: ${returnFee.toLocaleString('vi-VN')} đ.`
+                              );
+                            } else {
+                              setReturnOtpModal({
+                                isOpen: true,
+                                order: selectedOrder,
+                                otpCode: '',
+                                sending: false,
+                                confirming: false,
+                                sentInfo: null,
+                                error: null,
+                              });
+                            }
                           }}
                           disabled={actionLoading}
                           className="flex-1 bg-slate-800 hover:bg-slate-900 text-white font-bold text-xs py-2.5 px-4 rounded-lg flex items-center justify-center gap-2 shadow-sm transition-all cursor-pointer uppercase tracking-wider disabled:opacity-50"
@@ -2328,11 +2580,107 @@ export const OrderTab: React.FC = () => {
           fetchOrders(currentPage);
         }}
         token={token}
-        facilityId={facilityFilter || userAssignedFacilityId || undefined}
+        facilityId={isAdmin ? (facilityFilter || undefined) : (userAssignedFacilityId || facilityFilter || undefined)}
+        assignedFacility={user?.staffProfile?.assignedFacility || null}
         facilities={facilities}
         isAdmin={isAdmin}
         initialRouteType={selectedAiRouteType}
       />
+
+      {/* Custom Confirmation Popup Modal */}
+      {returnOtpModal.isOpen && returnOtpModal.order && (
+        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs z-50 flex items-center justify-center p-4 animate-fade-in">
+          <div className="bg-white rounded-2xl shadow-2xl max-w-md w-full p-6 border border-slate-100 space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="text-base font-extrabold text-slate-900 uppercase tracking-wide">
+                  Xác thực OTP nhận hàng hoàn
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Đơn <strong className="text-slate-800">{returnOtpModal.order.orderCode}</strong> · Phí hoàn 70%:{' '}
+                  <strong className="text-purple-700">{formatPrice(getStandardReturnFee(returnOtpModal.order))}</strong>
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setReturnOtpModal((prev) => ({ ...prev, isOpen: false }))}
+                className="text-slate-400 hover:text-slate-600 p-1 cursor-pointer"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 text-xs text-amber-900 leading-relaxed">
+              Để chống xác nhận khống, vui lòng gửi mã OTP 6 số về email của người gửi và nhập mã người gửi cung cấp tại quầy.
+            </div>
+
+            <button
+              type="button"
+              disabled={returnOtpModal.sending || returnOtpModal.confirming}
+              onClick={() => handleSendReturnOtp(returnOtpModal.order!)}
+              className="w-full py-2 px-3 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 text-xs font-bold transition-colors cursor-pointer disabled:opacity-50"
+            >
+              {returnOtpModal.sending
+                ? 'Đang gửi OTP về email người gửi...'
+                : returnOtpModal.sentInfo
+                  ? 'Gửi lại mã OTP mới'
+                  : '1. Gửi mã OTP về Email người gửi'}
+            </button>
+
+            {returnOtpModal.sentInfo && (
+              <div className="text-xs font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-2">
+                {returnOtpModal.sentInfo}
+              </div>
+            )}
+
+            <div className="space-y-1.5">
+              <label className="text-xs font-bold text-slate-700 block">
+                2. Nhập mã OTP 6 chữ số từ người gửi
+              </label>
+              <input
+                type="text"
+                inputMode="numeric"
+                maxLength={6}
+                value={returnOtpModal.otpCode}
+                onChange={(e) =>
+                  setReturnOtpModal((prev) => ({
+                    ...prev,
+                    otpCode: e.target.value.replace(/\D/g, '').slice(0, 6),
+                    error: null,
+                  }))
+                }
+                placeholder="Nhập 6 số OTP..."
+                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-center font-mono text-lg font-extrabold tracking-[0.4em] focus:outline-none focus:ring-2 focus:ring-[#bc0100]"
+              />
+            </div>
+
+            {returnOtpModal.error && (
+              <div className="text-xs font-semibold text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2">
+                {returnOtpModal.error}
+              </div>
+            )}
+
+            <div className="flex gap-2.5 pt-1">
+              <button
+                type="button"
+                disabled={returnOtpModal.confirming}
+                onClick={() => setReturnOtpModal((prev) => ({ ...prev, isOpen: false }))}
+                className="flex-1 px-4 py-2.5 rounded-xl border border-slate-300 text-slate-700 hover:bg-slate-100 text-xs font-bold cursor-pointer disabled:opacity-50"
+              >
+                Hủy bỏ
+              </button>
+              <button
+                type="button"
+                disabled={returnOtpModal.confirming || returnOtpModal.otpCode.trim().length < 6}
+                onClick={handleConfirmReturnWithOtp}
+                className="flex-1 px-4 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+              >
+                {returnOtpModal.confirming ? 'Đang xác nhận...' : 'Xác nhận hoàn trả'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Custom Confirmation Popup Modal */}
       {confirmDialog.isOpen && (

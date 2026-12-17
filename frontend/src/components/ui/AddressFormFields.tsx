@@ -289,10 +289,10 @@ export const AddressFormFields: React.FC<AddressFormFieldsProps> = ({
       }
     }
 
-    let lat: number | undefined;
-    let lng: number | undefined;
+    let lat: number | undefined = suggestion.geometry?.location?.lat;
+    let lng: number | undefined = suggestion.geometry?.location?.lng;
 
-    if (token) {
+    if ((!lat || !lng) && token) {
       try {
         if (suggestion.place_id) {
           const res = await fetch(`${CONFIG.API_BASE_URL}/locations/place-detail?placeId=${suggestion.place_id}`, {

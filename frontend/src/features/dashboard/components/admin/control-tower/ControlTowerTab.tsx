@@ -559,9 +559,8 @@ export const ControlTowerTab: React.FC = () => {
             </div>
           </Card>
 
-          {/* ------------------------------------------------------------ Fleet + COD */}
-          <div className="grid grid-cols-1 xl:grid-cols-2 gap-5">
-            <Card title="Đội xe & tuyến vận chuyển" subtitle="Năng lực vận tải và hiệu quả tuyến trong kỳ" icon={<Truck size={15} />}>
+          {/* ------------------------------------------------------------ Fleet */}
+          <Card title="Đội xe & tuyến vận chuyển" subtitle="Năng lực vận tải và hiệu quả tuyến trong kỳ" icon={<Truck size={15} />}>
               <div className="grid grid-cols-2 gap-5">
                 <div>
                   <div className="flex items-baseline justify-between text-xs mb-2">
@@ -636,7 +635,63 @@ export const ControlTowerTab: React.FC = () => {
               </div>
             </Card>
 
-            <Card title="Dòng tiền COD" subtitle={`${int(cod.orders)} đơn có thu hộ trong kỳ`} icon={<Banknote size={15} />}>
+          {/* ------------------------------------------------------------ Cashflow (Shipping Fee + COD) */}
+          <div className="grid grid-cols-1 xl:grid-cols-2 gap-5">
+            {(() => {
+              const ship = data.shippingCashflow ?? {
+                orders: 0,
+                total: 0,
+                remitted: 0,
+                heldByDrivers: 0,
+                pendingCollection: 0,
+              };
+              return (
+                <Card
+                  title="Dòng tiền cước vận chuyển"
+                  subtitle={`${int(ship.orders)} đơn phát sinh cước (gồm bảo hiểm & phí hoàn) trong kỳ`}
+                  icon={<Wallet size={15} />}
+                >
+                  <div className="text-[11px] text-slate-500">Tổng doanh thu cước ghi nhận</div>
+                  <div className="text-2xl font-bold text-slate-900 tabular-nums">{vnd(ship.total)}</div>
+                  <div className="mt-4">
+                    <SegmentBar
+                      height={12}
+                      segments={[
+                        { label: 'Thực tế đã về công ty', value: ship.remitted, color: VIZ.status.good },
+                        { label: 'Tài xế đang giữ', value: ship.heldByDrivers, color: VIZ.status.warning },
+                        { label: 'Chưa thu', value: ship.pendingCollection, color: '#e2e8f0' },
+                      ]}
+                    />
+                  </div>
+                  <div className="grid grid-cols-3 gap-3 mt-4">
+                    {[
+                      { label: 'Thực tế đã về công ty', value: ship.remitted, color: VIZ.status.good },
+                      { label: 'Tài xế đang giữ', value: ship.heldByDrivers, color: VIZ.status.warning },
+                      { label: 'Chưa thu', value: ship.pendingCollection, color: '#cbd5e1' },
+                    ].map(s => (
+                      <div key={s.label}>
+                        <div className="text-[11px] text-slate-500 flex items-center gap-1.5">
+                          <span className="w-2 h-2 rounded-full" style={{ background: s.color }} />
+                          {s.label}
+                        </div>
+                        <div className="text-sm font-bold text-slate-900 tabular-nums mt-0.5">{vnd(s.value)}</div>
+                        <div className="text-[10px] text-slate-400 tabular-nums">
+                          {ship.total > 0 ? `${Math.round((s.value / ship.total) * 100)}%` : '—'}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                  <div className="mt-5 rounded-lg p-3 flex items-center gap-3 text-xs bg-slate-50 text-slate-600">
+                    <Wallet size={16} className="text-slate-400 shrink-0" />
+                    <span>
+                      Bao gồm cước vận chuyển, phí bảo hiểm và phí hoàn trả 70%; tách riêng tiền mặt tài xế đang giữ chưa nộp về bưu cục.
+                    </span>
+                  </div>
+                </Card>
+              );
+            })()}
+
+            <Card title="Dòng tiền COD" subtitle={`${int(cod.orders)} đơn cần thu hộ trong kỳ (đã loại đơn hủy/hoàn)`} icon={<Banknote size={15} />}>
               <div className="text-[11px] text-slate-500">Tổng giá trị thu hộ</div>
               <div className="text-2xl font-bold text-slate-900 tabular-nums">{vnd(cod.total)}</div>
               <div className="mt-4">

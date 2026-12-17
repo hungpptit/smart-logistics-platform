@@ -8,12 +8,80 @@ export interface Cluster {
 
 export interface KMeansOptions {
   maxOrdersPerCluster?: number;
+  maxPickupPacksPerCluster?: number;
   maxWeightKg?: number;
   maxVolumeM3?: number;
   restarts?: number;
 }
 
 export class KMeansService {
+  private isPickupOrder(order: Order): boolean {
+    return (
+      order.status !== 'AT_HUB' &&
+      order.status !== 'OUT_FOR_DELIVERY' &&
+      order.status !== 'DELIVERED'
+    );
+  }
+
+  private getOrderCoords(order: Order): { lat: number | null; lng: number | null } {
+    const isPickup = this.isPickupOrder(order);
+    const lat = isPickup ? order.pickupLatitude : order.deliveryLatitude;
+    const lng = isPickup ? order.pickupLongitude : order.deliveryLongitude;
+    return { lat, lng };
+  }
+
+  private getOrderDemand(order: Order): { w: number; v: number } {
+    const pkg = (order as any).package;
+    const pkgs = (order as any).packages;
+    let w = 0;
+    let v = 0;
+
+    if (pkg) {
+      w = Number(pkg.weightKg || pkg.weight) || 0;
+      const width = Number(pkg.widthCm || pkg.width || 20) / 100;
+      const height = Number(pkg.heightCm || pkg.height || 20) / 100;
+      const length = Number(pkg.lengthCm || pkg.length || 20) / 100;
+      v = Number(pkg.volumeM3 || pkg.volume) || width * height * length;
+    } else if (pkgs && pkgs.length > 0) {
+      for (const p of pkgs) {
+        w += Number(p.weightKg || p.weight) || 0;
+        v += Number(p.volumeM3 || p.volume) || 0.004;
+      }
+    }
+
+    return {
+      w: w > 0 ? w : 1.0,
+      v: v > 0 ? v : 0.008,
+    };
+  }
+
+  private countEffectiveStops(clusterOrders: Order[]): {
+    effectiveStops: number;
+    pickupPacks: number;
+  } {
+    const pickupLocs = new Set<string>();
+    let deliveryStops = 0;
+    let pickupPacks = 0;
+
+    for (const o of clusterOrders) {
+      if (this.isPickupOrder(o)) {
+        pickupPacks++;
+        const coords = this.getOrderCoords(o);
+        if (coords.lat != null && coords.lng != null) {
+          pickupLocs.add(`${coords.lat.toFixed(4)},${coords.lng.toFixed(4)}`);
+        } else {
+          pickupLocs.add(`unknown_${o.id}`);
+        }
+      } else {
+        deliveryStops++;
+      }
+    }
+
+    return {
+      effectiveStops: pickupLocs.size + deliveryStops,
+      pickupPacks,
+    };
+  }
   /**
    * Calculates the Haversine distance between two coordinates in kilometers.
    */
@@ -40,75 +108,53 @@ export class KMeansService {
     if (orders.length === 0) return [];
     if (k <= 0) return [];
 
-    // Extract correct coordinates based on order status (Pickup vs Delivery)
-    const getOrderCoords = (order: Order) => {
-      const isPickup = order.status !== 'AT_HUB' && order.status !== 'OUT_FOR_DELIVERY' && order.status !== 'DELIVERED';
-      const lat = isPickup ? order.pickupLatitude : order.deliveryLatitude;
-      const lng = isPickup ? order.pickupLongitude : order.deliveryLongitude;
-      return { lat, lng };
-    };
-
     // Filter orders that have valid coordinates
     const validOrders = orders.filter((order) => {
-      const coords = getOrderCoords(order);
+      const coords = this.getOrderCoords(order);
       return coords.lat !== null && coords.lng !== null && coords.lat !== undefined && coords.lng !== undefined;
     });
 
     if (validOrders.length === 0) return [];
 
-    // Count unique physical location coordinates
+    // Count unique physical location coordinates & effective stops (PICKUP same-shop shares 1 stop)
     const uniqueLocKeys = new Set<string>();
     for (const o of validOrders) {
-      const coords = getOrderCoords(o);
+      const coords = this.getOrderCoords(o);
       if (coords.lat != null && coords.lng != null) {
         uniqueLocKeys.add(`${coords.lat.toFixed(4)},${coords.lng.toFixed(4)}`);
       }
     }
 
-    // 1. Calculate physical capacity demands (Weight, Volume m3, Order Count)
+    // 1. Calculate physical capacity demands (Weight, Volume m3, Effective Stop Count)
     let totalWeightKg = 0;
     let totalVolumeM3 = 0;
 
     for (const o of validOrders) {
-      const pkg = (o as any).package;
-      const pkgs = (o as any).packages;
-      let w = 0;
-      let v = 0;
-
-      if (pkg) {
-        w = Number(pkg.weightKg || pkg.weight) || 0;
-        const width = Number(pkg.widthCm || pkg.width || 20) / 100;
-        const height = Number(pkg.heightCm || pkg.height || 20) / 100;
-        const length = Number(pkg.lengthCm || pkg.length || 20) / 100;
-        v = Number(pkg.volumeM3 || pkg.volume) || width * height * length;
-      } else if (pkgs && pkgs.length > 0) {
-        for (const p of pkgs) {
-          w += Number(p.weightKg || p.weight) || 0;
-          v += Number(p.volumeM3 || p.volume) || 0.004;
-        }
-      }
-
-      totalWeightKg += w > 0 ? w : 1.0;
-      totalVolumeM3 += v > 0 ? v : 0.008;
+      const demand = this.getOrderDemand(o);
+      totalWeightKg += demand.w;
+      totalVolumeM3 += demand.v;
     }
 
     // Standard Motorcycle Capacity Limits:
     const MAX_ORDERS_PER_DRIVER = options?.maxOrdersPerCluster ?? 25;
+    const MAX_PICKUP_PACKS_PER_DRIVER = options?.maxPickupPacksPerCluster ?? 50;
     const MAX_WEIGHT_PER_DRIVER = options?.maxWeightKg ?? 50.0;
     const MAX_VOLUME_PER_DRIVER = options?.maxVolumeM3 ?? 0.20;
 
+    const { effectiveStops, pickupPacks } = this.countEffectiveStops(validOrders);
     const weightK = Math.ceil(totalWeightKg / MAX_WEIGHT_PER_DRIVER);
     const volumeK = Math.ceil(totalVolumeM3 / MAX_VOLUME_PER_DRIVER);
-    const countK = Math.ceil(validOrders.length / MAX_ORDERS_PER_DRIVER);
+    const stopK = Math.ceil(effectiveStops / MAX_ORDERS_PER_DRIVER);
+    const pickupPackK = Math.ceil(pickupPacks / MAX_PICKUP_PACKS_PER_DRIVER);
 
-    const capacityK = Math.max(1, weightK, volumeK, countK);
+    const capacityK = Math.max(1, weightK, volumeK, stopK, pickupPackK);
 
-    // 2. Spatial spread
+    // 2. Spatial spread (avoid splitting narrow 1-3km corridors into 1 order/driver while preserving wide-area clusters)
     let maxDistanceKm = 0;
     for (let i = 0; i < validOrders.length; i++) {
-      const c1 = getOrderCoords(validOrders[i]);
+      const c1 = this.getOrderCoords(validOrders[i]);
       for (let j = i + 1; j < validOrders.length; j++) {
-        const c2 = getOrderCoords(validOrders[j]);
+        const c2 = this.getOrderCoords(validOrders[j]);
         if (c1.lat != null && c1.lng != null && c2.lat != null && c2.lng != null) {
           const d = this.haversineDistance(c1.lat, c1.lng, c2.lat, c2.lng);
           if (d > maxDistanceKm) maxDistanceKm = d;
@@ -117,12 +163,60 @@ export class KMeansService {
     }
 
     let spatialK = 1;
-    if (maxDistanceKm > 1.0) {
+    if (maxDistanceKm > 3.0) {
       spatialK = Math.min(k, uniqueLocKeys.size);
+    } else if (maxDistanceKm > 1.0) {
+      spatialK = Math.min(
+        k,
+        uniqueLocKeys.size,
+        Math.ceil(maxDistanceKm / 2.0),
+        Math.max(1, Math.floor(validOrders.length / 3))
+      );
     }
 
     const idealK = Math.max(capacityK, spatialK);
     const targetK = Math.max(1, Math.min(k, idealK));
+
+    // Special case: All orders at a single shop/location (uniqueLocKeys.size === 1) needing >= 2 vehicles -> balanced LPT split
+    if (uniqueLocKeys.size === 1 && targetK >= 2) {
+      const singleCoord = this.getOrderCoords(validOrders[0]);
+      const baseCentroid = { lat: singleCoord.lat!, lng: singleCoord.lng! };
+      const balanced: Cluster[] = Array.from({ length: targetK }, (_, idx) => ({
+        id: idx + 1,
+        centroid: { ...baseCentroid },
+        orders: [],
+      }));
+      const clusterLoads = Array.from({ length: targetK }, () => ({ w: 0, v: 0, count: 0 }));
+
+      const sortedByDemand = [...validOrders].sort((a, b) => {
+        const da = this.getOrderDemand(a);
+        const db = this.getOrderDemand(b);
+        return db.w - da.w || db.v - da.v;
+      });
+
+      for (const ord of sortedByDemand) {
+        const d = this.getOrderDemand(ord);
+        let bestIdx = 0;
+        let lowestScore = Infinity;
+        for (let idx = 0; idx < targetK; idx++) {
+          const load = clusterLoads[idx];
+          const score =
+            load.w / MAX_WEIGHT_PER_DRIVER +
+            load.v / MAX_VOLUME_PER_DRIVER +
+            load.count / MAX_PICKUP_PACKS_PER_DRIVER;
+          if (score < lowestScore) {
+            lowestScore = score;
+            bestIdx = idx;
+          }
+        }
+        balanced[bestIdx].orders.push(ord);
+        clusterLoads[bestIdx].w += d.w;
+        clusterLoads[bestIdx].v += d.v;
+        clusterLoads[bestIdx].count += 1;
+      }
+
+      return balanced.filter((c) => c.orders.length > 0);
+    }
 
     // Multi-start K-Means: Chạy nhiều lần ngẫu nhiên và chọn nghiệm có Inertia (tổng bình phương sai) nhỏ nhất
     const parsedRestarts = Math.floor(Number(process.env.KMEANS_RESTARTS));
@@ -141,7 +235,7 @@ export class KMeansService {
         const randIdx = Math.floor(Math.random() * validOrders.length);
         if (!usedIndices.has(randIdx)) {
           usedIndices.add(randIdx);
-          const c = getOrderCoords(validOrders[randIdx]);
+          const c = this.getOrderCoords(validOrders[randIdx]);
           centroids.push({ lat: c.lat!, lng: c.lng! });
         }
       }
@@ -157,7 +251,7 @@ export class KMeansService {
 
         // Gán đơn vào tâm gần nhất
         for (let i = 0; i < validOrders.length; i++) {
-          const coords = getOrderCoords(validOrders[i]);
+          const coords = this.getOrderCoords(validOrders[i]);
           let minDist = Infinity;
           let closest = 0;
 
@@ -179,7 +273,7 @@ export class KMeansService {
         const newCentroids = Array.from({ length: targetK }, () => ({ latSum: 0, lngSum: 0, count: 0 }));
         for (let i = 0; i < validOrders.length; i++) {
           const clusterId = assignments[i];
-          const coords = getOrderCoords(validOrders[i]);
+          const coords = this.getOrderCoords(validOrders[i]);
           newCentroids[clusterId].latSum += coords.lat!;
           newCentroids[clusterId].lngSum += coords.lng!;
           newCentroids[clusterId].count++;
@@ -199,7 +293,7 @@ export class KMeansService {
       let currentInertia = 0;
       for (let i = 0; i < validOrders.length; i++) {
         const cId = assignments[i];
-        const coords = getOrderCoords(validOrders[i]);
+        const coords = this.getOrderCoords(validOrders[i]);
         const d = this.haversineDistance(coords.lat!, coords.lng!, centroids[cId].lat, centroids[cId].lng);
         currentInertia += d * d;
       }
@@ -241,42 +335,32 @@ export class KMeansService {
       }
     }
 
-    // Xử lý tràn tải thực tế đa chiều (Chỉ can thiệp khi vượt trần 25 đơn, 50kg, 0.20m3)
-    // Không ép phẳng Math.ceil(N / K), tôn trọng kích thước hình học tự nhiên của cụm
-    const getOrderDemand = (o: Order) => {
-      const pkg = (o as any).package;
-      let w = 1.0;
-      let v = 0.008;
-      if (pkg) {
-        w = Number(pkg.weightKg || pkg.weight) || 1.0;
-        const width = Number(pkg.widthCm || pkg.width || 20) / 100;
-        const height = Number(pkg.heightCm || pkg.height || 20) / 100;
-        const length = Number(pkg.lengthCm || pkg.length || 20) / 100;
-        v = Number(pkg.volumeM3 || pkg.volume) || width * height * length;
-      }
-      return { w, v };
-    };
-
     for (let iter = 0; iter < 10; iter++) {
       let overCapacityFound = false;
 
       for (let c = 0; c < targetK; c++) {
         const clusterOrders = clusters[c].orders;
-        let cWeight = clusterOrders.reduce((sum, o) => sum + getOrderDemand(o).w, 0);
-        let cVolume = clusterOrders.reduce((sum, o) => sum + getOrderDemand(o).v, 0);
+        let cWeight = clusterOrders.reduce((sum, o) => sum + this.getOrderDemand(o).w, 0);
+        let cVolume = clusterOrders.reduce((sum, o) => sum + this.getOrderDemand(o).v, 0);
 
-        while (
-          clusterOrders.length > MAX_ORDERS_PER_DRIVER ||
-          cWeight > MAX_WEIGHT_PER_DRIVER ||
-          cVolume > MAX_VOLUME_PER_DRIVER
-        ) {
+        const isClusterOverCapacity = () => {
+          const counts = this.countEffectiveStops(clusterOrders);
+          return (
+            counts.effectiveStops > MAX_ORDERS_PER_DRIVER ||
+            counts.pickupPacks > MAX_PICKUP_PACKS_PER_DRIVER ||
+            cWeight > MAX_WEIGHT_PER_DRIVER ||
+            cVolume > MAX_VOLUME_PER_DRIVER
+          );
+        };
+
+        while (isClusterOverCapacity()) {
           overCapacityFound = true;
 
           // Tìm đơn xa tâm nhất của cụm để chuyển đi
           let maxDist = -1;
           let furthestIdx = -1;
           for (let i = 0; i < clusterOrders.length; i++) {
-            const coords = getOrderCoords(clusterOrders[i]);
+            const coords = this.getOrderCoords(clusterOrders[i]);
             const dist = this.haversineDistance(coords.lat!, coords.lng!, clusters[c].centroid.lat, clusters[c].centroid.lng);
             if (dist > maxDist) {
               maxDist = dist;
@@ -287,8 +371,8 @@ export class KMeansService {
           if (furthestIdx === -1) break;
 
           const ordToMove = clusterOrders[furthestIdx];
-          const ordDemand = getOrderDemand(ordToMove);
-          const coords = getOrderCoords(ordToMove);
+          const ordDemand = this.getOrderDemand(ordToMove);
+          const coords = this.getOrderCoords(ordToMove);
 
           // Tìm cụm khác gần nhất còn dung lượng
           let bestOther = -1;
@@ -297,11 +381,13 @@ export class KMeansService {
           for (let other = 0; other < targetK; other++) {
             if (other === c) continue;
             const otherOrders = clusters[other].orders;
-            const otherWeight = otherOrders.reduce((sum, o) => sum + getOrderDemand(o).w, 0);
-            const otherVolume = otherOrders.reduce((sum, o) => sum + getOrderDemand(o).v, 0);
+            const otherWeight = otherOrders.reduce((sum, o) => sum + this.getOrderDemand(o).w, 0);
+            const otherVolume = otherOrders.reduce((sum, o) => sum + this.getOrderDemand(o).v, 0);
+            const otherCounts = this.countEffectiveStops([...otherOrders, ordToMove]);
 
             if (
-              otherOrders.length + 1 <= MAX_ORDERS_PER_DRIVER &&
+              otherCounts.effectiveStops <= MAX_ORDERS_PER_DRIVER &&
+              otherCounts.pickupPacks <= MAX_PICKUP_PACKS_PER_DRIVER &&
               otherWeight + ordDemand.w <= MAX_WEIGHT_PER_DRIVER &&
               otherVolume + ordDemand.v <= MAX_VOLUME_PER_DRIVER
             ) {
@@ -326,6 +412,25 @@ export class KMeansService {
       }
 
       if (!overCapacityFound) break;
+    }
+
+    // Recompute centroids after capacity balancing so Hungarian assignment uses accurate cluster centers
+    for (const cluster of clusters) {
+      if (cluster.orders.length === 0) continue;
+      let latSum = 0;
+      let lngSum = 0;
+      let count = 0;
+      for (const o of cluster.orders) {
+        const c = this.getOrderCoords(o);
+        if (c.lat != null && c.lng != null) {
+          latSum += c.lat;
+          lngSum += c.lng;
+          count++;
+        }
+      }
+      if (count > 0) {
+        cluster.centroid = { lat: latSum / count, lng: lngSum / count };
+      }
     }
 
     return clusters;

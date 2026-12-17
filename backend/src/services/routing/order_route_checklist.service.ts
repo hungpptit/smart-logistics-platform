@@ -102,8 +102,9 @@ export function sanitizeChecklistText(raw?: string | null, status?: string): str
     return 'Đơn hàng đã được bưu cục phân loại xong và sẵn sàng xuất kho đi giao';
   }
 
-  // Loại bỏ chi tiết nội bộ quét mã bưu kiện / mã ZONE kỹ thuật / từ khóa "AI" / tag cảnh báo GPS nội bộ
+  // Loại bỏ chi tiết nội bộ quét mã bưu kiện / mã ZONE kỹ thuật / từ khóa "AI" / tag cảnh báo GPS & idempotency [req:...]
   text = text.replace(/\s*\[Cảnh báo GPS:[^\]]*\]/gi, '');
+  text = text.replace(/\s*\[req:[^\]]*\]/gi, '');
   text = text.replace(/đã quét mã bưu kiện và xác nhận lấy hàng/gi, 'đã xác nhận lấy hàng');
   text = text.replace(/\s*\([A-Z0-9_-]*(?:ZONE|DISPATCH|INTER|INTRA|PROV|HUB|STATION)[A-Z0-9_-]*\)/gi, '');
   text = text.replace(/hệ thống AI phân tuyến/gi, 'bưu cục phân công');
@@ -278,7 +279,7 @@ export async function buildOrderRouteChecklist(order: any): Promise<RouteCheckli
     steps.push({
       key: 'CANCELLED',
       title: 'Đơn hàng đã hủy',
-      subtitle: cancelledHist?.reason || 'Đơn hàng đã được hủy theo yêu cầu',
+      subtitle: sanitizeChecklistText(cancelledHist?.reason, 'CANCELLED') || 'Đơn hàng đã được hủy theo yêu cầu',
       state: 'current',
       isDone: true,
       timestamp: cancelledHist?.createdAt || order.updatedAt || null,
@@ -299,7 +300,7 @@ export async function buildOrderRouteChecklist(order: any): Promise<RouteCheckli
     steps.push({
       key: 'PICK_FAILED',
       title: 'Lấy hàng chưa thành công',
-      subtitle: pickFailedHist?.reason || 'Shipper chưa thể lấy hàng, đang chờ sắp xếp lấy lại',
+      subtitle: sanitizeChecklistText(pickFailedHist?.reason, 'PICK_FAILED') || 'Shipper chưa thể lấy hàng, đang chờ sắp xếp lấy lại',
       state: 'current',
       isDone: true,
       timestamp: pickFailedHist?.createdAt || order.updatedAt || null,
@@ -416,7 +417,7 @@ export async function buildOrderRouteChecklist(order: any): Promise<RouteCheckli
       steps.push({
         key: 'IN_TRANSIT_LEG',
         title: `Đang trung chuyển tới ${getFacilityLabel(nextFac)}`,
-        subtitle: inTransitHist?.reason || 'Xe tải đang vận chuyển kiện hàng giữa các kho',
+        subtitle: sanitizeChecklistText(inTransitHist?.reason, 'IN_TRANSIT') || 'Xe tải đang vận chuyển kiện hàng giữa các kho',
         state: 'current',
         isDone: true,
         timestamp: inTransitHist?.createdAt || order.updatedAt || null,
@@ -430,7 +431,7 @@ export async function buildOrderRouteChecklist(order: any): Promise<RouteCheckli
     steps.push({
       key: 'IN_TRANSIT_LEG',
       title: 'Đang vận chuyển giữa các kho',
-      subtitle: inTransitHist?.reason || 'Xe tải đang trung chuyển đơn hàng',
+      subtitle: sanitizeChecklistText(inTransitHist?.reason, 'IN_TRANSIT') || 'Xe tải đang trung chuyển đơn hàng',
       state: 'current',
       isDone: true,
       timestamp: inTransitHist?.createdAt || order.updatedAt || null,
@@ -444,7 +445,7 @@ export async function buildOrderRouteChecklist(order: any): Promise<RouteCheckli
       steps.push({
         key: 'DELIVERY_FAILED',
         title: 'Giao hàng chưa thành công',
-        subtitle: deliveryFailedHist.reason || 'Không thể giao hàng cho người nhận',
+        subtitle: sanitizeChecklistText(deliveryFailedHist.reason, 'DELIVERY_FAILED') || 'Không thể giao hàng cho người nhận',
         state: 'completed',
         isDone: true,
         timestamp: deliveryFailedHist.createdAt || null,
@@ -459,7 +460,7 @@ export async function buildOrderRouteChecklist(order: any): Promise<RouteCheckli
         ? 'Đang hoàn trả trực tiếp về Người gửi'
         : 'Đang chuyển hoàn về người gửi',
       subtitle:
-        returningHist?.reason ||
+        sanitizeChecklistText(returningHist?.reason, 'RETURNING') ||
         (isDirectExpressReturn
           ? 'Shipper Hỏa tốc đang mang kiện quay đầu trả trực tiếp cho Người gửi (không qua kho)'
           : 'Kiện hàng đang trên đường hoàn trả'),
@@ -476,7 +477,7 @@ export async function buildOrderRouteChecklist(order: any): Promise<RouteCheckli
       title: 'Đã hoàn trả thành công',
       subtitle:
         status === 'RETURNED'
-          ? returnedHist?.reason || 'Đã trả lại kiện hàng cho người gửi'
+          ? sanitizeChecklistText(returnedHist?.reason, 'RETURNED') || 'Đã trả lại kiện hàng cho người gửi'
           : 'Dự kiến bàn giao lại tận tay cho người gửi',
       state: status === 'RETURNED' ? 'current' : 'upcoming',
       isDone: status === 'RETURNED',
@@ -492,7 +493,7 @@ export async function buildOrderRouteChecklist(order: any): Promise<RouteCheckli
     steps.push({
       key: 'OUT_FOR_DELIVERY',
       title: 'Đang giao hàng tới người nhận',
-      subtitle: deliveryHist?.reason || 'Shipper đã xuất phát đi giao hàng',
+      subtitle: sanitizeChecklistText(deliveryHist?.reason, 'OUT_FOR_DELIVERY') || 'Shipper đã xuất phát đi giao hàng',
       state: 'completed',
       isDone: true,
       timestamp: deliveryHist?.createdAt || null,
@@ -501,7 +502,7 @@ export async function buildOrderRouteChecklist(order: any): Promise<RouteCheckli
     steps.push({
       key: 'DELIVERY_FAILED',
       title: 'Giao hàng chưa thành công (Chờ giao lại)',
-      subtitle: deliveryFailedHist?.reason || 'Chưa liên hệ được người nhận, bưu cục sẽ sắp xếp giao lại',
+      subtitle: sanitizeChecklistText(deliveryFailedHist?.reason, 'DELIVERY_FAILED') || 'Chưa liên hệ được người nhận, bưu cục sẽ sắp xếp giao lại',
       state: 'current',
       isDone: true,
       timestamp: deliveryFailedHist?.createdAt || order.updatedAt || null,
@@ -527,7 +528,7 @@ export async function buildOrderRouteChecklist(order: any): Promise<RouteCheckli
     key: 'OUT_FOR_DELIVERY',
     title: 'Đang giao hàng tới người nhận',
     subtitle: isDelivered || isOutForDelivery
-      ? deliveryHist?.reason || 'Shipper đang giao kiện hàng tới địa chỉ người nhận'
+      ? sanitizeChecklistText(deliveryHist?.reason, 'OUT_FOR_DELIVERY') || 'Shipper đang giao kiện hàng tới địa chỉ người nhận'
       : 'Dự kiến phân công Shipper giao hàng chặng cuối',
     state: isOutForDelivery ? 'current' : isDelivered ? 'completed' : 'upcoming',
     isDone: isOutForDelivery || isDelivered,

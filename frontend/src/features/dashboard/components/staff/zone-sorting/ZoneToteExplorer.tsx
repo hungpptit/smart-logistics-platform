@@ -391,6 +391,11 @@ export const ZoneToteExplorer: React.FC<ZoneToteExplorerProps> = ({
                                     Từ: {tote.originFacilityName}
                                   </div>
                                 )}
+                                {!isInbound && tote.destinationFacilityName && (
+                                  <div className="text-[10px] text-sky-300/95 font-semibold mt-1">
+                                    Đích: {tote.destinationFacilityName}
+                                  </div>
+                                )}
                               </div>
 
                               <div className="flex flex-col items-end gap-1 shrink-0">

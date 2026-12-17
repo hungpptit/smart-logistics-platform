@@ -60,20 +60,20 @@ async function seedCase5TestOrders() {
   }
 
   const tangNhonPhuFac = await prisma.facility.findUnique({
-    where: { facilityCode: 'FAC-TD-TANGNHONPHU' },
+    where: { facilityCode: 'FAC-W-26842' },
     include: { facilityZones: true },
   });
   const linhTrungFac = await prisma.facility.findUnique({
-    where: { facilityCode: 'FAC-TD-LINHTRUNG' },
+    where: { facilityCode: 'FAC-W-26800' },
   });
   const xuanSonFac = await prisma.facility.findFirst({
-    where: { OR: [{ facilityCode: 'FAC-000050' }, { facilityName: { contains: 'Xuân Sơn' } }] },
+    where: { OR: [{ facilityCode: 'FAC-W-26584' }, { facilityName: { contains: 'Xuân Sơn' } }] },
   });
   const tayNinhFac = await prisma.facility.findUnique({
-    where: { facilityCode: 'FAC-WM-TAYNINH' },
+    where: { facilityCode: 'FAC-W-25552' },
   });
   const haDongFac = await prisma.facility.findUnique({
-    where: { facilityCode: 'FAC-WM-HADONG' },
+    where: { facilityCode: 'FAC-W-09556' },
   });
   const scRegion4Fac = await prisma.facility.findUnique({
     where: { facilityCode: 'FAC-SC-REGION4' },
@@ -81,7 +81,7 @@ async function seedCase5TestOrders() {
   });
 
   if (!tangNhonPhuFac) {
-    throw new Error('Không tìm thấy Bưu cục Tăng Nhơn Phú (FAC-TD-TANGNHONPHU)!');
+    throw new Error('Không tìm thấy Bưu cục Tăng Nhơn Phú (FAC-W-26842)!');
   }
 
   const zoneProvinceDispatch = tangNhonPhuFac.facilityZones.find(z => z.zoneCode === 'ZONE-W-PROVINCE-DISPATCH') || tangNhonPhuFac.facilityZones[0];
@@ -654,7 +654,7 @@ async function seedCase5TestOrders() {
 
   // 4. Lịch sử trạng thái chuẩn chỉ cho Case 5
   const staffTangNhonPhu = await prisma.user.findUnique({
-    where: { username: 'stf_tangnhonphu_1' },
+    where: { username: 'stf_w_26842' },
   });
 
   const case5Orders = [order1, order2, order3, order4, order5].filter(Boolean);

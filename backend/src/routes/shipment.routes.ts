@@ -201,5 +201,6 @@ router.patch(
 router.delete('/:id', shipmentController.delete);
 
 router.post('/load-tote', shipmentController.loadTote);
+router.post('/unload-tote', shipmentController.unloadTote);
 
 export default router;

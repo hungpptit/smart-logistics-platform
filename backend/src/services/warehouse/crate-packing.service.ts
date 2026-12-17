@@ -24,6 +24,8 @@ import {
 } from './packing.types';
 import { warehouseConfigService, WarehouseRuntimeConfig } from './warehouse-config.service';
 import { formatWarehouseErrorMessage, WarehouseMessages } from './warehouse-messages';
+import { resolveOrderNextFacilityId } from '../routing/facility_pipeline.helper';
+import { isStandardReturningOrder } from '../returns/standard-return.util';
 
 export const DEPARTED_FROM_OPEN_TOTE_ORDER_STATUSES: ReadonlySet<OrderStatus> = new Set([
   OrderStatus.OUT_FOR_DELIVERY,
@@ -137,6 +139,7 @@ export interface PackPackageTxInput {
   order: {
     id: string;
     orderCode: string;
+    status?: OrderStatus | string | null;
     service?: { serviceCode?: string | null } | null;
   };
   facilityId: string;
@@ -506,11 +509,28 @@ export class CratePackingService {
     const storageType: StorageType = resolved.storageType;
     const placeOnTop: boolean = resolved.placeOnTop;
 
-    // 1. Serialize concurrent packing operations on the same (facilityId, zoneCode, storageType) bucket
-    const lockKey = `crate_pack:${facilityId}:${zone.zoneCode}:${storageType}`;
+    const currentOrderStatus =
+      order.status ??
+      (await tx.order.findUnique({ where: { id: order.id }, select: { status: true } }))?.status ??
+      null;
+    const isReturningPkg = isStandardReturningOrder({
+      status: currentOrderStatus,
+      serviceCode: order.service?.serviceCode,
+    });
+
+    // 0. Resolve next-hop facility so totes never mix packages going to different next facilities
+    const nextFacilityRes = await resolveOrderNextFacilityId(order, facilityId, {
+      zoneCode: zone.zoneCode,
+      dbClient: tx as any,
+    });
+    const destinationFacilityId: string | null = nextFacilityRes.nextFacilityId;
+    const destBucketKey = destinationFacilityId ?? 'LOCAL';
+
+    // 1. Serialize concurrent packing operations on the same (facilityId, zoneCode, storageType, destinationFacilityId) bucket
+    const lockKey = `crate_pack:${facilityId}:${zone.zoneCode}:${storageType}:${destBucketKey}`;
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${lockKey}))`;
 
-    // 2. Check if package is already placed in any tote at THIS facility
+    // 2. Check if package is already placed in an active tote at THIS facility
     const existingFacilityScans = await tx.warehouseScan.findMany({
       where: {
         packageId: pkg.id,
@@ -520,12 +540,46 @@ export class CratePackingService {
       include: {
         toteBag: true,
       },
+      orderBy: { scannedAt: 'desc' },
     });
 
     for (const scan of existingFacilityScans) {
       const oldTote = scan.toteBag;
       if (!oldTote) continue;
       if (oldTote.status === ToteStatus.SEALED || oldTote.status === ToteStatus.LOADED) {
+        // Strict guard: only RETURNING orders (excluding RETURN totes) or DELIVERY_FAILED
+        // orders returning from a delivery attempt may bypass historical forward-leg SEALED/LOADED totes.
+        const canBypassForReturning =
+          isReturningPkg && !oldTote.zoneCode.toUpperCase().includes('RETURN');
+        const canBypassForRedelivery =
+          currentOrderStatus === OrderStatus.DELIVERY_FAILED;
+
+        if (canBypassForReturning || canBypassForRedelivery) {
+          if (canBypassForReturning) {
+            const leftFacilityAfterScan = await tx.warehouseScan.findFirst({
+              where: {
+                packageId: pkg.id,
+                facilityId: { not: facilityId },
+                scannedAt: { gt: scan.scannedAt },
+              },
+              select: { id: true },
+            });
+            if (leftFacilityAfterScan) {
+              continue;
+            }
+          }
+          const attemptedDeliveryAfterScan = await tx.orderStatusHistory.findFirst({
+            where: {
+              orderId: order.id,
+              status: { in: [OrderStatus.OUT_FOR_DELIVERY, OrderStatus.DELIVERY_FAILED] },
+              createdAt: { gte: scan.scannedAt },
+            },
+            select: { id: true },
+          });
+          if (attemptedDeliveryAfterScan) {
+            continue;
+          }
+        }
         const shortOld = extractShortToteCode(oldTote.toteCode);
         throw new BadRequestException(
           WarehouseMessages.packageLockedInCrate(
@@ -536,7 +590,7 @@ export class CratePackingService {
       }
     }
 
-    // Check idempotent re-scan: already inside an eligible OPEN standard tote of the exact same (facility, zone, storageType)
+    // Check idempotent re-scan: already inside an eligible OPEN standard tote of the exact same (facility, zone, storageType, destinationFacilityId)
     const sameBucketScan = existingFacilityScans.find(
       (s) =>
         s.toteBag &&
@@ -544,6 +598,7 @@ export class CratePackingService {
         s.toteBag.facilityId === facilityId &&
         s.toteBag.zoneCode === zone.zoneCode &&
         s.toteBag.storageType === storageType &&
+        (s.toteBag.destinationFacilityId ?? null) === destinationFacilityId &&
         isValidStandardToteCode(s.toteBag.toteCode, storageType) &&
         s.toteBag.maxWeightKg !== null
     );
@@ -631,16 +686,28 @@ export class CratePackingService {
       )
     );
 
-    // 4. Row-lock all OPEN totes for (facilityId, zoneCode, storageType) via FOR UPDATE
-    const lockedRows = await tx.$queryRaw<Array<{ id: string }>>`
-      SELECT id FROM "tote_bags"
-      WHERE "facility_id" = ${facilityId}::uuid
-        AND "zone_code" = ${zone.zoneCode}
-        AND "storage_type" = ${storageType}::"StorageType"
-        AND "status" = 'OPEN'::"ToteStatus"
-      ORDER BY "created_at" ASC
-      FOR UPDATE
-    `;
+    // 4. Row-lock all OPEN totes for (facilityId, zoneCode, storageType, destinationFacilityId) via FOR UPDATE
+    const lockedRows = destinationFacilityId
+      ? await tx.$queryRaw<Array<{ id: string }>>`
+          SELECT id FROM "tote_bags"
+          WHERE "facility_id" = ${facilityId}::uuid
+            AND "zone_code" = ${zone.zoneCode}
+            AND "storage_type" = ${storageType}::"StorageType"
+            AND "destination_facility_id" = ${destinationFacilityId}::uuid
+            AND "status" = 'OPEN'::"ToteStatus"
+          ORDER BY "created_at" ASC
+          FOR UPDATE
+        `
+      : await tx.$queryRaw<Array<{ id: string }>>`
+          SELECT id FROM "tote_bags"
+          WHERE "facility_id" = ${facilityId}::uuid
+            AND "zone_code" = ${zone.zoneCode}
+            AND "storage_type" = ${storageType}::"StorageType"
+            AND "destination_facility_id" IS NULL
+            AND "status" = 'OPEN'::"ToteStatus"
+          ORDER BY "created_at" ASC
+          FOR UPDATE
+        `;
     const lockedIds = lockedRows.map((r) => r.id);
 
     const openTotesDb =
@@ -653,7 +720,13 @@ export class CratePackingService {
                 include: {
                   package: {
                     include: {
-                      order: { select: { orderCode: true, status: true } },
+                      order: {
+                        select: {
+                          orderCode: true,
+                          status: true,
+                          service: { select: { serviceCode: true } },
+                        },
+                      },
                     },
                   },
                 },
@@ -665,11 +738,13 @@ export class CratePackingService {
         : [];
 
     // Convert DB rows into OpenCrateState[] for the pure packing engine (legacy totes safely filtered by engine)
-    const openCrateStates: OpenCrateState[] = openTotesDb.map((t) => {
+    // Also isolate RETURNING packages from forward-leg packages so they never share an OPEN tote.
+    const openCrateStates: OpenCrateState[] = openTotesDb.flatMap((t) => {
       const seen = new Set<string>();
       const activeItems: CratePlacementItem[] = [];
       let liveWeightKg = 0;
       let liveVolCm3 = 0;
+      let hasMixedDirection = false;
 
       for (const s of t.warehouseScans) {
         if (!s.packageId || !s.package || seen.has(s.packageId)) continue;
@@ -677,6 +752,14 @@ export class CratePackingService {
         if (s.packageId === pkg.id) continue;
         const ordStatus = s.package.order?.status;
         if (ordStatus && DEPARTED_FROM_OPEN_TOTE_ORDER_STATUSES.has(ordStatus)) continue;
+        const siblingIsReturning = isStandardReturningOrder({
+          status: ordStatus,
+          serviceCode: s.package.order?.service?.serviceCode,
+        });
+        if (siblingIsReturning !== isReturningPkg) {
+          hasMixedDirection = true;
+          break;
+        }
         seen.add(s.packageId);
 
         const w = Number(s.package.weight || 0);
@@ -698,25 +781,31 @@ export class CratePackingService {
         });
       }
 
-      return {
-        crateId: t.id,
-        crateCode: t.toteCode,
-        shortCode: extractShortToteCode(t.toteCode),
-        facilityId: t.facilityId || facilityId,
-        zoneCode: t.zoneCode,
-        storageType: t.storageType as StorageType,
-        status: t.status,
-        innerLengthCm: t.innerLengthCm !== null ? Number(t.innerLengthCm) : null,
-        innerWidthCm: t.innerWidthCm !== null ? Number(t.innerWidthCm) : null,
-        innerHeightCm: t.innerHeightCm !== null ? Number(t.innerHeightCm) : null,
-        maxWeightKg: t.maxWeightKg !== null ? Number(t.maxWeightKg) : null,
-        tareWeightKg: t.tareWeightKg !== null ? Number(t.tareWeightKg) : null,
-        maxFillRatio: t.maxFillRatio !== null ? Number(t.maxFillRatio) : null,
-        openedAt: t.openedAt,
-        currentWeightKg: round2(liveWeightKg),
-        currentVolumeCm3: round2(liveVolCm3),
-        items: activeItems,
-      };
+      if (hasMixedDirection) {
+        return [];
+      }
+
+      return [
+        {
+          crateId: t.id,
+          crateCode: t.toteCode,
+          shortCode: extractShortToteCode(t.toteCode),
+          facilityId: t.facilityId || facilityId,
+          zoneCode: t.zoneCode,
+          storageType: t.storageType as StorageType,
+          status: t.status,
+          innerLengthCm: t.innerLengthCm !== null ? Number(t.innerLengthCm) : null,
+          innerWidthCm: t.innerWidthCm !== null ? Number(t.innerWidthCm) : null,
+          innerHeightCm: t.innerHeightCm !== null ? Number(t.innerHeightCm) : null,
+          maxWeightKg: t.maxWeightKg !== null ? Number(t.maxWeightKg) : null,
+          tareWeightKg: t.tareWeightKg !== null ? Number(t.tareWeightKg) : null,
+          maxFillRatio: t.maxFillRatio !== null ? Number(t.maxFillRatio) : null,
+          openedAt: t.openedAt,
+          currentWeightKg: round2(liveWeightKg),
+          currentVolumeCm3: round2(liveVolCm3),
+          items: activeItems,
+        },
+      ];
     });
 
     const packingItem: PackingItemInput = {
@@ -864,6 +953,7 @@ export class CratePackingService {
           toteCode: persistedToteCode,
           zoneCode: zone.zoneCode,
           facilityId,
+          destinationFacilityId,
           storageType: storageType as PrismaStorageType,
           status: persistedStatus,
           innerLengthCm: createdSpec.innerLengthCm ?? runtimeConfig.crateSpec.innerLengthCm,

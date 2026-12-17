@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:http/http.dart' as http;
@@ -138,7 +139,6 @@ class CameraService {
     }
 
     final matches = <({TrafficCamera camera, double routeProgressMeters, double offsetMeters})>[];
-    final step = routePoints.length > 250 ? 2 : 1;
 
     for (final cam in _cameras) {
       if (!cam.isActive) continue;
@@ -151,21 +151,37 @@ class CameraService {
       double bestDist = double.infinity;
       double bestProg = 0.0;
 
-      for (int i = 0; i < routePoints.length; i += step) {
-        final pt = routePoints[i];
-        if ((pt.latitude - cam.latitude).abs() > 0.005 ||
-            (pt.longitude - cam.longitude).abs() > 0.005) {
+      for (int i = 0; i < routePoints.length - 1; i++) {
+        final a = routePoints[i];
+        final b = routePoints[i + 1];
+        final segMinLat = math.min(a.latitude, b.latitude);
+        final segMaxLat = math.max(a.latitude, b.latitude);
+        final segMinLng = math.min(a.longitude, b.longitude);
+        final segMaxLng = math.max(a.longitude, b.longitude);
+        if (cam.latitude < segMinLat - 0.005 ||
+            cam.latitude > segMaxLat + 0.005 ||
+            cam.longitude < segMinLng - 0.005 ||
+            cam.longitude > segMaxLng + 0.005) {
           continue;
         }
+
+        final proj = _projectPointToSegment(cam.location, a, b);
+        if (proj.distanceMeters < bestDist) {
+          bestDist = proj.distanceMeters;
+          bestProg = cumDist[i] + (cumDist[i + 1] - cumDist[i]) * proj.t;
+        }
+      }
+
+      if (routePoints.length == 1) {
         final d = Geolocator.distanceBetween(
-          pt.latitude,
-          pt.longitude,
+          routePoints.first.latitude,
+          routePoints.first.longitude,
           cam.latitude,
           cam.longitude,
         );
         if (d < bestDist) {
           bestDist = d;
-          bestProg = cumDist[i];
+          bestProg = cumDist.first;
         }
       }
 
@@ -180,6 +196,40 @@ class CameraService {
 
     matches.sort((a, b) => a.routeProgressMeters.compareTo(b.routeProgressMeters));
     return matches;
+  }
+
+  /// Chiếu vuông góc điểm [p] lên đoạn thẳng [a]-[b] theo hệ tọa độ phẳng cục bộ (mét).
+  ({double distanceMeters, double t}) _projectPointToSegment(
+    LatLng p,
+    LatLng a,
+    LatLng b,
+  ) {
+    const double metersPerDegLat = 111320.0;
+    final double metersPerDegLng =
+        111320.0 * math.cos(a.latitude * math.pi / 180.0);
+
+    final double ax = 0.0;
+    final double ay = 0.0;
+    final double bx = (b.longitude - a.longitude) * metersPerDegLng;
+    final double by = (b.latitude - a.latitude) * metersPerDegLat;
+    final double px = (p.longitude - a.longitude) * metersPerDegLng;
+    final double py = (p.latitude - a.latitude) * metersPerDegLat;
+
+    final double dx = bx - ax;
+    final double dy = by - ay;
+    final double lenSq = dx * dx + dy * dy;
+
+    double t = 0.0;
+    if (lenSq > 1e-9) {
+      t = ((px * dx + py * dy) / lenSq).clamp(0.0, 1.0);
+    }
+
+    final double cx = ax + dx * t;
+    final double cy = ay + dy * t;
+    final double rx = px - cx;
+    final double ry = py - cy;
+    final double dist = math.sqrt(rx * rx + ry * ry);
+    return (distanceMeters: dist, t: t);
   }
 
   /// Reset trạng thái đã thông báo cho toàn bộ camera khi bắt đầu cuốc mới

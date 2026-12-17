@@ -109,8 +109,9 @@ export const DriverTab: React.FC = () => {
   const canManage = currentUser?.roles.includes('ADMIN') || currentUser?.roles.includes('STAFF') || currentUser?.permissions.includes('DRIVER_MANAGE');
 
   useEffect(() => {
+    if (isStaff && !facilityFilter) return;
     fetchDrivers(currentPage);
-  }, [currentPage, facilityFilter, statusFilter]);
+  }, [currentPage, facilityFilter, statusFilter, isStaff]);
 
   useEffect(() => {
     fetchFacilities();
@@ -323,20 +324,22 @@ export const DriverTab: React.FC = () => {
           </div>
 
           <div className="flex items-center gap-2">
-            {/* Warehouse Filter */}
-            <div className="w-[220px]">
-              <SearchableSelect
-                value={facilityFilter}
-                onChange={(val) => setFacilityFilter(val)}
-                options={[
-                  { value: '', label: 'Tất cả kho hoạt động' },
-                  ...facilities.map((fac) => ({
-                    value: fac.id,
-                    label: `${fac.facilityName} (${fac.facilityCode})`
-                  }))
-                ]}
-              />
-            </div>
+            {/* Warehouse Filter (Admin only) */}
+            {!isStaff && (
+              <div className="w-[220px]">
+                <SearchableSelect
+                  value={facilityFilter}
+                  onChange={(val) => setFacilityFilter(val)}
+                  options={[
+                    { value: '', label: 'Tất cả kho hoạt động' },
+                    ...facilities.map((fac) => ({
+                      value: fac.id,
+                      label: `${fac.facilityName} (${fac.facilityCode})`
+                    }))
+                  ]}
+                />
+              </div>
+            )}
 
             {/* Status Filter */}
             <div className="w-[160px]">
@@ -364,10 +367,9 @@ export const DriverTab: React.FC = () => {
             type="button"
             onClick={() => {
               setSearchTerm('');
-              setFacilityFilter('');
+              setFacilityFilter(isStaff ? (userAssignedFacilityId || '') : '');
               setStatusFilter('');
               setCurrentPage(1);
-              fetchDrivers();
             }}
             className="p-2 border border-[#e2e8f0] hover:bg-gray-50 rounded text-gray-500 cursor-pointer"
             title="Tải lại dữ liệu"

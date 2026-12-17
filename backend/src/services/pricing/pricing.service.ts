@@ -1,8 +1,8 @@
-import axios from 'axios';
 import { prisma } from '../../config/prisma';
 import { BadRequestException } from '../../middlewares/error.middleware';
 import { expressDeadlineSec } from '../routing/express_insertion';
 import { computeShippingFee } from './fee.calculator';
+import { fetchGoongJson } from '../../utils/goong-key-pool.util';
 
 export class PricingService {
   /**
@@ -12,26 +12,14 @@ export class PricingService {
     pickup: { lat: number; lng: number },
     delivery: { lat: number; lng: number }
   ): Promise<number | null> {
-    const apiKey = process.env.GOONG_API_KEY;
-    if (!apiKey) return null;
-
-    const url = `https://rsapi.goong.io/DistanceMatrix?origins=${pickup.lat},${pickup.lng}&destinations=${delivery.lat},${delivery.lng}&vehicle=bike&api_key=${apiKey}`;
-
-    for (let attempt = 0; attempt <= 1; attempt++) {
-      try {
-        const res = await axios.get(url, { timeout: 3500 });
-        const element = res.data?.rows?.[0]?.elements?.[0];
-        if (element?.status === 'OK' && typeof element.duration?.value === 'number') {
-          return element.duration.value; // Số giây thực tế từ Goong
-        }
-      } catch (err) {
-        if (attempt === 0) {
-          // Delay 1 giây (1000ms) rồi gọi lại lần 2 chống chập chờn mạng
-          await new Promise((resolve) => setTimeout(resolve, 1000));
-          continue;
-        }
-        console.warn('⚠️ [PricingService] Goong Matrix failed after retry, using calibrated fallback:', (err as Error).message);
-      }
+    const goongRes = await fetchGoongJson(
+      (apiKey) =>
+        `https://rsapi.goong.io/DistanceMatrix?origins=${pickup.lat},${pickup.lng}&destinations=${delivery.lat},${delivery.lng}&vehicle=bike&api_key=${apiKey}`,
+      { timeoutMs: 3500 }
+    );
+    const element = goongRes.data?.rows?.[0]?.elements?.[0];
+    if (goongRes.ok && element?.status === 'OK' && typeof element.duration?.value === 'number') {
+      return element.duration.value; // Số giây thực tế từ Goong
     }
     return null;
   }

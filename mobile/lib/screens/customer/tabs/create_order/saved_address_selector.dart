@@ -114,7 +114,7 @@ class SavedAddressSelector extends StatelessWidget {
           if (selectedAddressId != null && selectedAddressId!.isNotEmpty) ...[
             const SizedBox(height: 2.0),
             const Text(
-              '(Đã chọn & có thể chỉnh sửa tùy ý bên dưới)',
+              '(Đã chọn từ sổ địa chỉ • Bấm "+ Thêm mới" nếu muốn dùng địa chỉ khác)',
               style: TextStyle(fontSize: 10.0, color: Colors.grey, fontStyle: FontStyle.italic),
             ),
           ],
@@ -150,58 +150,9 @@ class SavedAddressSelector extends StatelessWidget {
               child: ListView.separated(
                 scrollDirection: Axis.horizontal,
                 physics: const BouncingScrollPhysics(),
-                itemCount: savedAddresses.length + 1, // +1 for "Manual input" card
+                itemCount: savedAddresses.length,
                 separatorBuilder: (context, index) => const SizedBox(width: 8.0),
                 itemBuilder: (ctx, index) {
-                  // Last card is "Manual Input" option
-                  if (index == savedAddresses.length) {
-                    final bool isManualSelected = selectedAddressId == null;
-                    return InkWell(
-                      onTap: onSelectManual,
-                      borderRadius: BorderRadius.circular(10.0),
-                      child: AnimatedContainer(
-                        duration: const Duration(milliseconds: 200),
-                        width: 140.0,
-                        padding: const EdgeInsets.all(10.0),
-                        decoration: BoxDecoration(
-                          color: isManualSelected ? Colors.white : Colors.white.withValues(alpha: 0.7),
-                          borderRadius: BorderRadius.circular(10.0),
-                          border: Border.all(
-                            color: isManualSelected ? AppColors.logisticsRed : Colors.grey.shade300,
-                            width: isManualSelected ? 1.8 : 1.0,
-                          ),
-                          boxShadow: isManualSelected
-                              ? [BoxShadow(color: AppColors.logisticsRed.withValues(alpha: 0.12), blurRadius: 4, offset: const Offset(0, 2))]
-                              : null,
-                        ),
-                        child: Column(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          crossAxisAlignment: CrossAxisAlignment.center,
-                          children: [
-                            Icon(
-                              Icons.edit_note,
-                              size: 24.0,
-                              color: isManualSelected ? AppColors.logisticsRed : Colors.grey.shade600,
-                            ),
-                            const SizedBox(height: 6.0),
-                            Text(
-                              'Nhập địa chỉ khác',
-                              textAlign: TextAlign.center,
-                              style: TextStyle(
-                                fontSize: 11.0,
-                                fontWeight: FontWeight.bold,
-                                color: isManualSelected ? AppColors.logisticsRed : Colors.grey.shade700,
-                              ),
-                            ),
-                            Text(
-                              'Gõ tay tự do',
-                              style: TextStyle(fontSize: 9.0, color: Colors.grey.shade500),
-                            ),
-                          ],
-                        ),
-                      ),
-                    );
-                  }
 
                   final item = savedAddresses[index];
                   final itemId = (item['addressId'] ?? item['id'] ?? item['address']?['id'])?.toString() ?? '';
