@@ -941,9 +941,14 @@ describe('E2E (Local Docker DB): Tote Next-Hop Splitting & Linehaul Direction Gu
       (err: any) => err?.errorCode === 'TOTE_DESTINATION_MISMATCH'
     );
 
-    // 2. Driver unloads the mistaken first tote -> empty SHP-LH & RT-LH are CANCELLED, tote returns to SEALED
+    // 2. Driver is strictly BLOCKED from self-unloading; only origin facility STAFF/ADMIN can unload
+    await assert.rejects(
+      () => shipmentService.unloadToteFromShipment(tempDriverUserIdHub!, scanVt.toteCode!),
+      (err: any) => err?.errorCode === 'UNLOAD_UNAUTHORIZED'
+    );
+
     const unloadFirst = await shipmentService.unloadToteFromShipment(
-      tempDriverUserIdHub!,
+      staffHubHcm.userId,
       scanVt.toteCode!
     );
     assert.equal(unloadFirst.shipmentCancelled, true);
@@ -979,14 +984,14 @@ describe('E2E (Local Docker DB): Tote Next-Hop Splitting & Linehaul Direction Gu
     const sg2After = await prisma.toteBag.findUniqueOrThrow({ where: { id: scanSg2.toteId! } });
     assert.equal(sg2After.status, 'SEALED');
 
-    // 5. Dispatch (IN_TRANSIT) -> unloading SG1 is blocked
+    // 5. Dispatch (IN_TRANSIT) -> unloading SG1 by authorized staff is blocked
     await shipmentService.updateShipmentStatus(loadSg1.shipmentId, staffHubHcm.userId, {
       status: ShipmentStatus.IN_TRANSIT,
       confirmUnderload: true,
     } as any);
 
     await assert.rejects(
-      () => shipmentService.unloadToteFromShipment(tempDriverUserIdHub!, scanSg1.toteCode!),
+      () => shipmentService.unloadToteFromShipment(staffHubHcm.userId, scanSg1.toteCode!),
       (err: any) => err?.errorCode === 'UNLOAD_BLOCKED_AFTER_DISPATCH'
     );
   });

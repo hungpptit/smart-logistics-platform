@@ -257,30 +257,53 @@ export const MapcnMap: React.FC<MapcnMapProps> = ({
     formattedCurrentPos[1],
   ]);
 
-  // Auto-fit bounds only when order / phase changes (never snap camera every GPS tick)
+  // Auto-fit bounds only when order / phase changes (retry briefly if mapRef mounts asynchronously)
   const fitKey = `${trackingCode || ''}:${status}:${senderCoords?.join(',') || ''}:${originHubCoords?.join(',') || ''}:${destHubCoords?.join(',') || ''}:${receiverCoords?.join(',') || ''}`;
   useEffect(() => {
-    const map = mapRef.current;
-    if (!map || allPoints.length === 0 || lastFitKeyRef.current === fitKey) return;
-    lastFitKeyRef.current = fitKey;
+    if (allPoints.length === 0 || lastFitKeyRef.current === fitKey) return;
 
-    const lons = allPoints.map((c) => c[0]);
-    const lats = allPoints.map((c) => c[1]);
+    let cancelled = false;
+    let rafId: number | null = null;
+    let attempts = 0;
 
-    const minLon = Math.min(...lons);
-    const maxLon = Math.max(...lons);
-    const minLat = Math.min(...lats);
-    const maxLat = Math.max(...lats);
+    const applyFit = () => {
+      if (cancelled) return;
+      const map = mapRef.current;
+      if (!map) {
+        if (attempts < 20) {
+          attempts += 1;
+          rafId = requestAnimationFrame(applyFit);
+        }
+        return;
+      }
 
-    if (minLon === maxLon && minLat === maxLat) {
-      map.flyTo({ center: [minLon, minLat], zoom: 14, duration: 700 });
-      return;
-    }
+      lastFitKeyRef.current = fitKey;
 
-    map.fitBounds([minLon, minLat, maxLon, maxLat], {
-      padding: { top: 75, bottom: 95, left: 75, right: 75 },
-      duration: 900,
-    });
+      const lons = allPoints.map((c) => c[0]);
+      const lats = allPoints.map((c) => c[1]);
+
+      const minLon = Math.min(...lons);
+      const maxLon = Math.max(...lons);
+      const minLat = Math.min(...lats);
+      const maxLat = Math.max(...lats);
+
+      if (minLon === maxLon && minLat === maxLat) {
+        map.flyTo({ center: [minLon, minLat], zoom: 14, duration: 700 });
+        return;
+      }
+
+      map.fitBounds([minLon, minLat, maxLon, maxLat], {
+        padding: { top: 75, bottom: 95, left: 75, right: 75 },
+        maxZoom: 16,
+        duration: 900,
+      });
+    };
+
+    applyFit();
+    return () => {
+      cancelled = true;
+      if (rafId !== null) cancelAnimationFrame(rafId);
+    };
   }, [fitKey, allPoints]);
 
   return (

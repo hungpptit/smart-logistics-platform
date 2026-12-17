@@ -1061,7 +1061,6 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
       loadedTotes: _loadedTotes,
       totalPackageCount: _totalPackageCount,
       shipmentIdOrCode: _activeRouteId ?? _activeRouteCode,
-      onTotesChanged: () => _initSocketAndFetchRoutes(force: true),
     );
   }
 

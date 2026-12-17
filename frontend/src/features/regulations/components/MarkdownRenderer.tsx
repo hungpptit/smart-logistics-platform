@@ -5,6 +5,24 @@ import remarkGfm from 'remark-gfm';
 
 interface MarkdownRendererProps {
   content: string;
+  variant?: 'default' | 'chat';
+}
+
+function ensureBlankLineBeforeTables(markdown: string): string {
+  const lines = markdown.split('\n');
+  const out: string[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const cur = lines[i];
+    const next = lines[i + 1] ?? '';
+    const isTableHeader =
+      cur.trim().startsWith('|') &&
+      /^\s*\|?(\s*:?-{2,}:?\s*\|)+\s*:?-{2,}:?\s*\|?\s*$/.test(next);
+    if (isTableHeader && out.length > 0 && out[out.length - 1].trim() !== '') {
+      out.push('');
+    }
+    out.push(cur);
+  }
+  return out.join('\n');
 }
 
 function isSafeHref(href?: string): boolean {
@@ -143,11 +161,71 @@ const markdownComponents: Components = {
   },
 };
 
-export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({ content }) => {
+const chatMarkdownComponents: Components = {
+  ...markdownComponents,
+  h1: ({ children }) => (
+    <h1 className="text-base font-extrabold text-[#bc0100] mt-2 mb-1 leading-snug">{children}</h1>
+  ),
+  h2: ({ children }) => (
+    <h2 className="text-[15px] font-extrabold text-[#bc0100] mt-2 mb-1 leading-snug">{children}</h2>
+  ),
+  h3: ({ children }) => (
+    <h3 className="text-sm font-extrabold text-[#bc0100] mt-2 mb-1 leading-snug">{children}</h3>
+  ),
+  h4: ({ children }) => (
+    <h4 className="text-sm font-extrabold text-[#bc0100] mt-2 mb-1 leading-snug">{children}</h4>
+  ),
+  p: ({ children }) => (
+    <p className="text-[13.5px] text-slate-800 leading-relaxed mb-2 last:mb-0 break-words">
+      {children}
+    </p>
+  ),
+  ul: ({ children }) => (
+    <ul className="list-disc pl-5 mb-2 space-y-1 text-[13.5px] text-slate-800 leading-relaxed">
+      {children}
+    </ul>
+  ),
+  ol: ({ children }) => (
+    <ol className="list-decimal pl-5 mb-2 space-y-1 text-[13.5px] text-slate-800 leading-relaxed">
+      {children}
+    </ol>
+  ),
+  table: ({ children }) => (
+    <div className="my-2.5 w-full overflow-x-auto rounded-xl border border-slate-200 bg-white shadow-xs">
+      <table className="w-full border-collapse text-left text-xs">{children}</table>
+    </div>
+  ),
+  thead: ({ children }) => (
+    <thead className="bg-slate-100 text-[#161D25] border-b border-slate-200">{children}</thead>
+  ),
+  tbody: ({ children }) => (
+    <tbody className="divide-y divide-slate-200 bg-white">{children}</tbody>
+  ),
+  th: ({ children }) => (
+    <th className="px-3 py-2 font-bold text-[11px] uppercase tracking-wider text-slate-700 whitespace-nowrap border-r border-slate-200 last:border-r-0">
+      {children}
+    </th>
+  ),
+  td: ({ children }) => (
+    <td className="px-3 py-2 text-xs text-slate-700 align-top border-r border-slate-200 last:border-r-0">
+      {children}
+    </td>
+  ),
+};
+
+export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
+  content,
+  variant = 'default',
+}) => {
+  const normalizedContent =
+    variant === 'chat' ? ensureBlankLineBeforeTables(content) : content;
   return (
     <div className="markdown-body text-[#161D25] break-words">
-      <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
-        {content}
+      <ReactMarkdown
+        remarkPlugins={[remarkGfm]}
+        components={variant === 'chat' ? chatMarkdownComponents : markdownComponents}
+      >
+        {normalizedContent}
       </ReactMarkdown>
     </div>
   );

@@ -1122,6 +1122,28 @@ export class OrderService {
 
     const filterScope = ((query as any).filterScope as string) || (isStaffOnly ? 'CURRENT' : 'ALL');
 
+    const atFacilityStatuses = [
+      OrderStatus.CREATED,
+      OrderStatus.READY_FOR_PICKUP,
+      OrderStatus.PICKING,
+      OrderStatus.PICKUP_ASSIGNED,
+      OrderStatus.PICKED_UP,
+      OrderStatus.ARRIVED_ORIGIN_FACILITY,
+      OrderStatus.AT_HUB,
+      OrderStatus.READY_FOR_DISPATCH,
+    ];
+
+    const notOnActiveFailedDeliveryRoute = {
+      none: {
+        stopType: RouteStopType.DELIVERY,
+        facilityId: null,
+        status: RouteStopStatus.FAILED,
+        route: {
+          status: RouteStatus.IN_PROGRESS,
+        },
+      },
+    };
+
     // Apply facilityId filter if specified/determined
     if (targetFacilityId) {
       const facilityOrConditions: any[] = [];
@@ -1132,17 +1154,6 @@ export class OrderService {
       } else if (filterScope === 'CURRENT') {
         // Chỉ lấy các đơn hàng THỰC SỰ ĐANG CÓ MẶT TẠI KHO (chưa xuất bến, không đang trên đường IN_TRANSIT hay đã giao)
         // Riêng PICK_FAILED chỉ gắn với originFacilityId để điều phối viên kho gốc nhìn thấy và xử lý lấy lại.
-        const atFacilityStatuses = [
-          OrderStatus.CREATED,
-          OrderStatus.READY_FOR_PICKUP,
-          OrderStatus.PICKING,
-          OrderStatus.PICKUP_ASSIGNED,
-          OrderStatus.PICKED_UP,
-          OrderStatus.ARRIVED_ORIGIN_FACILITY,
-          OrderStatus.AT_HUB,
-          OrderStatus.READY_FOR_DISPATCH,
-        ];
-
         facilityOrConditions.push({
           package: { currentFacilityId: targetFacilityId },
           status: { in: atFacilityStatuses },
@@ -1150,16 +1161,7 @@ export class OrderService {
         facilityOrConditions.push({
           package: { currentFacilityId: targetFacilityId },
           status: OrderStatus.DELIVERY_FAILED,
-          routeStops: {
-            none: {
-              stopType: RouteStopType.DELIVERY,
-              facilityId: null,
-              status: RouteStopStatus.FAILED,
-              route: {
-                status: RouteStatus.IN_PROGRESS,
-              },
-            },
-          },
+          routeStops: notOnActiveFailedDeliveryRoute,
         });
         facilityOrConditions.push({
           package: {
@@ -1173,16 +1175,7 @@ export class OrderService {
             },
           },
           status: OrderStatus.RETURNING,
-          routeStops: {
-            none: {
-              stopType: RouteStopType.DELIVERY,
-              facilityId: null,
-              status: RouteStopStatus.FAILED,
-              route: {
-                status: RouteStatus.IN_PROGRESS,
-              },
-            },
-          },
+          routeStops: notOnActiveFailedDeliveryRoute,
         });
         facilityOrConditions.push({
           originFacilityId: targetFacilityId,
@@ -1225,6 +1218,35 @@ export class OrderService {
 
       andConditions.push({
         OR: facilityOrConditions,
+      });
+    } else if (filterScope === 'CURRENT') {
+      // CUSTOMER hoặc ADMIN chọn "Tất cả kho bãi": vẫn áp dụng lọc "Hàng đang ở trong kho"
+      // để loại trừ các đơn đã giao (DELIVERED), hoàn thành/hủy hoặc đang chạy ngoài đường (IN_TRANSIT / OUT_FOR_DELIVERY).
+      andConditions.push({
+        OR: [
+          {
+            status: { in: [...atFacilityStatuses, OrderStatus.PICK_FAILED] },
+          },
+          {
+            status: OrderStatus.DELIVERY_FAILED,
+            routeStops: notOnActiveFailedDeliveryRoute,
+          },
+          {
+            status: OrderStatus.RETURNING,
+            NOT: {
+              package: {
+                shipmentPackages: {
+                  some: {
+                    shipment: {
+                      status: ShipmentStatus.IN_TRANSIT,
+                    },
+                  },
+                },
+              },
+            },
+            routeStops: notOnActiveFailedDeliveryRoute,
+          },
+        ],
       });
     }
 
@@ -3252,6 +3274,7 @@ export class OrderService {
     } else if (
       txResult.didTransition &&
       (dto.status === OrderStatus.PICK_FAILED ||
+        dto.status === OrderStatus.DELIVERED ||
         dto.status === OrderStatus.DELIVERY_FAILED ||
         dto.status === OrderStatus.PICKED_UP ||
         dto.status === OrderStatus.RETURNED ||

@@ -36,3 +36,13 @@ test('selectPreferredRouteStop skips old IN_PROGRESS SKIPPED stop in favor of ne
   const picked = selectPreferredRouteStop(stops);
   assert.equal(picked?.route?.id, 'rt-new-driver');
 });
+
+test('selectPreferredRouteStop prefers COMPLETED DELIVERY route over COMPLETED PICKUP route', () => {
+  const stops = [
+    { id: 'rs-pickup', stopType: 'PICKUP', status: 'DEPARTED', route: { id: 'rt-pickup', status: 'COMPLETED' } },
+    { id: 'rs-delivery', stopType: 'DELIVERY', status: 'DEPARTED', route: { id: 'rt-delivery', status: 'COMPLETED' } },
+  ];
+
+  const picked = selectPreferredRouteStop(stops);
+  assert.equal(picked?.route?.id, 'rt-delivery');
+});

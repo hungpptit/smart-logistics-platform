@@ -2676,6 +2676,24 @@ export class ShipmentService {
       );
     }
 
+    if (
+      targetShipment.route &&
+      ((targetShipment.route.status !== RouteStatus.PLANNED &&
+        targetShipment.route.status !== RouteStatus.ASSIGNED) ||
+        targetShipment.route.actualStartAt !== null)
+    ) {
+      const formatted = formatWarehouseErrorMessage('UNLOAD_BLOCKED_AFTER_DISPATCH', {
+        shortCode: shortToteCode,
+        shipmentCode: targetShipment.shipmentCode,
+      });
+      throw new BadRequestException(
+        formatted.message,
+        [],
+        'UNLOAD_BLOCKED_AFTER_DISPATCH',
+        formatted.details
+      );
+    }
+
     const [actorUser, actorStaff, managedFacility] = await Promise.all([
       prisma.user.findUnique({
         where: { id: actorUserId },
@@ -2686,8 +2704,9 @@ export class ShipmentService {
       }),
       prisma.staff.findUnique({
         where: { userId: actorUserId },
-        include: {
-          driverTypes: true,
+        select: {
+          id: true,
+          assignedFacilityId: true,
         },
       }),
       prisma.facility.findFirst({
@@ -2698,37 +2717,20 @@ export class ShipmentService {
 
     const roleUpper = String(actorUser?.role?.roleCode || '').toUpperCase();
     const isAdmin = roleUpper === 'ADMIN';
+    const isDriverRole = roleUpper === 'DRIVER' || roleUpper === 'SHIPPER';
     let isAuthorized = isAdmin;
 
-    if (!isAuthorized && actorStaff) {
-      const driverTypesList = actorStaff.driverTypes?.map((dt) => dt.driverType) || [];
-      const isLinehaulDriver =
-        driverTypesList.includes('LINEHAUL_TRANSFER' as any) &&
-        actorStaff.driverLicenseClass !== 'A1' &&
-        actorStaff.driverLicenseClass !== 'A2';
-
-      if (roleUpper === 'DRIVER' || roleUpper === 'SHIPPER') {
-        const shipmentVehicleId = targetShipment.route?.driverVehicleAssignment?.vehicleId;
-        const actorAssignments = await prisma.driverVehicleAssignment.findMany({
-          where: { driverId: actorStaff.id, isActive: true },
-          select: { vehicleId: true },
-        });
-        const actorVehicleIds = new Set(actorAssignments.map((a) => a.vehicleId));
-        const matchesShipmentCreator = targetShipment.createdBy === actorUserId;
-        const matchesShipmentVehicle = Boolean(
-          shipmentVehicleId && actorVehicleIds.has(shipmentVehicleId)
-        );
-        isAuthorized = isLinehaulDriver && (matchesShipmentCreator || matchesShipmentVehicle);
-      } else if (roleUpper === 'STAFF') {
+    if (!isAuthorized && !isDriverRole) {
+      if (roleUpper === 'STAFF' && actorStaff) {
         const staffFacilityId = actorStaff.assignedFacilityId || managedFacility?.id || null;
         isAuthorized =
           !targetShipment.originFacilityId ||
           (Boolean(staffFacilityId) && staffFacilityId === targetShipment.originFacilityId);
+      } else if (managedFacility?.id) {
+        isAuthorized =
+          !targetShipment.originFacilityId ||
+          managedFacility.id === targetShipment.originFacilityId;
       }
-    } else if (!isAuthorized && managedFacility?.id) {
-      isAuthorized =
-        !targetShipment.originFacilityId ||
-        managedFacility.id === targetShipment.originFacilityId;
     }
 
     if (!isAuthorized) {
@@ -2755,6 +2757,52 @@ export class ShipmentService {
             lockedShipmentStatus !== ShipmentStatus.CREATED &&
             lockedShipmentStatus !== ShipmentStatus.ASSIGNED
           ) {
+            const formatted = formatWarehouseErrorMessage('UNLOAD_BLOCKED_AFTER_DISPATCH', {
+              shortCode: shortToteCode,
+              shipmentCode: targetShipment.shipmentCode,
+            });
+            throw new BadRequestException(
+              formatted.message,
+              [],
+              'UNLOAD_BLOCKED_AFTER_DISPATCH',
+              formatted.details
+            );
+          }
+
+          if (targetShipment.routeId) {
+            const lockedRoutes = await tx.$queryRaw<
+              Array<{ id: string; status: string; actual_start_at: Date | null }>
+            >`
+              SELECT id, status::text, actual_start_at FROM "routes" WHERE id = ${targetShipment.routeId}::uuid FOR UPDATE
+            `;
+            const lockedRoute = lockedRoutes[0];
+            if (
+              lockedRoute &&
+              ((lockedRoute.status !== RouteStatus.PLANNED &&
+                lockedRoute.status !== RouteStatus.ASSIGNED) ||
+                lockedRoute.actual_start_at !== null)
+            ) {
+              const formatted = formatWarehouseErrorMessage('UNLOAD_BLOCKED_AFTER_DISPATCH', {
+                shortCode: shortToteCode,
+                shipmentCode: targetShipment.shipmentCode,
+              });
+              throw new BadRequestException(
+                formatted.message,
+                [],
+                'UNLOAD_BLOCKED_AFTER_DISPATCH',
+                formatted.details
+              );
+            }
+          }
+
+          const activeTransfer = await tx.shipmentTransfer.findFirst({
+            where: {
+              shipmentId: targetShipment.id,
+              status: { in: [TransferStatus.IN_TRANSIT, TransferStatus.ARRIVED] },
+            },
+            select: { id: true },
+          });
+          if (activeTransfer) {
             const formatted = formatWarehouseErrorMessage('UNLOAD_BLOCKED_AFTER_DISPATCH', {
               shortCode: shortToteCode,
               shipmentCode: targetShipment.shipmentCode,

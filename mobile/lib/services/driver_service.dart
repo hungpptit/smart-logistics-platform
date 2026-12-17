@@ -669,23 +669,6 @@ class DriverService {
     );
   }
 
-  /// Unload a mistakenly scanned Tote Bag from an un-dispatched Shipment (POST /shipments/unload-tote).
-  static Future<ToteLoadResult> unloadToteFromShipment(
-    String toteCode, {
-    String? shipmentId,
-  }) async {
-    final shortFallback = ToteLoadResult.extractShortCode(toteCode);
-    return _postToteAction(
-      urlString: ApiConstants.unloadTote,
-      payload: {
-        'toteCode': toteCode,
-        if (shipmentId != null && shipmentId.trim().isNotEmpty) 'shipmentId': shipmentId.trim(),
-      },
-      defaultSuccessMessage: 'Đã gỡ sọt $shortFallback khỏi xe.',
-      logLabel: 'unloadToteFromShipment ($toteCode)',
-    );
-  }
-
   static Future<ToteLoadResult> _postToteAction({
     required String urlString,
     required Map<String, dynamic> payload,

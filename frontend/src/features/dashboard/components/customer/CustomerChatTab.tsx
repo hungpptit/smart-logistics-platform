@@ -31,6 +31,7 @@ import {
   OrderPickerModal,
 } from './ActionCards';
 import type { ActionData } from './ActionCards';
+import { MarkdownRenderer } from '../../../regulations/components/MarkdownRenderer';
 
 interface ChatMessage {
   id: string;
@@ -778,7 +779,11 @@ export const CustomerChatTab: React.FC = () => {
                   </div>
                 )}
 
-                {renderFormattedText(msg.text, msg.sender === 'user')}
+                {msg.sender === 'user' ? (
+                  renderFormattedText(msg.text, true)
+                ) : (
+                  <MarkdownRenderer content={msg.text} variant="chat" />
+                )}
 
                 {/* Nút bấm Chọn đơn hàng trực tiếp dưới tin nhắn phản hồi của AI nếu chưa có OrderList Card */}
                 {msg.sender === 'ai' && !msg.actionData?.isOrderList && !msg.actionData?.requiresConfirmation && (

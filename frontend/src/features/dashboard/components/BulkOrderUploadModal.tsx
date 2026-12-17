@@ -5,6 +5,7 @@ import {
   FileSpreadsheet,
   Download,
   Trash2,
+  Pencil,
   CheckCircle2,
   AlertCircle,
   Loader2,
@@ -20,6 +21,7 @@ import { CONFIG } from '../../../config';
 import { formatCurrency } from '../../../lib/utils';
 import { useAuth } from '../../../context/AuthContext';
 import { AddressModal } from './customer/AddressModal';
+import { BulkOrderRowEditModal } from './BulkOrderRowEditModal';
 import {
   parseBulkOrderSheetRows,
   resolveReceiverAdminFromDb,
@@ -136,6 +138,8 @@ export const BulkOrderUploadModal: React.FC<BulkOrderUploadModalProps> = ({
   const [loadingAdminData, setLoadingAdminData] = useState(false);
 
   const [parsedRows, setParsedRows] = useState<ParsedOrderRow[]>([]);
+  const [editingRowIdx, setEditingRowIdx] = useState<number | null>(null);
+  const [pendingDeleteRowIdx, setPendingDeleteRowIdx] = useState<number | null>(null);
   const [createdOrderCodes, setCreatedOrderCodes] = useState<string[]>([]);
   const [showSuccessModal, setShowSuccessModal] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -148,6 +152,8 @@ export const BulkOrderUploadModal: React.FC<BulkOrderUploadModalProps> = ({
       setErrorMessage(null);
       setRowEstimatedFees({});
       setOpenAddressRowIdx(null);
+      setEditingRowIdx(null);
+      setPendingDeleteRowIdx(null);
     }
   }, [isOpen]);
 
@@ -248,6 +254,8 @@ export const BulkOrderUploadModal: React.FC<BulkOrderUploadModalProps> = ({
       setErrorMessage(null);
       setRowEstimatedFees({});
       setOpenAddressRowIdx(null);
+      setEditingRowIdx(null);
+      setPendingDeleteRowIdx(null);
     }
   }, [isOpen]);
 
@@ -335,9 +343,12 @@ export const BulkOrderUploadModal: React.FC<BulkOrderUploadModalProps> = ({
     }));
   };
 
-  // Tự động tính cước tạm tính cho các dòng hợp lệ khi nạp file hoặc đổi khách hàng mặc định
+  // Tự động tính cước tạm tính cho các dòng hợp lệ khi nạp file, sửa dòng hoặc đổi khách hàng
   const feeCalcKey = parsedRows
-    .map((r) => `${r.excelRowNumber}:${r.pickupAddressId || ''}:${r.serviceCode}:${r.weight}:${r.rowError ? 1 : 0}`)
+    .map(
+      (r) =>
+        `${r.excelRowNumber}:${r.pickupAddressId || ''}:${r.receiverWardCode || ''}:${r.deliveryAddressText}:${r.serviceCode}:${r.weight}:${r.length}x${r.width}x${r.height}:${r.isFragile ? 1 : 0}:${r.codAmount}:${r.rowError ? 1 : 0}`
+    )
     .join('|');
   useEffect(() => {
     if (!isOpen || !token || parsedRows.length === 0 || !defaultSenderAddress) return;
@@ -527,8 +538,25 @@ export const BulkOrderUploadModal: React.FC<BulkOrderUploadModalProps> = ({
     }
   };
 
-  const handleDeleteRow = (index: number) => {
-    setParsedRows((prev) => prev.filter((_, i) => i !== index));
+  const handleConfirmDeleteRow = () => {
+    if (pendingDeleteRowIdx === null) return;
+    const targetRow = parsedRows[pendingDeleteRowIdx];
+    setParsedRows((prev) => prev.filter((_, i) => i !== pendingDeleteRowIdx));
+    if (targetRow) {
+      setRowEstimatedFees((prev) => {
+        const next = { ...prev };
+        delete next[targetRow.excelRowNumber];
+        return next;
+      });
+    }
+    setPendingDeleteRowIdx(null);
+  };
+
+  const handleSaveEditedRow = (updatedRow: ParsedOrderRow) => {
+    if (editingRowIdx === null) return;
+    setParsedRows((prev) => prev.map((r, i) => (i === editingRowIdx ? updatedRow : r)));
+    setEditingRowIdx(null);
+    setErrorMessage(null);
   };
 
   const invalidRows = parsedRows.filter((r) => Boolean(r.rowError));
@@ -939,7 +967,7 @@ export const BulkOrderUploadModal: React.FC<BulkOrderUploadModalProps> = ({
               <div className="border border-gray-200 dark:border-gray-800 rounded-xl overflow-visible">
                 <div className="max-h-[440px] overflow-y-auto overflow-x-auto rounded-xl">
                 <table className="w-full text-left text-xs">
-                  <thead className="bg-gray-100 dark:bg-gray-800 text-gray-700 dark:text-gray-300 sticky top-0 z-10 text-[11px] uppercase tracking-tight font-bold">
+                  <thead className="bg-gray-100 dark:bg-gray-800 text-gray-700 dark:text-gray-300 sticky top-0 z-30 text-[11px] uppercase tracking-tight font-bold">
                     <tr>
                       <th className="px-2.5 py-3 whitespace-nowrap">Dòng</th>
                       <th className="px-2.5 py-3 whitespace-nowrap min-w-[235px]">Địa chỉ gửi (Sổ địa chỉ)</th>
@@ -950,7 +978,9 @@ export const BulkOrderUploadModal: React.FC<BulkOrderUploadModalProps> = ({
                       <th className="px-2.5 py-3 whitespace-nowrap min-w-[120px]">Dịch vụ</th>
                       <th className="px-2.5 py-3 whitespace-nowrap">Cước tạm tính</th>
                       <th className="px-2.5 py-3 whitespace-nowrap">COD</th>
-                      <th className="px-2.5 py-3 text-right whitespace-nowrap">Xóa</th>
+                      <th className="px-3 py-3 text-center whitespace-nowrap sticky right-0 z-30 bg-gray-100 dark:bg-gray-800 border-l border-gray-200 dark:border-gray-700">
+                        Thao tác
+                      </th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-gray-100 dark:divide-gray-800 text-gray-800 dark:text-gray-200">
@@ -1169,15 +1199,29 @@ export const BulkOrderUploadModal: React.FC<BulkOrderUploadModalProps> = ({
                           )}
                         </td>
                         <td className="p-3 font-bold text-emerald-600 whitespace-nowrap">{formatCurrency(row.codAmount)}</td>
-                        <td className="p-3 text-right">
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteRow(idx)}
-                            className="p-1.5 text-red-500 hover:bg-red-50 rounded-lg transition-colors cursor-pointer"
-                            title="Xóa dòng này"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
+                        <td
+                          className={`p-3 text-center sticky right-0 z-10 border-l border-gray-200 dark:border-gray-700 ${
+                            row.rowError ? 'bg-red-50' : 'bg-white dark:bg-gray-900'
+                          }`}
+                        >
+                          <div className="inline-flex items-center justify-end gap-1">
+                            <button
+                              type="button"
+                              onClick={() => setEditingRowIdx(idx)}
+                              className="p-1.5 text-blue-600 hover:bg-blue-50 rounded-lg transition-colors cursor-pointer"
+                              title="Sửa thông tin dòng này"
+                            >
+                              <Pencil className="w-4 h-4" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setPendingDeleteRowIdx(idx)}
+                              className="p-1.5 text-red-500 hover:bg-red-50 rounded-lg transition-colors cursor-pointer"
+                              title="Xóa dòng này"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </div>
                         </td>
                       </tr>
                       );
@@ -1294,6 +1338,54 @@ export const BulkOrderUploadModal: React.FC<BulkOrderUploadModalProps> = ({
         onSubmit={handleCreateNewAddressSubmit}
         actionLoading={addingAddressLoading}
       />
+
+      {/* Modal sửa nhanh 1 dòng đơn hàng */}
+      <BulkOrderRowEditModal
+        row={editingRowIdx !== null ? parsedRows[editingRowIdx] ?? null : null}
+        provinces={dbProvinces}
+        wardsByProvince={dbWardsByProvince}
+        onClose={() => setEditingRowIdx(null)}
+        onSave={handleSaveEditedRow}
+      />
+
+      {/* Hộp thoại xác nhận xóa 1 dòng đơn hàng */}
+      {pendingDeleteRowIdx !== null && parsedRows[pendingDeleteRowIdx] && (
+        <div className="fixed inset-0 z-[75] flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
+          <div className="bg-white dark:bg-gray-900 rounded-2xl max-w-sm w-full border border-slate-200 dark:border-gray-700 shadow-2xl overflow-hidden">
+            <div className="px-5 py-3.5 bg-red-50 border-b border-red-200 flex items-center gap-2 text-red-900">
+              <AlertTriangle className="w-5 h-5 text-red-600 shrink-0" />
+              <h4 className="font-extrabold text-sm">
+                Xác nhận xóa dòng #{parsedRows[pendingDeleteRowIdx].excelRowNumber}?
+              </h4>
+            </div>
+            <div className="p-5 space-y-4 text-xs text-slate-700 dark:text-gray-300">
+              <p className="leading-relaxed">
+                Đơn của người nhận{' '}
+                <span className="font-bold text-slate-900 dark:text-white">
+                  {parsedRows[pendingDeleteRowIdx].receiverName}
+                </span>{' '}
+                sẽ bị xóa khỏi danh sách tải lên lần này (file Excel gốc trên máy không bị thay đổi).
+              </p>
+              <div className="flex justify-end gap-2 pt-2 border-t border-slate-100 dark:border-gray-800">
+                <button
+                  type="button"
+                  onClick={() => setPendingDeleteRowIdx(null)}
+                  className="px-4 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 font-bold text-slate-700 cursor-pointer"
+                >
+                  Hủy
+                </button>
+                <button
+                  type="button"
+                  onClick={handleConfirmDeleteRow}
+                  className="px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white font-black shadow cursor-pointer"
+                >
+                  Xác nhận xóa
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

@@ -206,7 +206,7 @@ export function formatWarehouseErrorMessage(
     case 'UNLOAD_UNAUTHORIZED':
       return {
         message: 'Bạn không có quyền gỡ sọt khỏi chuyến xe này.',
-        details: 'Chỉ tài xế phụ trách chuyến xe hoặc nhân viên kho tại kho xuất phát mới có thể gỡ sọt.',
+        details: 'Chỉ nhân viên kho tại kho xuất phát hoặc quản trị viên mới có quyền gỡ sọt.',
       };
 
     case 'TOTE_NOT_FOUND':

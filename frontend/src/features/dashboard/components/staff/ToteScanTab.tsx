@@ -29,6 +29,11 @@ import {
   WAREHOUSE_CONNECTION_ERROR_MSG,
   WAREHOUSE_UNKNOWN_ERROR_MSG,
 } from './zone-sorting/warehouseFeedback';
+import {
+  UnloadToteModal,
+  type UnloadToteResultPayload,
+  type UnloadToteTarget,
+} from './UnloadToteModal';
 
 interface ScanHistoryItem {
   id: string;
@@ -189,14 +194,7 @@ export const ToteScanTab: React.FC = () => {
     message: string;
     loadSummary: ShipmentLoadSummaryData;
   } | null>(null);
-  const [unloadingToteCode, setUnloadingToteCode] = useState<string | null>(null);
-  const [pendingUnloadConfirm, setPendingUnloadConfirm] = useState<{
-    toteCode: string;
-    shortCode: string;
-    shipmentId: string;
-    shipmentCode: string;
-    isLastTote: boolean;
-  } | null>(null);
+  const [pendingUnloadTarget, setPendingUnloadTarget] = useState<UnloadToteTarget | null>(null);
 
   // Camera State
   const [isCameraActive, setIsCameraActive] = useState(false);
@@ -579,54 +577,29 @@ export const ToteScanTab: React.FC = () => {
     await performScanSubmission(code, true);
   };
 
-  const handleConfirmUnloadTote = async () => {
-    if (!pendingUnloadConfirm) return;
-    const target = pendingUnloadConfirm;
-    setUnloadingToteCode(target.toteCode);
+  const handleOpenUnloadModal = (target: UnloadToteTarget) => {
+    // Isolate from main tab's continuous QR camera loop
+    if (isCameraActive) {
+      stopCamera();
+    }
+    setPendingUnloadTarget(target);
+  };
+
+  const handleUnloadSuccess = async (result: UnloadToteResultPayload) => {
+    setPendingUnloadTarget(null);
     setError(null);
     setErrorCode(null);
     setErrorDetails(null);
-    setSuccessMsg(null);
-    try {
-      const token = localStorage.getItem('token');
-      const res = await fetch(`${CONFIG.API_BASE_URL}/shipments/unload-tote`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        },
-        body: JSON.stringify({
-          toteCode: target.toteCode,
-          shipmentId: target.shipmentId,
-        }),
-      });
-      const json = await res.json().catch(() => ({}));
-      if (!res.ok || !json.success) {
-        setError(json.message || WAREHOUSE_UNKNOWN_ERROR_MSG);
-        setErrorCode(json.errorCode || null);
-        setErrorDetails(json.details || null);
-        setShowErrorDetails(false);
-        return;
-      }
-
-      const data = json.data || {};
-      setSuccessMsg(json.message || data.message || `Đã gỡ sọt ${target.shortCode} khỏi xe.`);
-      if (data.shipmentCancelled || data.remainingToteCount === 0) {
-        setLoadSummary(null);
-        setScanCode('');
-      } else if (data.loadSummary) {
-        setLoadSummary(data.loadSummary);
-      } else {
-        await fetchShipmentLoadSummary(target.shipmentId);
-      }
-      fetchScanHistory();
-    } catch {
-      setError(WAREHOUSE_CONNECTION_ERROR_MSG);
-      setErrorDetails(null);
-    } finally {
-      setUnloadingToteCode(null);
-      setPendingUnloadConfirm(null);
+    setSuccessMsg(result.message);
+    if (result.shipmentCancelled || result.remainingToteCount === 0) {
+      setLoadSummary(null);
+      setScanCode('');
+    } else if (result.loadSummary) {
+      setLoadSummary(result.loadSummary);
+    } else {
+      await fetchShipmentLoadSummary(result.shipmentId);
     }
+    fetchScanHistory();
   };
 
   const evalData = loadSummary?.evaluation;
@@ -733,58 +706,12 @@ export const ToteScanTab: React.FC = () => {
         </div>
       )}
 
-      {/* Unload Tote Confirmation Modal */}
-      {pendingUnloadConfirm && (
-        <div className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl max-w-md w-full border border-slate-200 shadow-2xl overflow-hidden">
-            <div className="bg-red-50 border-b border-red-200 px-5 py-4 flex items-center justify-between">
-              <div className="flex items-center gap-2.5 text-red-900">
-                <AlertTriangle size={20} className="text-red-600 shrink-0" />
-                <h3 className="font-extrabold text-sm">
-                  Xác nhận gỡ sọt {pendingUnloadConfirm.shortCode} khỏi xe
-                </h3>
-              </div>
-              <button
-                type="button"
-                onClick={() => !unloadingToteCode && setPendingUnloadConfirm(null)}
-                className="text-red-700 hover:text-red-950 cursor-pointer"
-              >
-                <X size={18} />
-              </button>
-            </div>
-            <div className="p-5 space-y-4 text-xs text-slate-700">
-              <p className="font-semibold leading-relaxed">
-                Sọt <span className="font-mono font-black text-slate-900">{pendingUnloadConfirm.shortCode}</span> sẽ được đưa về trạng thái đã đóng để bốc lên đúng chuyến xe khác.
-              </p>
-              {pendingUnloadConfirm.isLastTote && (
-                <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-amber-900 font-semibold leading-relaxed">
-                  Đây là sọt duy nhất trên chuyến{' '}
-                  <span className="font-mono font-bold">{pendingUnloadConfirm.shipmentCode}</span>. Sau khi gỡ, chuyến tạm này sẽ được hủy để tài xế quét lại đúng sọt đầu tiên.
-                </div>
-              )}
-              <div className="flex justify-end gap-2.5 pt-2 border-t border-slate-100">
-                <button
-                  type="button"
-                  disabled={Boolean(unloadingToteCode)}
-                  onClick={() => setPendingUnloadConfirm(null)}
-                  className="px-4 py-2.5 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 font-bold text-xs cursor-pointer"
-                >
-                  Hủy
-                </button>
-                <button
-                  type="button"
-                  disabled={Boolean(unloadingToteCode)}
-                  onClick={handleConfirmUnloadTote}
-                  className="px-5 py-2.5 rounded-xl bg-[#bc0100] hover:bg-red-700 disabled:opacity-60 text-white font-black text-xs shadow cursor-pointer flex items-center gap-1.5"
-                >
-                  {unloadingToteCode ? <RefreshCw size={14} className="animate-spin" /> : <X size={14} />}
-                  Xác nhận gỡ sọt
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
+      {/* Isolated QR Scan & Confirmation Modal for Unloading Tote */}
+      <UnloadToteModal
+        target={pendingUnloadTarget}
+        onClose={() => setPendingUnloadTarget(null)}
+        onSuccess={handleUnloadSuccess}
+      />
 
       {/* Header Banner */}
       <div className="bg-slate-900 rounded-2xl p-5 md:p-6 text-white shadow-xl relative overflow-hidden border border-slate-800">
@@ -1280,9 +1207,8 @@ export const ToteScanTab: React.FC = () => {
                                 (loadSummary.status === 'CREATED' || loadSummary.status === 'ASSIGNED') && (
                                   <button
                                     type="button"
-                                    disabled={unloadingToteCode === item.toteCode}
                                     onClick={() =>
-                                      setPendingUnloadConfirm({
+                                      handleOpenUnloadModal({
                                         toteCode: item.toteCode,
                                         shortCode: item.shortCode,
                                         shipmentId: loadSummary.shipmentId,
@@ -1291,7 +1217,7 @@ export const ToteScanTab: React.FC = () => {
                                       })
                                     }
                                     className="px-2.5 py-1 rounded-lg bg-red-500/20 hover:bg-red-600 text-red-200 hover:text-white border border-red-400/40 font-bold text-[11px] transition flex items-center gap-1 cursor-pointer shrink-0"
-                                    title="Gỡ sọt khỏi chuyến xe này"
+                                    title="Quét QR xác nhận gỡ sọt khỏi chuyến xe này"
                                   >
                                     <X size={12} />
                                     Gỡ

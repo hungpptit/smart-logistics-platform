@@ -12,7 +12,7 @@ const ROUTE_STATUS_PRIORITY: Record<string, number> = {
 };
 
 export function selectPreferredRouteStop<
-  T extends { status?: string | null; route?: { id: string; status?: string | null } | null }
+  T extends { status?: string | null; stopType?: string | null; route?: { id: string; status?: string | null } | null }
 >(routeStops: T[] = []): T | null {
   let best: T | null = null;
   let bestRank = Number.MAX_SAFE_INTEGER;
@@ -20,10 +20,13 @@ export function selectPreferredRouteStop<
     if (!rs?.route) continue;
     const status = String(rs.route.status || '').toUpperCase();
     const stopStatus = String(rs.status || '').toUpperCase();
+    const stopType = String(rs.stopType || '').toUpperCase();
     const baseRank = ROUTE_STATUS_PRIORITY[status] ?? 3;
     // Hạ ưu tiên điểm dừng đã bỏ qua sự cố / thất bại để ưu tiên chuyến mới đang hoạt động
     const penalty = stopStatus === 'SKIPPED' || stopStatus === 'FAILED' ? 10 : 0;
-    const rank = baseRank + penalty;
+    // Khi cùng mức ưu tiên (ví dụ cả chuyến lấy & chuyến giao đều COMPLETED), ưu tiên chuyến DELIVERY cuối chặng hơn PICKUP
+    const stopTypePenalty = stopType === 'PICKUP' ? 0.5 : 0;
+    const rank = baseRank + penalty + stopTypePenalty;
     if (rank < bestRank) {
       bestRank = rank;
       best = rs;

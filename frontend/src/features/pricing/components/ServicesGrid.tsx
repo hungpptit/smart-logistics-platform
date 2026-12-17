@@ -1,23 +1,29 @@
 import React from 'react';
-import { PlaneTakeoff, Warehouse, Snowflake } from 'lucide-react';
+import { PlaneTakeoff, Warehouse, Package, Snowflake } from 'lucide-react';
 
 export const ServicesGrid: React.FC = () => {
   const services = [
     {
-      title: 'Giao hàng Hỏa tốc',
-      desc: 'Vận chuyển nhanh chóng cho tài liệu quan trọng, bưu phẩm gấp và linh kiện điện tử cao cấp.',
+      title: 'Giao hàng Hỏa tốc 2h',
+      desc: 'Giao siêu tốc nội tỉnh trong vòng 2 giờ cho tài liệu quan trọng, bưu phẩm gấp và hàng cần giao ngay.',
       cost: 'Từ 35.000 đ',
       icon: <PlaneTakeoff size={32} />,
     },
     {
       title: 'Giao hàng Tiêu chuẩn',
-      desc: 'Vận chuyển đường bộ tối ưu chi phí, mạng lưới phân phối rộng khắp kèm xác nhận quét mã vạch.',
+      desc: 'Vận chuyển đường bộ tối ưu chi phí, mạng lưới phân phối 3 cấp rộng khắp kèm xác nhận quét mã vạch.',
       cost: 'Từ 20.000 đ',
       icon: <Warehouse size={32} />,
     },
     {
+      title: 'Giao hàng Tiết kiệm',
+      desc: 'Giải pháp cước phí tối ưu nhất cho kiện hàng không gấp, giao toàn quốc từ 3–5 ngày qua trục tổng kho.',
+      cost: 'Từ 15.000 đ',
+      icon: <Package size={32} />,
+    },
+    {
       title: 'Vận chuyển Đông lạnh',
-      desc: 'Vận chuyển kiểm soát nhiệt độ nghiêm ngặt với cảm biến đo nhiệt độ liên tục qua GPS cho thực phẩm, dược phẩm.',
+      desc: 'Vận chuyển kiểm soát nhiệt độ nghiêm ngặt bằng xe thùng lạnh và cảnh báo nhiệt độ liên tục cho thực phẩm, dược phẩm.',
       cost: 'Từ 60.000 đ',
       icon: <Snowflake size={32} />,
     },

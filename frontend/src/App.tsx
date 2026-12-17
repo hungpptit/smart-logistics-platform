@@ -77,16 +77,21 @@ const AppContent: React.FC = () => {
     }, 4000);
   };
 
-  const fetchTrackingData = async (codeToSearch: string) => {
+  const fetchTrackingData = async (codeToSearch: string, options?: { silent?: boolean }) => {
     const cleanCode = codeToSearch.trim().toUpperCase();
+    const silent = Boolean(options?.silent);
     if (!cleanCode) {
-      // Inline error under the search box is enough; a toast would duplicate it.
-      setSearchError('Vui lòng nhập mã vận đơn để tra cứu!');
+      if (!silent) {
+        // Inline error under the search box is enough; a toast would duplicate it.
+        setSearchError('Vui lòng nhập mã vận đơn để tra cứu!');
+      }
       return;
     }
 
-    setIsTrackingLoading(true);
-    setSearchError(null);
+    if (!silent) {
+      setIsTrackingLoading(true);
+      setSearchError(null);
+    }
 
     try {
       // Query Backend Public Tracking API
@@ -99,9 +104,13 @@ const AppContent: React.FC = () => {
         setSearchError(null);
         if (payload.coordinates?.currentDriver) {
           setLiveDriverPos([payload.coordinates.currentDriver.lat, payload.coordinates.currentDriver.lng]);
+        } else {
+          setLiveDriverPos(null);
         }
-        triggerToast(`Đã tìm thấy thông tin vận đơn ${cleanCode}!`, 'success');
-      } else {
+        if (!silent) {
+          triggerToast(`Đã tìm thấy thông tin vận đơn ${cleanCode}!`, 'success');
+        }
+      } else if (!silent) {
         const err = data.message || `Không tìm thấy mã đơn / mã vận đơn "${cleanCode}" trên hệ thống!`;
         setCurrentTracking(null);
         setLiveDriverPos(null);
@@ -109,34 +118,75 @@ const AppContent: React.FC = () => {
       }
     } catch (err) {
       console.error('Error fetching tracking data:', err);
-      const networkErr = `Lỗi kết nối khi tra cứu mã "${cleanCode}". Vui lòng thử lại!`;
-      setCurrentTracking(null);
-      setLiveDriverPos(null);
-      setSearchError(networkErr);
+      if (!silent) {
+        const networkErr = `Lỗi kết nối khi tra cứu mã "${cleanCode}". Vui lòng thử lại!`;
+        setCurrentTracking(null);
+        setLiveDriverPos(null);
+        setSearchError(networkErr);
+      }
     } finally {
-      setIsTrackingLoading(false);
+      if (!silent) {
+        setIsTrackingLoading(false);
+      }
     }
   };
 
-  // Socket.io Real-time GPS Listener when Shipper is delivering by motorbike
+  // Socket.io Real-time Listener: cập nhật GPS tài xế lẫn trạng thái đơn/timeline & bản đồ khi hoàn thành chặng
   useEffect(() => {
-    if (!currentTracking?.routeId) return;
+    const activeCode = currentTracking?.code;
+    if (!activeCode) return;
 
-    const socketUrl = CONFIG.API_BASE_URL.replace('/api', '').replace('/v1', '');
-    const socket = socketIoClient(socketUrl);
+    const routeId = currentTracking?.routeId;
+    const isTerminalStatus = ['DELIVERED', 'RETURNED', 'COMPLETED', 'CANCELLED'].includes(
+      String(currentTracking?.status || '').toUpperCase()
+    );
 
-    socket.emit('join:route', { routeId: currentTracking.routeId });
+    const socketUrl = CONFIG.API_BASE_URL.replace('/api/v1', '').replace('/api', '');
+    const socket = socketIoClient(socketUrl, {
+      transports: ['websocket', 'polling'],
+    });
 
-    socket.on('driver:update_location', (data: any) => {
-      if (data && data.latitude && data.longitude) {
-        setLiveDriverPos([data.latitude, data.longitude]);
+    const joinRouteRoom = () => {
+      if (routeId) {
+        socket.emit('join:route', { routeId });
+      }
+    };
+
+    socket.on('connect', joinRouteRoom);
+    if (socket.connected) {
+      joinRouteRoom();
+    }
+
+    socket.on('driver:location_changed', (data: any) => {
+      if (isTerminalStatus || !routeId) return;
+      if (!data || (data.routeId && data.routeId !== routeId)) return;
+      const lat = Number(data.latitude);
+      const lng = Number(data.longitude);
+      if (Number.isFinite(lat) && Number.isFinite(lng)) {
+        setLiveDriverPos([lat, lng]);
       }
     });
 
+    let refreshTimer: ReturnType<typeof setTimeout> | null = null;
+    const scheduleSilentRefresh = () => {
+      if (refreshTimer) clearTimeout(refreshTimer);
+      refreshTimer = setTimeout(() => {
+        void fetchTrackingData(activeCode, { silent: true });
+      }, 250);
+    };
+
+    socket.on('routes_updated', scheduleSilentRefresh);
+    socket.on('route:assigned', scheduleSilentRefresh);
+    socket.on('route:reset', scheduleSilentRefresh);
+
     return () => {
+      if (refreshTimer) clearTimeout(refreshTimer);
+      if (routeId) {
+        socket.emit('leave:route', { routeId });
+      }
       socket.disconnect();
     };
-  }, [currentTracking?.routeId]);
+  }, [currentTracking?.code, currentTracking?.routeId, currentTracking?.status]);
 
   const handleTrackSubmit = () => {
     fetchTrackingData(trackingCode);
