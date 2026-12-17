@@ -2562,4 +2562,353 @@ export class ShipmentService {
 
     return result;
   }
+
+  /**
+   * Unload a Tote Bag from an un-dispatched Linehaul Shipment (CREATED or ASSIGNED).
+   * Isolates mistake recovery (e.g. accidentally scanning the wrong destination tote first):
+   * - Reverts ToteBag.status from LOADED -> SEALED
+   * - Clears WarehouseScan.shipmentId = null for this tote on this shipment
+   * - Removes ShipmentPackage links for packages in this tote on this shipment
+   * - If 0 totes remain on a self-created SHP-LH-* shipment, cancels the empty Shipment & Route
+   *   so the next loadToteIntoShipment scan creates a clean shipment/route for the right destination.
+   */
+  public async unloadToteFromShipment(
+    actorUserId: string,
+    toteCode: string,
+    shipmentIdOrCode?: string
+  ) {
+    const cleanToteCode = (toteCode || '').trim();
+    if (!cleanToteCode) {
+      const formatted = formatWarehouseErrorMessage('TOTE_NOT_FOUND', { rawCode: '' });
+      throw new NotFoundException(formatted.message, 'TOTE_NOT_FOUND', formatted.details);
+    }
+
+    const tote = await prisma.toteBag.findUnique({
+      where: { toteCode: cleanToteCode },
+    });
+
+    if (!tote) {
+      const formatted = formatWarehouseErrorMessage('TOTE_NOT_FOUND', { rawCode: cleanToteCode });
+      throw new NotFoundException(formatted.message, 'TOTE_NOT_FOUND', formatted.details);
+    }
+
+    const shortToteCode = extractShortToteCode(cleanToteCode);
+
+    if (tote.status !== ToteStatus.LOADED) {
+      const formatted = formatWarehouseErrorMessage('TOTE_NOT_LOADED_ON_SHIPMENT', {
+        shortCode: shortToteCode,
+      });
+      throw new BadRequestException(
+        formatted.message,
+        [],
+        'TOTE_NOT_LOADED_ON_SHIPMENT',
+        formatted.details
+      );
+    }
+
+    const attachedScan = await prisma.warehouseScan.findFirst({
+      where: {
+        toteBagId: tote.id,
+        shipmentId: { not: null },
+      },
+      include: {
+        shipment: {
+          include: {
+            route: {
+              include: {
+                driverVehicleAssignment: {
+                  include: { vehicle: true },
+                },
+              },
+            },
+          },
+        },
+      },
+      orderBy: { scannedAt: 'desc' },
+    });
+
+    const targetShipment = attachedScan?.shipment;
+    if (!targetShipment) {
+      const formatted = formatWarehouseErrorMessage('TOTE_NOT_LOADED_ON_SHIPMENT', {
+        shortCode: shortToteCode,
+      });
+      throw new BadRequestException(
+        formatted.message,
+        [],
+        'TOTE_NOT_LOADED_ON_SHIPMENT',
+        formatted.details
+      );
+    }
+
+    const cleanTargetRef = (shipmentIdOrCode || '').trim();
+    if (cleanTargetRef) {
+      const matchesTarget =
+        targetShipment.id === cleanTargetRef ||
+        targetShipment.shipmentCode === cleanTargetRef ||
+        targetShipment.routeId === cleanTargetRef ||
+        targetShipment.route?.routeCode === cleanTargetRef;
+      if (!matchesTarget) {
+        const formatted = formatWarehouseErrorMessage('TOTE_NOT_LOADED_ON_SHIPMENT', {
+          shortCode: shortToteCode,
+        });
+        throw new BadRequestException(
+          formatted.message,
+          [],
+          'TOTE_NOT_LOADED_ON_SHIPMENT',
+          formatted.details
+        );
+      }
+    }
+
+    if (
+      targetShipment.status !== ShipmentStatus.CREATED &&
+      targetShipment.status !== ShipmentStatus.ASSIGNED
+    ) {
+      const formatted = formatWarehouseErrorMessage('UNLOAD_BLOCKED_AFTER_DISPATCH', {
+        shortCode: shortToteCode,
+        shipmentCode: targetShipment.shipmentCode,
+      });
+      throw new BadRequestException(
+        formatted.message,
+        [],
+        'UNLOAD_BLOCKED_AFTER_DISPATCH',
+        formatted.details
+      );
+    }
+
+    const [actorUser, actorStaff, managedFacility] = await Promise.all([
+      prisma.user.findUnique({
+        where: { id: actorUserId },
+        select: {
+          id: true,
+          role: { select: { roleCode: true } },
+        },
+      }),
+      prisma.staff.findUnique({
+        where: { userId: actorUserId },
+        include: {
+          driverTypes: true,
+        },
+      }),
+      prisma.facility.findFirst({
+        where: { managerUserId: actorUserId },
+        select: { id: true },
+      }),
+    ]);
+
+    const roleUpper = String(actorUser?.role?.roleCode || '').toUpperCase();
+    const isAdmin = roleUpper === 'ADMIN';
+    let isAuthorized = isAdmin;
+
+    if (!isAuthorized && actorStaff) {
+      const driverTypesList = actorStaff.driverTypes?.map((dt) => dt.driverType) || [];
+      const isLinehaulDriver =
+        driverTypesList.includes('LINEHAUL_TRANSFER' as any) &&
+        actorStaff.driverLicenseClass !== 'A1' &&
+        actorStaff.driverLicenseClass !== 'A2';
+
+      if (roleUpper === 'DRIVER' || roleUpper === 'SHIPPER') {
+        const shipmentVehicleId = targetShipment.route?.driverVehicleAssignment?.vehicleId;
+        const actorAssignments = await prisma.driverVehicleAssignment.findMany({
+          where: { driverId: actorStaff.id, isActive: true },
+          select: { vehicleId: true },
+        });
+        const actorVehicleIds = new Set(actorAssignments.map((a) => a.vehicleId));
+        const matchesShipmentCreator = targetShipment.createdBy === actorUserId;
+        const matchesShipmentVehicle = Boolean(
+          shipmentVehicleId && actorVehicleIds.has(shipmentVehicleId)
+        );
+        isAuthorized = isLinehaulDriver && (matchesShipmentCreator || matchesShipmentVehicle);
+      } else if (roleUpper === 'STAFF') {
+        const staffFacilityId = actorStaff.assignedFacilityId || managedFacility?.id || null;
+        isAuthorized =
+          !targetShipment.originFacilityId ||
+          (Boolean(staffFacilityId) && staffFacilityId === targetShipment.originFacilityId);
+      }
+    } else if (!isAuthorized && managedFacility?.id) {
+      isAuthorized =
+        !targetShipment.originFacilityId ||
+        managedFacility.id === targetShipment.originFacilityId;
+    }
+
+    if (!isAuthorized) {
+      const formatted = formatWarehouseErrorMessage('UNLOAD_UNAUTHORIZED', {
+        shortCode: shortToteCode,
+      });
+      throw new ForbiddenException(formatted.message, 'UNLOAD_UNAUTHORIZED');
+    }
+
+    const runtimeConfig = await warehouseConfigService.getRuntimeConfig();
+    const lockVehicleId = targetShipment.route?.driverVehicleAssignment?.vehicleId ?? null;
+
+    const result = await withDbRetry(
+      () =>
+        prisma.$transaction(async (tx) => {
+          await this.acquireTruckLoadLock(tx, lockVehicleId, targetShipment.createdBy);
+
+          const lockedShipments = await tx.$queryRaw<Array<{ id: string; status: string }>>`
+            SELECT id, status::text FROM "shipments" WHERE id = ${targetShipment.id}::uuid FOR UPDATE
+          `;
+          const lockedShipmentStatus = lockedShipments[0]?.status as ShipmentStatus | undefined;
+
+          if (
+            lockedShipmentStatus !== ShipmentStatus.CREATED &&
+            lockedShipmentStatus !== ShipmentStatus.ASSIGNED
+          ) {
+            const formatted = formatWarehouseErrorMessage('UNLOAD_BLOCKED_AFTER_DISPATCH', {
+              shortCode: shortToteCode,
+              shipmentCode: targetShipment.shipmentCode,
+            });
+            throw new BadRequestException(
+              formatted.message,
+              [],
+              'UNLOAD_BLOCKED_AFTER_DISPATCH',
+              formatted.details
+            );
+          }
+
+          const lockedTotes = await tx.$queryRaw<Array<{ id: string; status: string }>>`
+            SELECT id, status::text FROM "tote_bags" WHERE id = ${tote.id}::uuid FOR UPDATE
+          `;
+          if (lockedTotes[0]?.status !== ToteStatus.LOADED) {
+            const formatted = formatWarehouseErrorMessage('TOTE_NOT_LOADED_ON_SHIPMENT', {
+              shortCode: shortToteCode,
+            });
+            throw new BadRequestException(
+              formatted.message,
+              [],
+              'TOTE_NOT_LOADED_ON_SHIPMENT',
+              formatted.details
+            );
+          }
+
+          const toteScansOnShipment = await tx.warehouseScan.findMany({
+            where: {
+              toteBagId: tote.id,
+              shipmentId: targetShipment.id,
+            },
+            select: { id: true, packageId: true },
+          });
+
+          if (toteScansOnShipment.length === 0) {
+            const formatted = formatWarehouseErrorMessage('TOTE_NOT_LOADED_ON_SHIPMENT', {
+              shortCode: shortToteCode,
+            });
+            throw new BadRequestException(
+              formatted.message,
+              [],
+              'TOTE_NOT_LOADED_ON_SHIPMENT',
+              formatted.details
+            );
+          }
+
+          const packageIdsToDetach = Array.from(
+            new Set(
+              toteScansOnShipment
+                .map((s) => s.packageId)
+                .filter((id): id is string => Boolean(id))
+            )
+          );
+
+          await tx.toteBag.update({
+            where: { id: tote.id },
+            data: { status: ToteStatus.SEALED },
+          });
+
+          await tx.warehouseScan.updateMany({
+            where: {
+              toteBagId: tote.id,
+              shipmentId: targetShipment.id,
+            },
+            data: { shipmentId: null },
+          });
+
+          if (packageIdsToDetach.length > 0) {
+            await tx.shipmentPackage.deleteMany({
+              where: {
+                shipmentId: targetShipment.id,
+                packageId: { in: packageIdsToDetach },
+              },
+            });
+          }
+
+          const remainingScans = await tx.warehouseScan.findMany({
+            where: {
+              shipmentId: targetShipment.id,
+              toteBagId: { not: null },
+            },
+            select: { toteBagId: true },
+          });
+          const remainingToteCount = new Set(
+            remainingScans.map((s) => s.toteBagId).filter((id): id is string => Boolean(id))
+          ).size;
+
+          const shouldCancelEmptyLinehaul =
+            remainingToteCount === 0 && targetShipment.shipmentCode.startsWith('SHP-LH-');
+
+          if (shouldCancelEmptyLinehaul) {
+            await tx.shipment.update({
+              where: { id: targetShipment.id },
+              data: {
+                status: ShipmentStatus.CANCELLED,
+                updatedBy: actorUserId,
+              },
+            });
+
+            if (targetShipment.routeId) {
+              await tx.route.update({
+                where: { id: targetShipment.routeId },
+                data: { status: RouteStatus.CANCELLED },
+              });
+            }
+
+            await tx.shipmentTransfer.deleteMany({
+              where: {
+                shipmentId: targetShipment.id,
+                status: TransferStatus.PENDING,
+              },
+            });
+
+            return {
+              shipmentId: targetShipment.id,
+              shipmentCode: targetShipment.shipmentCode,
+              routeId: targetShipment.routeId,
+              routeCode: targetShipment.route?.routeCode ?? null,
+              toteCode: cleanToteCode,
+              shortCode: shortToteCode,
+              remainingToteCount: 0,
+              shipmentCancelled: true,
+              message: WarehouseMessages.unloadToteSuccess(shortToteCode, 0, true),
+              loadSummary: null,
+            };
+          }
+
+          const loadSummary = await this.getShipmentLoadSummary(
+            targetShipment.id,
+            tx,
+            runtimeConfig
+          );
+
+          return {
+            shipmentId: targetShipment.id,
+            shipmentCode: targetShipment.shipmentCode,
+            routeId: targetShipment.routeId,
+            routeCode: targetShipment.route?.routeCode ?? null,
+            toteCode: cleanToteCode,
+            shortCode: shortToteCode,
+            remainingToteCount,
+            shipmentCancelled: false,
+            message: WarehouseMessages.unloadToteSuccess(shortToteCode, remainingToteCount, false),
+            loadSummary,
+          };
+        }),
+      3
+    );
+
+    try {
+      getTrackingGateway()?.broadcastRoutesUpdated();
+    } catch (_) { }
+
+    return result;
+  }
 }

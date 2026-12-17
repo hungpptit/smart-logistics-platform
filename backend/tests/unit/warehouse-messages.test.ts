@@ -50,6 +50,9 @@ test('formatWarehouseErrorMessage never exposes technical codes or square bracke
     'DRY_CARGO_ON_REFRIGERATED_VEHICLE',
     'TOTE_NOT_SEALED',
     'TOTE_ALREADY_LOADED',
+    'TOTE_NOT_LOADED_ON_SHIPMENT',
+    'UNLOAD_BLOCKED_AFTER_DISPATCH',
+    'UNLOAD_UNAUTHORIZED',
     'TOTE_NOT_FOUND',
     'TOTE_EMPTY',
     'UNDERLOAD_CONFIRM_REQUIRED',
@@ -116,6 +119,8 @@ test('WarehouseMessages helpers format clean Vietnamese and group skipped totes 
       suggestedMaxWeightKg: 500,
     }),
     WarehouseMessages.loadToteSuccess('TH-001', 0.73),
+    WarehouseMessages.unloadToteSuccess('TH-001', 0, true),
+    WarehouseMessages.unloadToteSuccess('TH-001', 2, false),
     WarehouseMessages.dispatchSuccess('SHP-LH-26130052'),
   ];
 

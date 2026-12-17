@@ -871,4 +871,123 @@ describe('E2E (Local Docker DB): Tote Next-Hop Splitting & Linehaul Direction Gu
     const destToteSg = await prisma.toteBag.findUniqueOrThrow({ where: { id: destScanSg.toteId! } });
     assert.equal(destToteSg.destinationFacilityId, null, 'Destination ZONE-W-LOCAL tote must not carry linehaul dest');
   });
+
+  it('Scenario 6: Unloads mistakenly scanned first tote (cancels empty SHP-LH) & blocks unload after dispatch', async () => {
+    const ordSg1 = await createTestOrder({
+      code: `E2E-UNL-SG1-${uniqueSuffix}`,
+      originFacilityId: hubHcm.id,
+      destinationFacilityId: wsSaiGon.id,
+      pickupWardCode: '26842',
+      deliveryWardCode: '26740',
+      status: OrderStatus.AT_HUB,
+    });
+    const ordSg2 = await createTestOrder({
+      code: `E2E-UNL-SG2-${uniqueSuffix}`,
+      originFacilityId: hubHcm.id,
+      destinationFacilityId: wsSaiGon.id,
+      pickupWardCode: '26842',
+      deliveryWardCode: '26740',
+      status: OrderStatus.AT_HUB,
+    });
+    const ordVt = await createTestOrder({
+      code: `E2E-UNL-VT-${uniqueSuffix}`,
+      originFacilityId: hubHcm.id,
+      destinationFacilityId: wsVungTau.id,
+      pickupWardCode: '26842',
+      deliveryWardCode: '26506',
+      status: OrderStatus.AT_HUB,
+    });
+
+    const scanSg1 = await orderService.assignPackageToZone(
+      ordSg1.orderCode,
+      undefined,
+      staffHubHcm.userId,
+      undefined,
+      undefined,
+      hubHcm.id
+    );
+    const scanVt = await orderService.assignPackageToZone(
+      ordVt.orderCode,
+      undefined,
+      staffHubHcm.userId,
+      undefined,
+      undefined,
+      hubHcm.id
+    );
+    if (scanSg1.toteId) touchedToteIds.add(scanSg1.toteId);
+    if (scanVt.toteId) touchedToteIds.add(scanVt.toteId);
+
+    // Seal SG tote #1 before packing SG #2 so we have 2 separate SEALED SG totes
+    await orderService.sealToteBag(scanSg1.toteCode!);
+    const scanSg2 = await orderService.assignPackageToZone(
+      ordSg2.orderCode,
+      undefined,
+      staffHubHcm.userId,
+      undefined,
+      undefined,
+      hubHcm.id
+    );
+    if (scanSg2.toteId) touchedToteIds.add(scanSg2.toteId);
+    await orderService.sealToteBag(scanSg2.toteCode!);
+    await orderService.sealToteBag(scanVt.toteCode!);
+
+    // 1. Driver accidentally scans Vung Tau tote FIRST -> shipment locks onto Vung Tau -> blocks SG tote
+    const wrongLoad = await shipmentService.loadToteIntoShipment(tempDriverUserIdHub!, scanVt.toteCode!);
+    createdShipmentIds.add(wrongLoad.shipmentId);
+    if (wrongLoad.routeId) createdRouteIds.add(wrongLoad.routeId);
+
+    await assert.rejects(
+      () => shipmentService.loadToteIntoShipment(tempDriverUserIdHub!, scanSg1.toteCode!),
+      (err: any) => err?.errorCode === 'TOTE_DESTINATION_MISMATCH'
+    );
+
+    // 2. Driver unloads the mistaken first tote -> empty SHP-LH & RT-LH are CANCELLED, tote returns to SEALED
+    const unloadFirst = await shipmentService.unloadToteFromShipment(
+      tempDriverUserIdHub!,
+      scanVt.toteCode!
+    );
+    assert.equal(unloadFirst.shipmentCancelled, true);
+    assert.equal(unloadFirst.remainingToteCount, 0);
+
+    const vtToteAfter = await prisma.toteBag.findUniqueOrThrow({ where: { id: scanVt.toteId! } });
+    assert.equal(vtToteAfter.status, 'SEALED');
+
+    const cancelledShipment = await prisma.shipment.findUniqueOrThrow({
+      where: { id: wrongLoad.shipmentId },
+    });
+    assert.equal(cancelledShipment.status, ShipmentStatus.CANCELLED);
+
+    // 3. Driver now scans both Sai Gon totes -> fresh SHP-LH created for Sai Gon with 2 RouteStops
+    const loadSg1 = await shipmentService.loadToteIntoShipment(tempDriverUserIdHub!, scanSg1.toteCode!);
+    createdShipmentIds.add(loadSg1.shipmentId);
+    if (loadSg1.routeId) createdRouteIds.add(loadSg1.routeId);
+    assert.notEqual(loadSg1.shipmentId, wrongLoad.shipmentId);
+
+    const loadSg2 = await shipmentService.loadToteIntoShipment(tempDriverUserIdHub!, scanSg2.toteCode!);
+    assert.equal(loadSg2.shipmentId, loadSg1.shipmentId);
+    assert.equal(loadSg2.loadedTotesCount, 2);
+
+    // 4. Staff unloads SG2 while still ASSIGNED -> shipment stays ASSIGNED with 1 remaining tote
+    const unloadSecond = await shipmentService.unloadToteFromShipment(
+      staffHubHcm.userId,
+      scanSg2.toteCode!,
+      loadSg1.shipmentId
+    );
+    assert.equal(unloadSecond.shipmentCancelled, false);
+    assert.equal(unloadSecond.remainingToteCount, 1);
+
+    const sg2After = await prisma.toteBag.findUniqueOrThrow({ where: { id: scanSg2.toteId! } });
+    assert.equal(sg2After.status, 'SEALED');
+
+    // 5. Dispatch (IN_TRANSIT) -> unloading SG1 is blocked
+    await shipmentService.updateShipmentStatus(loadSg1.shipmentId, staffHubHcm.userId, {
+      status: ShipmentStatus.IN_TRANSIT,
+      confirmUnderload: true,
+    } as any);
+
+    await assert.rejects(
+      () => shipmentService.unloadToteFromShipment(tempDriverUserIdHub!, scanSg1.toteCode!),
+      (err: any) => err?.errorCode === 'UNLOAD_BLOCKED_AFTER_DISPATCH'
+    );
+  });
 });

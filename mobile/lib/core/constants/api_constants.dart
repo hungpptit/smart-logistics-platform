@@ -43,6 +43,7 @@ class ApiConstants {
   static String shipmentLoadSummary(String idOrCode) =>
       '${AppConfig.baseUrl}/shipments/${Uri.encodeComponent(idOrCode)}/load-summary';
   static String get loadTote => '${AppConfig.baseUrl}/shipments/load-tote';
+  static String get unloadTote => '${AppConfig.baseUrl}/shipments/unload-tote';
   static String totePackages(String toteCode) => '${AppConfig.baseUrl}/orders/tote/$toteCode/packages';
 
   static String get customerAddresses => '${AppConfig.baseUrl}/customers/me/addresses';

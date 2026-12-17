@@ -16,6 +16,9 @@ export type WarehouseMessageErrorCode =
   | TruckBlockReasonCode
   | 'TOTE_NOT_SEALED'
   | 'TOTE_ALREADY_LOADED'
+  | 'TOTE_NOT_LOADED_ON_SHIPMENT'
+  | 'UNLOAD_BLOCKED_AFTER_DISPATCH'
+  | 'UNLOAD_UNAUTHORIZED'
   | 'TOTE_NOT_FOUND'
   | 'TOTE_EMPTY'
   | 'TOTE_LOCAL_NOT_FOR_LINEHAUL'
@@ -188,6 +191,24 @@ export function formatWarehouseErrorMessage(
         message: `Sọt ${code} đã được bốc lên xe rồi.`,
       };
 
+    case 'TOTE_NOT_LOADED_ON_SHIPMENT':
+      return {
+        message: `Sọt ${code} hiện không nằm trên chuyến xe này.`,
+        details: 'Chỉ có thể gỡ các sọt đang ở trạng thái đã bốc lên chuyến xe tương ứng.',
+      };
+
+    case 'UNLOAD_BLOCKED_AFTER_DISPATCH':
+      return {
+        message: `Chuyến xe ${params.shipmentCode || ''} đã xuất bến hoặc hoàn tất, không thể gỡ sọt ${code} khỏi xe.`.trim(),
+        details: 'Chỉ được phép gỡ sọt khi chuyến xe chưa xuất bến.',
+      };
+
+    case 'UNLOAD_UNAUTHORIZED':
+      return {
+        message: 'Bạn không có quyền gỡ sọt khỏi chuyến xe này.',
+        details: 'Chỉ tài xế phụ trách chuyến xe hoặc nhân viên kho tại kho xuất phát mới có thể gỡ sọt.',
+      };
+
     case 'TOTE_NOT_FOUND':
       return {
         message: 'Không tìm thấy sọt này. Kiểm tra lại mã vừa quét.',
@@ -289,6 +310,10 @@ export const WarehouseMessages = {
     weightRatio !== null
       ? `Đã bốc sọt ${shortCode} lên xe (${roundPct(weightRatio)}% tải).`
       : `Đã bốc sọt ${shortCode} lên xe.`,
+  unloadToteSuccess: (shortCode: string, remainingToteCount: number, shipmentCancelled: boolean) =>
+    shipmentCancelled || remainingToteCount <= 0
+      ? `Đã gỡ sọt ${shortCode} khỏi xe. Chuyến tạm đã được hủy để bạn quét lại đúng sọt.`
+      : `Đã gỡ sọt ${shortCode} khỏi xe. Còn ${remainingToteCount} sọt trên chuyến.`,
   dispatchSuccess: (shipmentCode: string) => `Đã xuất bến chuyến ${shipmentCode}.`,
 
   // Mid-route auto-load skipped tote grouping (Principle 5)

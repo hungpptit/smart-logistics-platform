@@ -118,4 +118,28 @@ export class ShipmentController {
       next(error);
     }
   };
+
+  public unloadTote = async (req: RequestWithUser, res: Response, next: NextFunction): Promise<void> => {
+    try {
+      const actorUserId = req.user?.id!;
+      const { toteCode, shipmentId } = req.body;
+      if (!toteCode) {
+        res.status(400).json({ success: false, message: 'Vui lòng chọn hoặc quét mã sọt cần gỡ.' });
+        return;
+      }
+      const result = await this.shipmentService.unloadToteFromShipment(
+        actorUserId,
+        toteCode,
+        typeof shipmentId === 'string' ? shipmentId : undefined
+      );
+      getTrackingGateway()?.broadcastRoutesUpdated();
+      res.status(200).json({
+        success: true,
+        message: result.message || 'Đã gỡ sọt khỏi xe.',
+        data: result,
+      });
+    } catch (error) {
+      next(error);
+    }
+  };
 }

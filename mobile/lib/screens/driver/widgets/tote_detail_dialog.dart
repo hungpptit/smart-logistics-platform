@@ -173,12 +173,14 @@ class ToteDetailDialog extends StatefulWidget {
   final List<String> loadedTotes;
   final int totalPackageCount;
   final String? shipmentIdOrCode;
+  final VoidCallback? onTotesChanged;
 
   const ToteDetailDialog({
     super.key,
     required this.loadedTotes,
     this.totalPackageCount = 0,
     this.shipmentIdOrCode,
+    this.onTotesChanged,
   });
 
   static void show(
@@ -186,6 +188,7 @@ class ToteDetailDialog extends StatefulWidget {
     required List<String> loadedTotes,
     int totalPackageCount = 0,
     String? shipmentIdOrCode,
+    VoidCallback? onTotesChanged,
   }) {
     showDialog(
       context: context,
@@ -194,6 +197,7 @@ class ToteDetailDialog extends StatefulWidget {
         loadedTotes: loadedTotes,
         totalPackageCount: totalPackageCount,
         shipmentIdOrCode: shipmentIdOrCode,
+        onTotesChanged: onTotesChanged,
       ),
     );
   }
@@ -208,6 +212,7 @@ class _ToteDetailDialogState extends State<ToteDetailDialog> {
   static const Color softRedBg = Color(0xFFFEF2F2);      // Light soft blush red background
   static const Color softRedBorder = Color(0xFFFCA5A5);  // Soft pastel red border
 
+  late List<String> _loadedTotes;
   String? _selectedToteCode;
   Map<String, dynamic>? _selectedPackage;
   bool _isLoadingPackages = false;
@@ -215,11 +220,101 @@ class _ToteDetailDialogState extends State<ToteDetailDialog> {
   String? _errorMessage;
   Map<String, dynamic>? _loadSummary;
   bool _isLoadingSummary = false;
+  String? _unloadingToteCode;
 
   @override
   void initState() {
     super.initState();
+    _loadedTotes = List<String>.from(widget.loadedTotes);
     _fetchTruckLoadSummary();
+  }
+
+  bool get _canUnloadTotes {
+    final status = _loadSummary?['status']?.toString().toUpperCase();
+    return status == 'CREATED' || status == 'ASSIGNED';
+  }
+
+  Future<void> _confirmAndUnloadTote(String toteCode) async {
+    final shortCode = ToteLoadResult.extractShortCode(toteCode);
+    final bool isLastTote = _loadedTotes.length <= 1;
+
+    final bool? confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Gỡ sọt $shortCode khỏi xe?'),
+        content: Text(
+          isLastTote
+              ? 'Sọt $shortCode sẽ được trả về trạng thái đã đóng. Vì đây là sọt duy nhất trên xe, chuyến tạm sẽ được hủy để bạn quét lại đúng sọt đầu tiên.'
+              : 'Sọt $shortCode sẽ được gỡ khỏi xe và trả về trạng thái đã đóng để bốc lên đúng chuyến xe khác.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Hủy'),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: primaryCrimson,
+              foregroundColor: AppColors.pureWhite,
+            ),
+            child: const Text('Xác nhận gỡ'),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed != true || !mounted) return;
+
+    setState(() => _unloadingToteCode = toteCode);
+    final shipmentId = _loadSummary?['shipmentId']?.toString();
+    final result = await DriverService.unloadToteFromShipment(
+      toteCode,
+      shipmentId: shipmentId,
+    );
+
+    if (!mounted) return;
+    setState(() => _unloadingToteCode = null);
+
+    if (result.success) {
+      final data = result.data ?? <String, dynamic>{};
+      final bool shipmentCancelled = data['shipmentCancelled'] == true ||
+          (data['remainingToteCount'] is num && (data['remainingToteCount'] as num).toInt() == 0);
+      final updatedSummary = data['loadSummary'] is Map
+          ? Map<String, dynamic>.from(data['loadSummary'] as Map)
+          : null;
+
+      setState(() {
+        _loadedTotes.removeWhere((t) => t == toteCode);
+        if (shipmentCancelled) {
+          _loadSummary = null;
+        } else if (updatedSummary != null) {
+          _loadSummary = updatedSummary;
+        }
+      });
+
+      widget.onTotesChanged?.call();
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(result.message),
+          backgroundColor: const Color(0xFF16A34A),
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+
+      if (shipmentCancelled && mounted) {
+        Navigator.pop(context);
+      }
+    } else {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(result.message),
+          backgroundColor: AppColors.error,
+          behavior: SnackBarBehavior.floating,
+        ),
+      );
+    }
   }
 
   Future<void> _fetchTruckLoadSummary() async {
@@ -301,7 +396,7 @@ class _ToteDetailDialogState extends State<ToteDetailDialog> {
     final bool isViewingPackagesList = _selectedToteCode != null && !isViewingPackageDetail;
     final bool isViewingTotesList = _selectedToteCode == null;
 
-    String headerTitle = 'Danh sách sọt trên xe (${widget.loadedTotes.length} sọt)';
+    String headerTitle = 'Danh sách sọt trên xe (${_loadedTotes.length} sọt)';
     String headerSubtitle = 'Tổng số kiện: ${widget.totalPackageCount} kiện';
 
     if (isViewingPackageDetail) {
@@ -441,7 +536,7 @@ class _ToteDetailDialogState extends State<ToteDetailDialog> {
   }
 
   Widget _buildTotesListView() {
-    if (widget.loadedTotes.isEmpty) {
+    if (_loadedTotes.isEmpty) {
       return Center(
         child: Padding(
           padding: const EdgeInsets.all(24.0),
@@ -468,11 +563,12 @@ class _ToteDetailDialogState extends State<ToteDetailDialog> {
 
     return ListView.separated(
       padding: const EdgeInsets.all(16.0),
-      itemCount: widget.loadedTotes.length,
+      itemCount: _loadedTotes.length,
       separatorBuilder: (_, _) => const SizedBox(height: 10),
       itemBuilder: (ctx, index) {
-        final toteCode = widget.loadedTotes[index];
+        final toteCode = _loadedTotes[index];
         final shortCode = ToteLoadResult.extractShortCode(toteCode);
+        final bool isUnloadingThis = _unloadingToteCode == toteCode;
         return InkWell(
           onTap: () => _fetchTotePackages(toteCode),
           borderRadius: BorderRadius.circular(12),
@@ -517,6 +613,36 @@ class _ToteDetailDialogState extends State<ToteDetailDialog> {
                     ],
                   ),
                 ),
+                if (_canUnloadTotes)
+                  Padding(
+                    padding: const EdgeInsets.only(right: 4),
+                    child: isUnloadingThis
+                        ? const SizedBox(
+                            width: 20,
+                            height: 20,
+                            child: CircularProgressIndicator(strokeWidth: 2, color: accentCrimson),
+                          )
+                        : TextButton(
+                            onPressed: _unloadingToteCode != null
+                                ? null
+                                : () => _confirmAndUnloadTote(toteCode),
+                            style: TextButton.styleFrom(
+                              foregroundColor: accentCrimson,
+                              backgroundColor: softRedBg,
+                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                              minimumSize: Size.zero,
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(8),
+                                side: const BorderSide(color: softRedBorder),
+                              ),
+                            ),
+                            child: const Text(
+                              'Gỡ',
+                              style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold),
+                            ),
+                          ),
+                  ),
                 const Icon(Icons.chevron_right, color: accentCrimson),
               ],
             ),
