@@ -165,9 +165,12 @@ export class RoutingController {
   public startRoute = async (req: Request, res: Response, next: NextFunction) => {
     try {
       const { id } = req.params;
-      const userId = (req as any).user?.id;
+      const user = (req as any).user;
+      const userId = user?.id;
+      const roles: string[] = Array.isArray(user?.roles) ? user.roles : [];
+      const isAdminOrStaff = roles.includes('ADMIN') || roles.includes('STAFF');
 
-      const result = await this.routingService.confirmRouteStart(id, userId);
+      const result = await this.routingService.confirmRouteStart(id, userId, { isAdminOrStaff });
 
       return res.status(200).json({
         success: true,

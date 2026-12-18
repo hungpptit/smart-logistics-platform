@@ -1001,6 +1001,14 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
     }
     final bool isLinehaul = scanMode == 'TOTE' ? true : _isLinehaulRoute;
 
+    final allowedOrderCodes = _driverStops
+        .expand((s) => [
+              (s['orderCode'] ?? '').toString().toUpperCase().trim(),
+              (s['packageCode'] ?? '').toString().toUpperCase().trim(),
+            ])
+        .where((c) => c.isNotEmpty)
+        .toSet();
+
     QrScannerDialog.show(
       context,
       stop: isLinehaul ? null : stop,
@@ -1008,6 +1016,7 @@ class _DriverDashboardState extends State<DriverDashboard> with WidgetsBindingOb
       activeRouteId: _activeRouteId,
       scanMode: scanMode,
       isLinehaulRoute: isLinehaul,
+      allowedOrderCodes: allowedOrderCodes,
       onRouteCodeUpdated: (newCode) {
         if (newCode != null && newCode.isNotEmpty) {
           setState(() {

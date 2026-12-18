@@ -1788,7 +1788,11 @@ export class RoutingService {
   /**
    * Confirm Tote Scan & Start Route Execution (Transition Route -> IN_PROGRESS and Orders -> OUT_FOR_DELIVERY)
    */
-  public async confirmRouteStart(routeId: string, userId?: string) {
+  public async confirmRouteStart(
+    routeId: string,
+    userId?: string,
+    options?: { isAdminOrStaff?: boolean }
+  ) {
     // Check if routeId is a valid UUID format before querying by id
     const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
     const isUuid = uuidRegex.test(routeId);
@@ -1797,10 +1801,26 @@ export class RoutingService {
       where: isUuid
         ? { OR: [{ id: routeId }, { routeCode: routeId }] }
         : { routeCode: routeId },
+      include: {
+        driverVehicleAssignment: {
+          select: {
+            driver: {
+              select: { userId: true },
+            },
+          },
+        },
+      },
     });
 
     if (!route) {
       throw new NotFoundException('Không tìm thấy lộ trình / sọt hàng này');
+    }
+
+    const assignedDriverUserId = route.driverVehicleAssignment?.driver?.userId;
+    if (!options?.isAdminOrStaff && userId && assignedDriverUserId && assignedDriverUserId !== userId) {
+      throw new ForbiddenException(
+        'Chuyến xe này được phân công cho tài xế khác. Bạn không thể quét nhận chuyến hoặc sọt của tài xế khác.'
+      );
     }
 
     // Collect order IDs linked to shipments and stops of this route

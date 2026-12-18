@@ -13,6 +13,7 @@ class QrScannerDialog extends StatefulWidget {
   final String? activeRouteId;
   final String scanMode;
   final bool isLinehaulRoute;
+  final Set<String> allowedOrderCodes;
   final void Function(String? newRouteCode) onRouteCodeUpdated;
   final VoidCallback onRefreshRoutes;
   final void Function(Map<String, dynamic>) onStopCheckedIn;
@@ -24,6 +25,7 @@ class QrScannerDialog extends StatefulWidget {
     required this.activeRouteId,
     this.scanMode = 'ROUTE',
     this.isLinehaulRoute = false,
+    this.allowedOrderCodes = const {},
     required this.onRouteCodeUpdated,
     required this.onRefreshRoutes,
     required this.onStopCheckedIn,
@@ -36,6 +38,7 @@ class QrScannerDialog extends StatefulWidget {
     String? activeRouteId,
     String scanMode = 'ROUTE',
     bool isLinehaulRoute = false,
+    Set<String> allowedOrderCodes = const {},
     required void Function(String? newRouteCode) onRouteCodeUpdated,
     required VoidCallback onRefreshRoutes,
     required void Function(Map<String, dynamic>) onStopCheckedIn,
@@ -49,6 +52,7 @@ class QrScannerDialog extends StatefulWidget {
         activeRouteId: activeRouteId,
         scanMode: scanMode,
         isLinehaulRoute: isLinehaulRoute,
+        allowedOrderCodes: allowedOrderCodes,
         onRouteCodeUpdated: onRouteCodeUpdated,
         onRefreshRoutes: onRefreshRoutes,
         onStopCheckedIn: onStopCheckedIn,
@@ -239,16 +243,19 @@ class _QrScannerDialogState extends State<QrScannerDialog> {
     final stopTracking = (widget.stop?['trackingNumber'] ?? '').toString().toUpperCase().trim();
 
     final bool isRouteStartMode = (widget.stop == null || widget.stop!.isEmpty);
-    
+    final bool hasBoundRoute = cleanRouteCode.isNotEmpty || cleanRouteId.isNotEmpty;
+
     final bool isMatch = isRouteStartMode
-        ? (cleanScanned.isNotEmpty && (
-            cleanScanned == cleanRouteCode ||
-            cleanScanned == cleanRouteId ||
-            cleanScanned.startsWith('ORD-') ||
-            cleanScanned.startsWith('RT-') ||
-            cleanScanned.startsWith('SHP-') ||
-            cleanScanned.startsWith('PKG-')
-          ))
+        ? (cleanScanned.isNotEmpty &&
+            (hasBoundRoute
+                ? (cleanScanned == cleanRouteCode ||
+                    cleanScanned == cleanRouteId ||
+                    widget.allowedOrderCodes.contains(cleanScanned) ||
+                    widget.allowedOrderCodes.contains(baseScannedOrderCode))
+                : (cleanScanned.startsWith('ORD-') ||
+                    cleanScanned.startsWith('RT-') ||
+                    cleanScanned.startsWith('SHP-') ||
+                    cleanScanned.startsWith('PKG-'))))
         : (cleanTarget.isNotEmpty && (
             cleanScanned == cleanTarget ||
             cleanScanned.startsWith(cleanTarget) ||
@@ -261,7 +268,7 @@ class _QrScannerDialogState extends State<QrScannerDialog> {
             (stopTracking.isNotEmpty && cleanScanned == stopTracking)
         ));
 
-    if (isMatch || targetCode == null) {
+    if (isMatch || (targetCode == null && !hasBoundRoute)) {
       // 1. Nếu là quét bưu kiện của Shipper chặng cuối: HIỂN THỊ THÔNG TIN ĐƠN ĐỂ KIỂM TRA (CHƯA TỰ ĐỘNG CHỐT)
       if (widget.stop != null && widget.stop!.isNotEmpty) {
         setState(() {
@@ -360,7 +367,9 @@ class _QrScannerDialogState extends State<QrScannerDialog> {
       setState(() {
         _isProcessing = false;
         _isMatched = false;
-        _errorMessage = 'Mã vừa quét không khớp với đơn cần xử lý. Cần quét mã $targetCode.';
+        _errorMessage = (isRouteStartMode && hasBoundRoute)
+            ? 'Sai mã chuyến/sọt ($cleanScanned)! Bạn đang nhận chuyến ${cleanRouteCode.isNotEmpty ? cleanRouteCode : cleanRouteId}, không thể quét mã của chuyến khác.'
+            : 'Mã vừa quét không khớp với đơn cần xử lý. Cần quét mã $targetCode.';
       });
     }
   }
