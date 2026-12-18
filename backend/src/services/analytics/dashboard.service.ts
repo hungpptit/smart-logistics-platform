@@ -75,8 +75,42 @@ const scopedFeeParts = (o: DashboardOrder, facilityUuid: string | null) => {
   return { forwardFee, returnFee, total: forwardFee + returnFee };
 };
 
-const revenueOf = (o: DashboardOrder, facilityUuid: string | null = null) =>
-  scopedFeeParts(o, facilityUuid).total;
+const DELIVERED_REVENUE_STATUSES = new Set(['DELIVERED', 'COMPLETED']);
+
+/**
+ * Realized / collected fee revenue scoped to a facility:
+ * - Forward shipping + insurance counts only when collected/remitted, paid online (PAID), or order is DELIVERED/COMPLETED.
+ * - Express return fee counts only when collected/remitted or order is RETURNED.
+ */
+const revenueOf = (o: DashboardOrder, facilityUuid: string | null = null) => {
+  const { forwardFee, returnFee } = scopedFeeParts(o, facilityUuid);
+  const p = o.payment;
+
+  let realizedForward = 0;
+  if (forwardFee > 0) {
+    const isForwardCollected =
+      p?.shippingCollectionStatus === 'COLLECTED' ||
+      p?.shippingCollectionStatus === 'REMITTED' ||
+      p?.shippingPaymentStatus === 'PAID' ||
+      DELIVERED_REVENUE_STATUSES.has(o.status);
+    if (isForwardCollected) {
+      realizedForward = num(p?.actualShippingCollected ?? forwardFee);
+    }
+  }
+
+  let realizedReturn = 0;
+  if (returnFee > 0) {
+    const isReturnCollected =
+      p?.expressReturnCollectionStatus === 'COLLECTED' ||
+      p?.expressReturnCollectionStatus === 'REMITTED' ||
+      o.status === 'RETURNED';
+    if (isReturnCollected) {
+      realizedReturn = returnFee;
+    }
+  }
+
+  return realizedForward + realizedReturn;
+};
 
 const toDeliveryInput = (o: DashboardOrder) => ({
   status: o.status,
