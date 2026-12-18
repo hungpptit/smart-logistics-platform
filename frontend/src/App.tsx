@@ -353,10 +353,42 @@ const AppContent: React.FC = () => {
       {/* Notification Toast */}
       <Toast message={toastMessage} type={toastType} isVisible={isToastVisible} />
 
-      {/* Footer */}
-      <footer className="footer">
+      {/* Footer / About & Thesis Ownership */}
+      <footer className="footer text-left">
         <div className="container">
-          <p>&copy; 2026 Smart Logistics Platform. Thiết kế theo tiêu chuẩn hệ thống logistics doanh nghiệp. Hỗ trợ bởi PostGIS & Redis.</p>
+          <div className="grid grid-cols-1 md:grid-cols-12 gap-6 pb-6 border-b border-white/10">
+            <div className="md:col-span-7 space-y-2 text-left">
+              <span className="inline-flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-widest text-[#ff6b6b] bg-[#bc0100]/15 border border-[#bc0100]/30 px-2.5 py-1 rounded">
+                About • Đồ án Tốt nghiệp Đại học
+              </span>
+              <h4 className="text-white font-bold text-sm uppercase tracking-wide pt-1">
+                Học viện Công nghệ Bưu chính Viễn thông — Khoa Công nghệ Thông tin 2
+              </h4>
+              <p className="text-slate-300 text-xs leading-relaxed">
+                Đề tài: <span className="text-white font-semibold">Xây dựng hệ thống điều vận giao hàng thông minh tích hợp tối ưu hóa tuyến đường, cảnh báo an toàn và trợ lý AI cho tài xế</span>
+              </p>
+            </div>
+
+            <div className="md:col-span-5 space-y-1.5 text-left md:border-l md:border-white/10 md:pl-6">
+              <p className="text-xs text-slate-300">
+                <span className="text-slate-400 font-semibold">GVHD:</span>{' '}
+                <span className="text-white font-bold">ThS. Nguyễn Thị Bích Nguyên</span>
+              </p>
+              <p className="text-xs text-slate-300 pt-1">
+                <span className="text-slate-400 font-semibold">Nhóm sinh viên thực hiện:</span>{' '}
+                <span className="text-[#ff6b6b] font-bold">C37</span>
+              </p>
+              <ul className="text-xs text-slate-300 space-y-0.5 pl-3 list-disc marker:text-[#bc0100]">
+                <li>Phạm Tuấn Hưng — <span className="font-mono text-slate-200">N22DCCN037</span></li>
+                <li>Hồ Thuận Kiều — <span className="font-mono text-slate-200">N22DCCN046</span></li>
+                <li>Nguyễn Tấn Quý — <span className="font-mono text-slate-200">N22DCCN066</span></li>
+              </ul>
+            </div>
+          </div>
+
+          <div className="pt-5 text-center text-[11px] text-slate-400">
+            &copy; 2026 Smart Logistics Platform • Nhóm C37 (PTIT - Khoa CNTT2). Thiết kế theo tiêu chuẩn hệ thống logistics doanh nghiệp, hỗ trợ bởi PostGIS &amp; Redis.
+          </div>
         </div>
       </footer>
     </>

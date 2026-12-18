@@ -1121,13 +1121,12 @@ export class OrderService {
     }
 
     const filterScope = ((query as any).filterScope as string) || (isStaffOnly ? 'CURRENT' : 'ALL');
+    const rawDriverId =
+      typeof (query as any).driverId === 'string' ? (query as any).driverId.trim() : '';
+    const hasDriverFilter = rawDriverId.length > 0 && !userRoles.includes('CUSTOMER');
 
+    // Chỉ các trạng thái hàng THỰC SỰ ĐANG NẰM VẬT LÝ TRONG KHO (loại trừ CREATED / READY_FOR_PICKUP / PICKUP_ASSIGNED / PICKING / PICK_FAILED / PICKED_UP chưa nhập kho)
     const atFacilityStatuses = [
-      OrderStatus.CREATED,
-      OrderStatus.READY_FOR_PICKUP,
-      OrderStatus.PICKING,
-      OrderStatus.PICKUP_ASSIGNED,
-      OrderStatus.PICKED_UP,
       OrderStatus.ARRIVED_ORIGIN_FACILITY,
       OrderStatus.AT_HUB,
       OrderStatus.READY_FOR_DISPATCH,
@@ -1151,9 +1150,8 @@ export class OrderService {
       if (query.status === OrderStatus.PICK_FAILED) {
         // Lấy hàng thất bại là nghiệp vụ tại bưu cục lấy hàng gốc -> tuyệt đối không lộ sang kho đích/trung chuyển
         facilityOrConditions.push({ originFacilityId: targetFacilityId });
-      } else if (filterScope === 'CURRENT') {
-        // Chỉ lấy các đơn hàng THỰC SỰ ĐANG CÓ MẶT TẠI KHO (chưa xuất bến, không đang trên đường IN_TRANSIT hay đã giao)
-        // Riêng PICK_FAILED chỉ gắn với originFacilityId để điều phối viên kho gốc nhìn thấy và xử lý lấy lại.
+      } else if (filterScope === 'CURRENT' && !hasDriverFilter) {
+        // Chỉ lấy các đơn hàng THỰC SỰ ĐANG CÓ MẶT VẬT LÝ TẠI KHO (đã nhập kho, chưa xuất đi giao hay trung chuyển)
         facilityOrConditions.push({
           package: { currentFacilityId: targetFacilityId },
           status: { in: atFacilityStatuses },
@@ -1180,16 +1178,7 @@ export class OrderService {
         facilityOrConditions.push({
           originFacilityId: targetFacilityId,
           status: {
-            in: [
-              OrderStatus.CREATED,
-              OrderStatus.READY_FOR_PICKUP,
-              OrderStatus.PICKING,
-              OrderStatus.PICKUP_ASSIGNED,
-              OrderStatus.PICK_FAILED,
-              OrderStatus.PICKED_UP,
-              OrderStatus.ARRIVED_ORIGIN_FACILITY,
-              OrderStatus.AT_HUB,
-            ],
+            in: [OrderStatus.ARRIVED_ORIGIN_FACILITY, OrderStatus.AT_HUB],
           },
         });
         facilityOrConditions.push({
@@ -1197,7 +1186,7 @@ export class OrderService {
           status: { in: [OrderStatus.AT_HUB, OrderStatus.READY_FOR_DISPATCH] },
         });
       } else {
-        // TẤT CẢ LỊCH SỬ ĐƠN KHO: Xuất phát từ kho này, đến kho này (loại trừ PICK_FAILED của kho gửi khác), hoặc từng trung chuyển qua kho này
+        // TẤT CẢ LỊCH SỬ ĐƠN KHO (hoặc khi đang lọc theo tài xế lấy/giao): Xuất phát từ kho này, đến kho này (loại trừ PICK_FAILED của kho gửi khác), hoặc từng trung chuyển qua kho này
         facilityOrConditions.push({ originFacilityId: targetFacilityId });
         facilityOrConditions.push({
           destinationFacilityId: targetFacilityId,
@@ -1219,13 +1208,12 @@ export class OrderService {
       andConditions.push({
         OR: facilityOrConditions,
       });
-    } else if (filterScope === 'CURRENT') {
-      // CUSTOMER hoặc ADMIN chọn "Tất cả kho bãi": vẫn áp dụng lọc "Hàng đang ở trong kho"
-      // để loại trừ các đơn đã giao (DELIVERED), hoàn thành/hủy hoặc đang chạy ngoài đường (IN_TRANSIT / OUT_FOR_DELIVERY).
+    } else if (filterScope === 'CURRENT' && !hasDriverFilter) {
+      // CUSTOMER hoặc ADMIN chọn "Tất cả kho bãi": áp dụng cùng chuẩn hàng đang ở trong kho
       andConditions.push({
         OR: [
           {
-            status: { in: [...atFacilityStatuses, OrderStatus.PICK_FAILED] },
+            status: { in: atFacilityStatuses },
           },
           {
             status: OrderStatus.DELIVERY_FAILED,
@@ -1247,6 +1235,27 @@ export class OrderService {
             routeStops: notOnActiveFailedDeliveryRoute,
           },
         ],
+      });
+    }
+
+    if (hasDriverFilter) {
+      const routeStatusFilter =
+        filterScope === 'CURRENT'
+          ? { in: [RouteStatus.PLANNED, RouteStatus.ASSIGNED, RouteStatus.IN_PROGRESS] }
+          : undefined;
+      andConditions.push({
+        routeStops: {
+          some: {
+            status: { notIn: [RouteStopStatus.FAILED, RouteStopStatus.SKIPPED] },
+            route: {
+              ...(routeStatusFilter ? { status: routeStatusFilter } : {}),
+              driverVehicleAssignment:
+                rawDriverId === 'ASSIGNED'
+                  ? { isNot: null }
+                  : { is: { driverId: rawDriverId } },
+            },
+          },
+        },
       });
     }
 

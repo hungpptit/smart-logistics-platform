@@ -129,12 +129,14 @@ export const MapcnMap: React.FC<MapcnMapProps> = ({
 
   const [roadRouteCoords, setRoadRouteCoords] = useState<[number, number][]>([]);
   const lastFetchedRef = useRef<{ lat: number; lng: number; targetKey: string } | null>(null);
+  const inFlightKeyRef = useRef<string | null>(null);
 
-  // Gọi OSRM bám mặt đường chỉ khi PICKING hoặc OUT_FOR_DELIVERY (throttle >= 80m khi GPS realtime cập nhật)
+  // Gọi OSRM bám mặt đường chỉ khi PICKING hoặc OUT_FOR_DELIVERY (không hủy request đang chạy khi GPS nhích < 80m)
   useEffect(() => {
     if (!isRoadRoutingActive || !activeTargetCoords) {
       setRoadRouteCoords([]);
       lastFetchedRef.current = null;
+      inFlightKeyRef.current = null;
       return;
     }
 
@@ -154,6 +156,14 @@ export const MapcnMap: React.FC<MapcnMapProps> = ({
 
     const targetKey = `${status}:${targetLng.toFixed(5)},${targetLat.toFixed(5)}`;
     const prev = lastFetchedRef.current;
+
+    // Hiển thị ngay đường dẫn tạm nếu chưa có polyline cho target hiện tại
+    if (!prev || prev.targetKey !== targetKey) {
+      setRoadRouteCoords((curr) =>
+        curr.length >= 2 && prev?.targetKey === targetKey ? curr : [[driverLng, driverLat], [targetLng, targetLat]]
+      );
+    }
+
     if (
       prev &&
       prev.targetKey === targetKey &&
@@ -162,31 +172,39 @@ export const MapcnMap: React.FC<MapcnMapProps> = ({
       return;
     }
 
-    lastFetchedRef.current = { lat: driverLat, lng: driverLng, targetKey };
-    const controller = new AbortController();
+    const reqKey = `${targetKey}:${driverLat.toFixed(4)},${driverLng.toFixed(4)}`;
+    if (inFlightKeyRef.current === targetKey) {
+      return;
+    }
+    inFlightKeyRef.current = targetKey;
 
     const fetchOsrmRoad = async () => {
       try {
         const url = `https://router.project-osrm.org/route/v1/driving/${driverLng},${driverLat};${targetLng},${targetLat}?overview=full&geometries=geojson`;
-        const res = await fetch(url, { signal: controller.signal });
+        const res = await fetch(url, { signal: AbortSignal.timeout(6000) });
         const data = await res.json();
         if (data?.code === 'Ok' && Array.isArray(data.routes) && data.routes.length > 0) {
           const coords = data.routes[0]?.geometry?.coordinates as [number, number][] | undefined;
           if (coords && coords.length >= 2) {
+            lastFetchedRef.current = { lat: driverLat, lng: driverLng, targetKey };
             setRoadRouteCoords(coords);
             return;
           }
         }
       } catch (err: any) {
-        if (err?.name === 'AbortError') return;
-        console.warn('[MapcnMap] OSRM road route fallback to straight segment:', err);
+        console.warn('[MapcnMap] OSRM road route fallback to straight segment:', reqKey, err);
+      } finally {
+        if (inFlightKeyRef.current === targetKey) {
+          inFlightKeyRef.current = null;
+        }
       }
-      // Fallback an toàn về đoạn thẳng nếu OSRM lỗi mạng
-      setRoadRouteCoords([[driverLng, driverLat], [targetLng, targetLat]]);
+      if (!lastFetchedRef.current || lastFetchedRef.current.targetKey !== targetKey) {
+        lastFetchedRef.current = { lat: driverLat, lng: driverLng, targetKey };
+        setRoadRouteCoords([[driverLng, driverLat], [targetLng, targetLat]]);
+      }
     };
 
-    fetchOsrmRoad();
-    return () => controller.abort();
+    void fetchOsrmRoad();
   }, [isRoadRoutingActive, activeTargetCoords, currentPos[0], currentPos[1], status]);
 
   // All active points for auto-fit bounds

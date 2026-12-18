@@ -1090,22 +1090,22 @@ export const LiveTrackingTab: React.FC = () => {
                     </span>
                   </div>
 
-                  {Array.isArray(route.stops) && route.stops.length > 0 && route.stops.every((s) => s.stopType === 'PICKUP') && (
+                  {Array.isArray(route.stops) && route.stops.length > 0 && route.stops.every((s) => s.stopType === 'PICKUP') ? (
                     <p className="mt-1.5 text-[9px] text-slate-500">
                       Lấy hàng: Tài xế → điểm #1, #2... → Kho đích quản lý đơn
                     </p>
+                  ) : (
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setQrModalRoute(route);
+                      }}
+                      className="mt-3 w-full py-1.5 px-3 bg-[#161D25] hover:bg-black text-white text-[10px] font-bold rounded flex items-center justify-center gap-1.5 transition-all shadow-xs cursor-pointer active:scale-98"
+                    >
+                      <QrCode size={12} className="text-[#bc0100]" />
+                      <span>Xem mã QR Sọt & Scan ({route.routeCode})</span>
+                    </button>
                   )}
-
-                  <button
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setQrModalRoute(route);
-                    }}
-                    className="mt-3 w-full py-1.5 px-3 bg-[#161D25] hover:bg-black text-white text-[10px] font-bold rounded flex items-center justify-center gap-1.5 transition-all shadow-xs cursor-pointer active:scale-98"
-                  >
-                    <QrCode size={12} className="text-[#bc0100]" />
-                    <span>Xem mã QR Sọt & Scan ({route.routeCode})</span>
-                  </button>
                 </div>
               );
             })

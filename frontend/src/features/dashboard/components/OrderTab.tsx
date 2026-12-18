@@ -9,6 +9,7 @@ import { OrderRouteChecklist, type RouteChecklistStep } from './OrderRouteCheckl
 import { ZaloPayPaymentModal } from '../../../features/payment/components/ZaloPayPaymentModal';
 import { paymentService, type ZaloPayCreateOrderData } from '../../../services/payment.service';
 import { formatVND } from '../../../lib/utils';
+import { downloadBulkOrderQrSheet } from './bulkQrExport';
 import {
   Search,
   Filter,
@@ -30,6 +31,7 @@ import {
   Clock,
   Pencil,
   Zap,
+  QrCode,
   X
 } from 'lucide-react';
 
@@ -204,6 +206,8 @@ export const OrderTab: React.FC = () => {
   const [statusFilter, setStatusFilter] = useState<string>('');
   const [pickFailedPaidCount, setPickFailedPaidCount] = useState<number>(0);
   const [filterScope, setFilterScope] = useState<string>('CURRENT');
+  const [driverFilter, setDriverFilter] = useState<string>('');
+  const [driversForFilter, setDriversForFilter] = useState<Array<{ id: string; fullName: string }>>([]);
   const [currentPage, setCurrentPage] = useState<number>(1);
 
   // Detail & Update Status states
@@ -216,6 +220,7 @@ export const OrderTab: React.FC = () => {
   const [isOptimizationModalOpen, setIsOptimizationModalOpen] = useState<boolean>(false);
   const [selectedAiRouteType, setSelectedAiRouteType] = useState<'ALL' | 'PICKUP' | 'DELIVERY'>('DELIVERY');
   const [actionLoading, setActionLoading] = useState<boolean>(false);
+  const [exportingQr, setExportingQr] = useState<boolean>(false);
   const [optimizing] = useState<boolean>(false);
 
   // ZaloPay Payment state
@@ -508,6 +513,29 @@ export const OrderTab: React.FC = () => {
     fetchFacilitiesForFilter();
   }, [token, isAdminOrStaff]);
 
+  useEffect(() => {
+    const fetchDriversForFilter = async () => {
+      if (!token || !isAdminOrStaff) return;
+      try {
+        const facParam = facilityFilter ? `&facilityId=${encodeURIComponent(facilityFilter)}` : '';
+        const response = await fetch(`${CONFIG.API_BASE_URL}/drivers?limit=100${facParam}`, {
+          method: 'GET',
+          headers: {
+            'Authorization': `Bearer ${token}`,
+            'Content-Type': 'application/json',
+          },
+        });
+        const data = await response.json();
+        if (response.ok && data.success) {
+          setDriversForFilter(data.data || []);
+        }
+      } catch (err) {
+        console.error('Error fetching drivers for filter:', err);
+      }
+    };
+    fetchDriversForFilter();
+  }, [token, isAdminOrStaff, facilityFilter]);
+
   const fetchPickFailedPaidCount = async (effectiveFacilityId: string) => {
     if (!token || !isAdminOrStaff) return;
     try {
@@ -543,7 +571,8 @@ export const OrderTab: React.FC = () => {
       const isPickFailedPaidFilter = statusFilter === 'PICK_FAILED_PAID';
       const effectiveStatus = isPickFailedPaidFilter ? 'PICK_FAILED' : statusFilter;
       const shippingPaymentQuery = isPickFailedPaidFilter ? '&shippingPaymentStatus=PAID' : '';
-      const url = `${CONFIG.API_BASE_URL}/orders?page=${page}&limit=10&search=${encodeURIComponent(searchTerm)}&status=${encodeURIComponent(effectiveStatus)}${shippingPaymentQuery}&facilityId=${encodeURIComponent(effectiveFacilityId)}&filterScope=${encodeURIComponent(filterScope)}`;
+      const driverQuery = isAdminOrStaff && driverFilter ? `&driverId=${encodeURIComponent(driverFilter)}` : '';
+      const url = `${CONFIG.API_BASE_URL}/orders?page=${page}&limit=10&search=${encodeURIComponent(searchTerm)}&status=${encodeURIComponent(effectiveStatus)}${shippingPaymentQuery}&facilityId=${encodeURIComponent(effectiveFacilityId)}&filterScope=${encodeURIComponent(filterScope)}${driverQuery}`;
 
       if (isAdminOrStaff && !isPickFailedPaidFilter) {
         void fetchPickFailedPaidCount(effectiveFacilityId);
@@ -578,7 +607,7 @@ export const OrderTab: React.FC = () => {
 
   useEffect(() => {
     fetchOrders(currentPage);
-  }, [currentPage, statusFilter, facilityFilter, filterScope, token, user]);
+  }, [currentPage, statusFilter, facilityFilter, filterScope, driverFilter, token, user]);
 
   // Real-time socket & periodic background refresh for Order status changes
   useEffect(() => {
@@ -830,6 +859,22 @@ export const OrderTab: React.FC = () => {
         }
       }
     });
+  };
+
+  const handleBulkExportQrImages = async () => {
+    if (orders.length === 0) {
+      alert('Không có đơn hàng nào trong danh sách hiện tại để tải mã QR.');
+      return;
+    }
+    setExportingQr(true);
+    try {
+      await downloadBulkOrderQrSheet(orders);
+    } catch (err: any) {
+      console.error('Lỗi tải mã QR hàng loạt:', err);
+      alert(err?.message || 'Không thể tạo ảnh mã QR hàng loạt.');
+    } finally {
+      setExportingQr(false);
+    }
   };
 
   const handleBulkReadyForPickup = () => {
@@ -1305,6 +1350,7 @@ export const OrderTab: React.FC = () => {
                 value={facilityFilter}
                 onChange={(e) => {
                   setFacilityFilter(e.target.value);
+                  setDriverFilter('');
                   setCurrentPage(1);
                 }}
                 className="px-3 py-2 border border-[#e2e8f0] rounded text-xs focus:outline-none bg-white font-medium max-w-[150px] truncate"
@@ -1313,6 +1359,26 @@ export const OrderTab: React.FC = () => {
                 {facilities.map((fac) => (
                   <option key={fac.id} value={fac.id}>
                     {fac.facilityName}
+                  </option>
+                ))}
+              </select>
+            )}
+
+            {isAdminOrStaff && (
+              <select
+                value={driverFilter}
+                onChange={(e) => {
+                  setDriverFilter(e.target.value);
+                  setCurrentPage(1);
+                }}
+                className="px-3 py-2 border border-[#e2e8f0] rounded text-xs focus:outline-none bg-white font-medium max-w-[175px] truncate"
+                title="Lọc đơn hàng đã phân công tài xế lấy hoặc giao"
+              >
+                <option value="">Tất cả tài xế</option>
+                <option value="ASSIGNED">Đã phân công tài xế</option>
+                {driversForFilter.map((drv) => (
+                  <option key={drv.id} value={drv.id}>
+                    {drv.fullName}
                   </option>
                 ))}
               </select>
@@ -1435,19 +1501,35 @@ export const OrderTab: React.FC = () => {
                 </button>
 
                 {isCustomer && (
-                  <button
-                    onClick={handleBulkReadyForPickup}
-                    disabled={isCustomerDisabled || actionLoading}
-                    className={`text-white px-3.5 py-2 rounded text-xs font-bold uppercase tracking-wider transition-colors flex items-center gap-1.5 shadow-sm whitespace-nowrap shrink-0 ${
-                      isCustomerDisabled || actionLoading
-                        ? 'bg-gray-400 opacity-50 cursor-not-allowed'
-                        : 'bg-teal-600 hover:bg-teal-700 cursor-pointer'
-                    }`}
-                    title="Chuyển toàn bộ đơn Lấy tận nơi (Đã tạo đơn) sang Sẵn sàng lấy hàng"
-                  >
-                    <CheckCircle size={16} />
-                    <span>Sẵn sàng lấy hàng</span>
-                  </button>
+                  <>
+                    <button
+                      onClick={handleBulkReadyForPickup}
+                      disabled={isCustomerDisabled || actionLoading}
+                      className={`text-white px-3.5 py-2 rounded text-xs font-bold uppercase tracking-wider transition-colors flex items-center gap-1.5 shadow-sm whitespace-nowrap shrink-0 ${
+                        isCustomerDisabled || actionLoading
+                          ? 'bg-gray-400 opacity-50 cursor-not-allowed'
+                          : 'bg-teal-600 hover:bg-teal-700 cursor-pointer'
+                      }`}
+                      title="Chuyển toàn bộ đơn Lấy tận nơi (Đã tạo đơn) sang Sẵn sàng lấy hàng"
+                    >
+                      <CheckCircle size={16} />
+                      <span>Sẵn sàng lấy hàng</span>
+                    </button>
+
+                    <button
+                      onClick={handleBulkExportQrImages}
+                      disabled={exportingQr || orders.length === 0}
+                      className={`text-white px-3.5 py-2 rounded text-xs font-bold uppercase tracking-wider transition-colors flex items-center gap-1.5 shadow-sm whitespace-nowrap shrink-0 ${
+                        exportingQr || orders.length === 0
+                          ? 'bg-gray-400 opacity-50 cursor-not-allowed'
+                          : 'bg-slate-800 hover:bg-slate-900 cursor-pointer'
+                      }`}
+                      title="Tải 1 ảnh PNG tổng hợp toàn bộ mã QR đơn hàng đang hiển thị để gửi Zalo / in dán test"
+                    >
+                      <QrCode size={16} />
+                      <span>{exportingQr ? 'Đang tạo QR...' : 'Tải QR hàng loạt'}</span>
+                    </button>
+                  </>
                 )}
               </>
             )}

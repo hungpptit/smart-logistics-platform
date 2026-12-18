@@ -5,8 +5,8 @@ import '../../../services/alert_sound_service.dart';
 class PickupAssignmentDialog extends StatefulWidget {
   final String routeCode;
   final List<Map<String, dynamic>> stops;
-  final VoidCallback onAccept;
-  final VoidCallback onReject;
+  final VoidCallback? onAccept;
+  final VoidCallback? onReject;
   final bool isDeliveryRoute;
   final bool isDirectExpress;
 
@@ -14,8 +14,8 @@ class PickupAssignmentDialog extends StatefulWidget {
     super.key,
     required this.routeCode,
     required this.stops,
-    required this.onAccept,
-    required this.onReject,
+    this.onAccept,
+    this.onReject,
     this.isDeliveryRoute = false,
     this.isDirectExpress = false,
   });
@@ -24,8 +24,8 @@ class PickupAssignmentDialog extends StatefulWidget {
     BuildContext context, {
     required String routeCode,
     required List<Map<String, dynamic>> stops,
-    required VoidCallback onAccept,
-    required VoidCallback onReject,
+    VoidCallback? onAccept,
+    VoidCallback? onReject,
     bool isDeliveryRoute = false,
     bool isDirectExpress = false,
   }) async {
@@ -304,59 +304,27 @@ class _PickupAssignmentDialogState extends State<PickupAssignmentDialog> {
             ),
             const SizedBox(height: 18),
 
-            // Action Buttons
-            Row(
-              children: [
-                Expanded(
-                  flex: 2,
-                  child: OutlinedButton(
-                    onPressed: () {
-                      AlertSoundService().stopAlert();
-                      Navigator.pop(context);
-                      widget.onReject();
-                    },
-                    style: OutlinedButton.styleFrom(
-                      padding: const EdgeInsets.symmetric(vertical: 12),
-                      side: const BorderSide(color: Color(0xFFEF4444), width: 1.2),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                    ),
-                    child: const Text(
-                      'TỪ CHỐI',
-                      style: TextStyle(
-                        fontWeight: FontWeight.bold,
-                        fontSize: 13,
-                        color: Color(0xFFDC2626),
-                      ),
-                    ),
-                  ),
+            // Action Button: Đóng popup để xem chi tiết lộ trình & thao tác Từ chối / Nhận ở màn hình chính
+            SizedBox(
+              width: double.infinity,
+              child: ElevatedButton.icon(
+                onPressed: () {
+                  AlertSoundService().stopAlert();
+                  Navigator.pop(context);
+                },
+                icon: const Icon(Icons.route_outlined, size: 18),
+                label: const Text(
+                  'XEM LỘ TRÌNH',
+                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13, letterSpacing: 0.3),
                 ),
-                const SizedBox(width: 10),
-                Expanded(
-                  flex: 3,
-                  child: ElevatedButton.icon(
-                    onPressed: () {
-                      AlertSoundService().stopAlert();
-                      Navigator.pop(context);
-                      widget.onAccept();
-                    },
-                    icon: Icon(
-                      isDelivery ? Icons.qr_code_scanner : Icons.check_circle_outline,
-                      size: 18,
-                    ),
-                    label: Text(
-                      isDelivery ? 'QUÉT NHẬN CHUYẾN XE' : 'NHẬN LỘ TRÌNH',
-                      style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13, letterSpacing: 0.3),
-                    ),
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: isDelivery ? const Color(0xFFD97706) : const Color(0xFF16A34A),
-                      foregroundColor: AppColors.pureWhite,
-                      padding: const EdgeInsets.symmetric(vertical: 12),
-                      elevation: 2,
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                    ),
-                  ),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: isDelivery ? const Color(0xFFD97706) : const Color(0xFF16A34A),
+                  foregroundColor: AppColors.pureWhite,
+                  padding: const EdgeInsets.symmetric(vertical: 12),
+                  elevation: 2,
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
                 ),
-              ],
+              ),
             ),
           ],
         ),

@@ -31,7 +31,7 @@ export const ServicesGrid: React.FC = () => {
 
   return (
     <section className="services-section" id="services">
-      <div className="container">
+      <div className="container !max-w-[1320px]">
         <div className="section-header">
           <h2 className="section-title">Các Dịch Vụ Vận Chuyển</h2>
           <p className="section-subtitle">Smart Logistics Platform cung cấp các giải pháp tối ưu hóa chi phí và thời gian giao nhận hàng.</p>
@@ -43,9 +43,9 @@ export const ServicesGrid: React.FC = () => {
               <div className="service-accent-bar"></div>
               <div className="card-body">
                 <div className="service-icon">{service.icon}</div>
-                <h3 className="service-name">{service.title}</h3>
-                <p className="service-desc">{service.desc}</p>
-                <span className="service-cost">{service.cost}</span>
+                <h3 className="service-name text-[16px] font-extrabold text-[#161D25] tracking-tight mb-2 whitespace-nowrap">{service.title}</h3>
+                <p className="service-desc text-[13.5px] leading-relaxed text-slate-600 mb-4">{service.desc}</p>
+                <span className="service-cost text-sm font-bold text-[#bc0100]">{service.cost}</span>
               </div>
             </div>
           ))}

@@ -100,16 +100,60 @@ export async function trackOrder(
       };
     }
 
-    // Xác định vị trí/trạm hiện tại thực tế của kiện hàng
-    let currentLocation = 'Đang xử lý tại bưu cục nguồn';
-    if (order.package?.currentFacility) {
-      currentLocation = order.package.currentFacility.facilityName;
-    } else if (order.status === 'IN_TRANSIT') {
-      currentLocation = order.statusHistory[0]?.reason || 'Đang trung chuyển trên xe tải giữa các kho';
-    } else if (order.destinationFacility && order.status === 'OUT_FOR_DELIVERY') {
-      currentLocation = `Kho giao hàng đích: ${order.destinationFacility.facilityName}`;
-    } else if (order.originFacility) {
-      currentLocation = `Bưu cục gửi: ${order.originFacility.facilityName}`;
+    // Xác định vị trí/trạm hiện tại thực tế theo đúng trạng thái đơn hàng (tránh báo nhầm "đang ở bưu cục" khi chưa lấy hàng)
+    const originName = order.originFacility?.facilityName || 'Bưu cục gửi';
+    const destName = order.destinationFacility?.facilityName || order.package?.currentFacility?.facilityName || 'Bưu cục giao';
+    const facilityName = order.package?.currentFacility?.facilityName || originName;
+
+    let currentLocation = facilityName;
+    switch (order.status) {
+      case 'CREATED':
+      case 'READY_FOR_PICKUP':
+        currentLocation =
+          order.pickupType === 'DROP_OFF'
+            ? `Chờ người gửi mang ra ${originName}`
+            : `Đang ở địa chỉ người gửi (chờ shipper đến lấy, phụ trách: ${originName})`;
+        break;
+      case 'PICKUP_ASSIGNED':
+        currentLocation =
+          order.pickupType === 'DROP_OFF'
+            ? `Chờ người gửi mang ra ${originName}`
+            : `Đang ở địa chỉ người gửi (đã phân công shipper của ${originName} đến lấy)`;
+        break;
+      case 'PICKING':
+        currentLocation = `Shipper đang trên đường đến địa chỉ người gửi để lấy hàng (${originName})`;
+        break;
+      case 'PICK_FAILED':
+        currentLocation = `Chưa lấy được hàng tại địa chỉ người gửi (${originName} đang sắp xếp lấy lại)`;
+        break;
+      case 'PICKED_UP':
+        currentLocation = `Shipper đã lấy hàng, đang trên đường mang về ${originName}`;
+        break;
+      case 'IN_TRANSIT':
+        currentLocation = order.statusHistory[0]?.reason || 'Đang trung chuyển trên xe tải giữa các kho';
+        break;
+      case 'OUT_FOR_DELIVERY':
+        currentLocation = `Shipper đang giao hàng đến người nhận (xuất phát từ ${destName})`;
+        break;
+      case 'DELIVERED':
+      case 'COMPLETED':
+        currentLocation = 'Đã giao hàng thành công đến người nhận';
+        break;
+      case 'DELIVERY_FAILED':
+        currentLocation = `Giao hàng chưa thành công (bưu cục ${destName} đang xử lý)`;
+        break;
+      case 'RETURNING':
+        currentLocation = `Đang chuyển hoàn về người gửi (qua ${facilityName})`;
+        break;
+      case 'RETURNED':
+        currentLocation = 'Đã hoàn trả về cho người gửi';
+        break;
+      case 'CANCELLED':
+        currentLocation = 'Đơn hàng đã hủy';
+        break;
+      default:
+        currentLocation = facilityName;
+        break;
     }
 
     const timeline = order.statusHistory.map((h) => ({
