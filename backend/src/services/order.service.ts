@@ -1175,16 +1175,6 @@ export class OrderService {
           status: OrderStatus.RETURNING,
           routeStops: notOnActiveFailedDeliveryRoute,
         });
-        facilityOrConditions.push({
-          originFacilityId: targetFacilityId,
-          status: {
-            in: [OrderStatus.ARRIVED_ORIGIN_FACILITY, OrderStatus.AT_HUB],
-          },
-        });
-        facilityOrConditions.push({
-          destinationFacilityId: targetFacilityId,
-          status: { in: [OrderStatus.AT_HUB, OrderStatus.READY_FOR_DISPATCH] },
-        });
       } else {
         // TẤT CẢ LỊCH SỬ ĐƠN KHO (hoặc khi đang lọc theo tài xế lấy/giao): Xuất phát từ kho này, đến kho này (loại trừ PICK_FAILED của kho gửi khác), hoặc từng trung chuyển qua kho này
         facilityOrConditions.push({ originFacilityId: targetFacilityId });
@@ -5590,6 +5580,8 @@ export class OrderService {
           tote: any;
           originFacilityName: string;
           remainingPackageCount: number;
+          remainingWeightKg: number;
+          remainingVolumeCm3: number;
           scannedAt: Date;
         }
       >();
@@ -5602,16 +5594,23 @@ export class OrderService {
         const originTote = originScan?.toteBag;
 
         if (originTote) {
+          const pkgWeight = Number(pkg.weight || 0);
+          const pkgVolume =
+            Number(pkg.length || 0) * Number(pkg.width || 0) * Number(pkg.height || 0);
           const groupKey = `${zCode}::${originTote.id}`;
           const existingGroup = inboundToteGroups.get(groupKey);
           if (existingGroup) {
             existingGroup.remainingPackageCount += 1;
+            existingGroup.remainingWeightKg += pkgWeight;
+            existingGroup.remainingVolumeCm3 += pkgVolume;
           } else {
             inboundToteGroups.set(groupKey, {
               zoneCode: zCode,
               tote: originTote,
               originFacilityName: originScan.facility?.facilityName || '',
               remainingPackageCount: 1,
+              remainingWeightKg: pkgWeight,
+              remainingVolumeCm3: pkgVolume,
               scannedAt: pkg.updatedAt,
             });
           }
@@ -5636,7 +5635,15 @@ export class OrderService {
       }
 
       for (const group of inboundToteGroups.values()) {
-        const { zoneCode, tote, originFacilityName, remainingPackageCount, scannedAt } = group;
+        const {
+          zoneCode,
+          tote,
+          originFacilityName,
+          remainingPackageCount,
+          remainingWeightKg,
+          remainingVolumeCm3,
+          scannedAt,
+        } = group;
         if (!zoneTotesMap.has(zoneCode)) {
           zoneTotesMap.set(zoneCode, []);
         }
@@ -5646,8 +5653,10 @@ export class OrderService {
         }
         const storageType = (tote.storageType || 'NORMAL') as StorageType;
         const shortCode = extractShortToteCode(tote.toteCode);
-        const currentWeightKg = Number(tote.currentWeightKg || 0);
-        const currentVolumeCm3 = Number(tote.currentVolumeCm3 || 0);
+        const originalWeightKg = Number(tote.currentWeightKg || 0);
+        const originalVolumeCm3 = Number(tote.currentVolumeCm3 || 0);
+        const currentWeightKg = Math.round(remainingWeightKg * 100) / 100;
+        const currentVolumeCm3 = Math.round(remainingVolumeCm3 * 100) / 100;
         const maxWeightKg = tote.maxWeightKg !== null ? Number(tote.maxWeightKg) : null;
         const tareWeightKg = tote.tareWeightKg !== null ? Number(tote.tareWeightKg) : null;
         const maxFillRatio = tote.maxFillRatio !== null ? Number(tote.maxFillRatio) : null;
@@ -5661,6 +5670,8 @@ export class OrderService {
           maxWeightKg && maxWeightKg > 0 ? Math.round((currentWeightKg / maxWeightKg) * 10000) / 10000 : null;
         const fillRatio =
           innerVol && innerVol > 0 ? Math.round((currentVolumeCm3 / innerVol) * 10000) / 10000 : null;
+        const originalFillRatio =
+          innerVol && innerVol > 0 ? Math.round((originalVolumeCm3 / innerVol) * 10000) / 10000 : null;
 
         zoneTotesMap.get(zoneCode)!.push({
           toteCode: tote.toteCode,
@@ -5683,13 +5694,16 @@ export class OrderService {
           isFrozenOverdue: false,
           frozenWarning: null,
           currentWeightKg,
+          originalWeightKg,
           maxWeightKg,
           tareWeightKg,
           weightRatio,
           currentVolumeCm3,
+          originalVolumeCm3,
           maxUsableVolumeCm3,
           maxFillRatio,
           fillRatio,
+          originalFillRatio,
           transportInfo: null,
         });
       }
@@ -5710,7 +5724,7 @@ export class OrderService {
   /**
    * Get all packages/orders contained in a specific toteCode (ordered bottom-to-top by placementOrder)
    */
-  public async getTotePackages(toteCode: string) {
+  public async getTotePackages(toteCode: string, viewerFacilityId?: string) {
     const cleanCode = (toteCode || '').trim();
     const [toteObj, runtimeConfig] = await Promise.all([
       prisma.toteBag.findUnique({
@@ -5798,6 +5812,44 @@ export class OrderService {
       return ordA - ordB;
     });
 
+    // If viewing an inbound tote from another facility, annotate packages already re-sorted into a local tote
+    if (viewerFacilityId && toteObj.facilityId !== viewerFacilityId && packagesList.length > 0) {
+      const pkgIds = packagesList.map((p) => p.id).filter(Boolean);
+      const localScans = await prisma.warehouseScan.findMany({
+        where: {
+          facilityId: viewerFacilityId,
+          packageId: { in: pkgIds },
+          toteBagId: { not: null },
+        },
+        orderBy: { scannedAt: 'desc' },
+        select: {
+          packageId: true,
+          toteBag: {
+            select: {
+              toteCode: true,
+              zoneCode: true,
+            },
+          },
+        },
+      });
+      const reSortedMap = new Map<string, { toteCode: string; shortCode: string; zoneCode: string }>();
+      for (const ls of localScans) {
+        if (!ls.packageId || !ls.toteBag || reSortedMap.has(ls.packageId)) continue;
+        reSortedMap.set(ls.packageId, {
+          toteCode: ls.toteBag.toteCode,
+          shortCode: extractShortToteCode(ls.toteBag.toteCode),
+          zoneCode: ls.toteBag.zoneCode || '',
+        });
+      }
+      for (const pkg of packagesList) {
+        const reSorted = reSortedMap.get(pkg.id);
+        pkg.reSortedAtFacility = Boolean(reSorted);
+        pkg.reSortedToteCode = reSorted?.shortCode ?? null;
+        pkg.reSortedFullToteCode = reSorted?.toteCode ?? null;
+        pkg.reSortedZoneCode = reSorted?.zoneCode ?? null;
+      }
+    }
+
     const storageType = (toteObj.storageType || 'NORMAL') as StorageType;
     const shortCode = extractShortToteCode(cleanCode);
     const isLegacy =
@@ -5805,8 +5857,23 @@ export class OrderService {
       toteObj.maxWeightKg === null ||
       toteObj.innerLengthCm === null;
 
-    const currentWeightKg = Number(toteObj.currentWeightKg || 0);
-    const currentVolumeCm3 = Number(toteObj.currentVolumeCm3 || 0);
+    const isInboundView = Boolean(viewerFacilityId && toteObj.facilityId !== viewerFacilityId);
+    const originalWeightKg = Number(toteObj.currentWeightKg || 0);
+    const originalVolumeCm3 = Number(toteObj.currentVolumeCm3 || 0);
+    const pendingPackagesForLoad = isInboundView
+      ? packagesList.filter((p) => !p.reSortedAtFacility)
+      : packagesList;
+    const currentWeightKg = isInboundView
+      ? Math.round(pendingPackagesForLoad.reduce((sum, p) => sum + Number(p.weight || 0), 0) * 100) / 100
+      : originalWeightKg;
+    const currentVolumeCm3 = isInboundView
+      ? Math.round(
+          pendingPackagesForLoad.reduce(
+            (sum, p) => sum + Number(p.length || 0) * Number(p.width || 0) * Number(p.height || 0),
+            0
+          ) * 100
+        ) / 100
+      : originalVolumeCm3;
     const maxWeightKg = toteObj.maxWeightKg !== null ? Number(toteObj.maxWeightKg) : null;
     const tareWeightKg = toteObj.tareWeightKg !== null ? Number(toteObj.tareWeightKg) : null;
     const maxFillRatio = toteObj.maxFillRatio !== null ? Number(toteObj.maxFillRatio) : null;
@@ -5849,9 +5916,12 @@ export class OrderService {
       isFrozenOverdue: frozenStatus.isFrozenOverdue,
       frozenWarning: frozenStatus.frozenWarning,
       currentWeightKg,
+      originalWeightKg: isInboundView ? originalWeightKg : undefined,
       maxWeightKg,
       tareWeightKg,
       currentVolumeCm3,
+      originalVolumeCm3: isInboundView ? originalVolumeCm3 : undefined,
+      originalTotalPackages: isInboundView ? packagesList.length : undefined,
       maxUsableVolumeCm3,
       maxFillRatio,
       transportInfo: buildToteTransportInfo(loadedShipment),

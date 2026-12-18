@@ -78,6 +78,14 @@ export const TotePackageDetailModal: React.FC<TotePackageDetailModalProps> = ({
   const weightPct = maxWeightKg && maxWeightKg > 0 ? Math.min(100, Math.round((goodsWeightKg / maxWeightKg) * 100)) : null;
   const volPct =
     maxUsableVolCm3 && maxUsableVolCm3 > 0 ? Math.min(100, Math.round((currentVolCm3 / maxUsableVolCm3) * 100)) : null;
+  const origVolCm3 =
+    selectedToteModal?.originalVolumeCm3 !== undefined && selectedToteModal?.originalVolumeCm3 !== null
+      ? Number(selectedToteModal.originalVolumeCm3)
+      : null;
+  const origVolPct =
+    origVolCm3 !== null && maxUsableVolCm3 && maxUsableVolCm3 > 0
+      ? Math.min(100, Math.round((origVolCm3 / maxUsableVolCm3) * 100))
+      : null;
 
   const duration = formatOpenDuration(selectedToteModal?.openedAt);
   const isFrozenOverdue =
@@ -93,6 +101,12 @@ export const TotePackageDetailModal: React.FC<TotePackageDetailModalProps> = ({
     const ordB = b.placementOrder ?? Number.MAX_SAFE_INTEGER;
     return ordA - ordB;
   });
+  const pendingPackages = isInbound
+    ? sortedPackages.filter((p: any) => !p.reSortedAtFacility)
+    : sortedPackages;
+  const reSortedPackages = isInbound
+    ? sortedPackages.filter((p: any) => Boolean(p.reSortedAtFacility))
+    : [];
 
   const handleSealClick = () => {
     setLocalIsSealed(true);
@@ -184,6 +198,14 @@ export const TotePackageDetailModal: React.FC<TotePackageDetailModalProps> = ({
                 <p className="text-[10px] text-slate-500">
                   {maxWeightKg ? `Giới hạn hàng: ${maxWeightKg} kg (${weightPct ?? 0}%)` : 'Sọt cũ không có snapshot giới hạn'}
                 </p>
+                {isInbound &&
+                  reSortedPackages.length > 0 &&
+                  selectedToteModal?.originalWeightKg !== undefined &&
+                  selectedToteModal?.originalWeightKg !== null && (
+                    <p className="text-[10px] text-slate-400">
+                      Lúc nhập bãi: {Number(selectedToteModal.originalWeightKg).toFixed(2)} kg hàng
+                    </p>
+                  )}
               </div>
 
               <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-1">
@@ -195,12 +217,20 @@ export const TotePackageDetailModal: React.FC<TotePackageDetailModalProps> = ({
                   {Math.round(currentVolCm3).toLocaleString('vi-VN')}
                   {maxUsableVolCm3 ? ` / ${Math.round(maxUsableVolCm3).toLocaleString('vi-VN')} cm³` : ' cm³'}
                 </p>
+                {isInbound && reSortedPackages.length > 0 && origVolCm3 !== null && (
+                  <p className="text-[10px] text-slate-400">
+                    Lúc nhập bãi: {origVolPct !== null ? `${origVolPct}% · ` : ''}
+                    {Math.round(origVolCm3).toLocaleString('vi-VN')} cm³
+                  </p>
+                )}
               </div>
 
               <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-1">
-                <span className="text-[10px] font-bold uppercase text-slate-500">Số kiện / Thời gian mở</span>
+                <span className="text-[10px] font-bold uppercase text-slate-500">
+                  {isInbound ? 'Kiện chờ phân loại' : 'Số kiện / Thời gian mở'}
+                </span>
                 <div className="text-sm font-black text-slate-900">
-                  {sortedPackages.length} kiện
+                  {isInbound ? `${pendingPackages.length} kiện` : `${sortedPackages.length} kiện`}
                   {storageType === 'FROZEN' && !isSealed && (
                     <span className={`ml-2 font-mono text-xs ${isFrozenOverdue ? 'text-red-600' : 'text-sky-700'}`}>
                       · {duration.label}
@@ -208,7 +238,11 @@ export const TotePackageDetailModal: React.FC<TotePackageDetailModalProps> = ({
                   )}
                 </div>
                 <p className="text-[10px] text-slate-500">
-                  {selectedToteModal?.sealedAt ? `Đóng lúc: ${selectedToteModal.sealedAt}` : 'Sọt đang tiếp nhận hàng'}
+                  {isInbound && reSortedPackages.length > 0
+                    ? `Gốc nhập: ${sortedPackages.length} · Đã phân: ${reSortedPackages.length}`
+                    : selectedToteModal?.sealedAt
+                    ? `Đóng lúc: ${selectedToteModal.sealedAt}`
+                    : 'Sọt đang tiếp nhận hàng'}
                 </p>
               </div>
             </div>
@@ -337,14 +371,16 @@ export const TotePackageDetailModal: React.FC<TotePackageDetailModalProps> = ({
             <div className="flex items-center justify-between border-b border-slate-200 pb-2">
               <h4 className="text-xs font-extrabold text-slate-800 uppercase tracking-wider flex items-center gap-1.5">
                 <Package size={16} className="text-amber-600" />
-                Thứ tự xếp kiện trong sọt (Đáy → Trên cùng · {sortedPackages.length} kiện)
+                {isInbound
+                  ? `Kiện còn trong sọt chờ phân loại (${pendingPackages.length} kiện)`
+                  : `Thứ tự xếp kiện trong sọt (Đáy → Trên cùng · ${pendingPackages.length} kiện)`}
               </h4>
             </div>
 
             {/* Packages List sorted bottom -> top */}
-            {sortedPackages.length > 0 ? (
+            {pendingPackages.length > 0 ? (
               <div className="space-y-2.5">
-                {sortedPackages.map((pkg: any, idx: number) => {
+                {pendingPackages.map((pkg: any, idx: number) => {
                   const orderNum = pkg.placementOrder ?? idx + 1;
                   const rot = pkg.rotatedDims;
                   const dimsText =
@@ -422,7 +458,37 @@ export const TotePackageDetailModal: React.FC<TotePackageDetailModalProps> = ({
             ) : (
               <div className="p-8 text-center border-2 border-dashed border-slate-200 rounded-xl space-y-1">
                 <Package size={36} className="text-slate-400 mx-auto" />
-                <p className="text-xs font-bold text-slate-600">Sọt này hiện chưa có bưu kiện nào.</p>
+                <p className="text-xs font-bold text-slate-600">
+                  {isInbound && reSortedPackages.length > 0
+                    ? 'Tất cả kiện trong sọt nhập này đã được phân loại sang sọt mới.'
+                    : 'Sọt này hiện chưa có bưu kiện nào.'}
+                </p>
+              </div>
+            )}
+
+            {isInbound && reSortedPackages.length > 0 && (
+              <div className="pt-2 border-t border-slate-200 space-y-2">
+                <h5 className="text-[11px] font-extrabold text-slate-500 uppercase tracking-wider flex items-center gap-1.5">
+                  <CheckCircle2 size={14} className="text-emerald-600" />
+                  Đã quét phân loại sang sọt mới ({reSortedPackages.length} kiện)
+                </h5>
+                <div className="space-y-1.5">
+                  {reSortedPackages.map((pkg: any, idx: number) => (
+                    <div
+                      key={pkg.id || `resorted-${idx}`}
+                      className="px-3 py-2 rounded-lg bg-emerald-50/60 border border-emerald-200/80 flex flex-wrap items-center justify-between gap-2 text-xs"
+                    >
+                      <div className="flex flex-wrap items-center gap-2 min-w-0">
+                        <span className="font-mono font-bold text-slate-700">{pkg.orderCode}</span>
+                        <span className="text-slate-500 truncate">{pkg.receiverName}</span>
+                      </div>
+                      <span className="inline-flex items-center gap-1 font-mono font-bold text-[11px] bg-emerald-100 text-emerald-800 border border-emerald-300 px-2 py-0.5 rounded-full">
+                        → {pkg.reSortedToteCode || 'Sọt mới'}
+                        {pkg.reSortedZoneCode ? ` · ${pkg.reSortedZoneCode}` : ''}
+                      </span>
+                    </div>
+                  ))}
+                </div>
               </div>
             )}
           </div>

@@ -243,9 +243,15 @@ export const ZoneSortingTab: React.FC = () => {
     setSelectedToteModal(null);
     try {
       const token = localStorage.getItem('token');
-      const res = await fetch(`${CONFIG.API_BASE_URL}/orders/tote/${encodeURIComponent(toteCode)}/packages`, {
-        headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}) },
-      });
+      const facilityQuery = currentFacilityIdRef.current
+        ? `?facilityId=${encodeURIComponent(currentFacilityIdRef.current)}`
+        : '';
+      const res = await fetch(
+        `${CONFIG.API_BASE_URL}/orders/tote/${encodeURIComponent(toteCode)}/packages${facilityQuery}`,
+        {
+          headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+        }
+      );
       const data = await res.json().catch(() => ({}));
       if (data.success && data.data) {
         setSelectedToteModal({

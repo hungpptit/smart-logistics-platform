@@ -354,6 +354,24 @@ export const ZoneToteExplorer: React.FC<ZoneToteExplorerProps> = ({
                               ? Math.min(100, Math.round(Number(tote.fillRatio) * 100))
                               : null;
 
+                        const origFillPct =
+                          isInbound && tote.originalVolumeCm3 !== undefined && tote.originalVolumeCm3 !== null
+                            ? tote.maxUsableVolumeCm3 && Number(tote.maxUsableVolumeCm3) > 0
+                              ? Math.min(
+                                  100,
+                                  Math.round((Number(tote.originalVolumeCm3) / Number(tote.maxUsableVolumeCm3)) * 100)
+                                )
+                              : tote.originalFillRatio !== null && tote.originalFillRatio !== undefined
+                                ? Math.min(100, Math.round(Number(tote.originalFillRatio) * 100))
+                                : null
+                            : null;
+                        const hasInboundPartialSort =
+                          isInbound &&
+                          tote.originalWeightKg !== undefined &&
+                          tote.originalWeightKg !== null &&
+                          (Math.abs(Number(tote.originalWeightKg) - Number(tote.currentWeightKg || 0)) > 0.01 ||
+                            Math.abs(Number(tote.originalVolumeCm3 || 0) - Number(tote.currentVolumeCm3 || 0)) > 1);
+
                         const duration = formatOpenDuration(tote.openedAt, nowMs);
                         const maxOpenMin = Number(tote.maxOpenMinutes || 15);
                         const isOverdueFrozen =
@@ -498,6 +516,15 @@ export const ZoneToteExplorer: React.FC<ZoneToteExplorerProps> = ({
                                   />
                                 </div>
                               </div>
+                              {hasInboundPartialSort && (
+                                <div className="text-[10px] text-slate-400 pt-0.5 flex items-center justify-between">
+                                  <span>Lúc nhập bãi:</span>
+                                  <span className="font-mono">
+                                    {Number(tote.originalWeightKg).toFixed(1)} kg
+                                    {origFillPct !== null ? ` · ${origFillPct}%` : ''}
+                                  </span>
+                                </div>
+                              )}
                             </div>
 
                             {/* Action Buttons */}

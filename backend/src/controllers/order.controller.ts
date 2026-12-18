@@ -438,7 +438,11 @@ export class OrderController {
   public getTotePackages = async (req: RequestWithUser, res: Response, next: NextFunction): Promise<void> => {
     try {
       const { toteCode } = req.params;
-      const result = await this.orderService.getTotePackages(toteCode);
+      const viewerFacilityId =
+        typeof req.query.facilityId === 'string' && req.query.facilityId.trim()
+          ? req.query.facilityId.trim()
+          : undefined;
+      const result = await this.orderService.getTotePackages(toteCode, viewerFacilityId);
       res.status(200).json({
         success: true,
         message: 'Lấy danh sách bưu kiện trong sọt thành công',

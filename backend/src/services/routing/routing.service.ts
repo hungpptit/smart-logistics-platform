@@ -544,6 +544,11 @@ export class RoutingService {
         {
           destinationFacilityId: facilityId,
           status: OrderStatus.AT_HUB,
+          package: {
+            is: {
+              currentFacilityId: facilityId,
+            },
+          },
         },
         {
           // Đơn hoàn trả đã về tới đúng bưu cục gốc và đã quét vào khu hoàn (ZONE-*-RETURN)
@@ -581,6 +586,11 @@ export class RoutingService {
       orderConditions.push({
         destinationFacilityId: facilityId,
         status: OrderStatus.AT_HUB,
+        package: {
+          is: {
+            currentFacilityId: facilityId,
+          },
+        },
       });
     }
 
