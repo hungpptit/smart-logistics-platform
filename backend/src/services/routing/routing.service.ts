@@ -547,6 +547,11 @@ export class RoutingService {
           package: {
             is: {
               currentFacilityId: facilityId,
+              NOT: {
+                currentZone: {
+                  is: { zoneType: 'RECEIVING' },
+                },
+              },
             },
           },
         },
@@ -589,6 +594,11 @@ export class RoutingService {
         package: {
           is: {
             currentFacilityId: facilityId,
+            NOT: {
+              currentZone: {
+                is: { zoneType: 'RECEIVING' },
+              },
+            },
           },
         },
       });

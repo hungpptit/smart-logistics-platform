@@ -71,7 +71,45 @@ export class AssignmentService {
   }
 
   /**
-   * Matches drivers to clusters using the Hungarian algorithm based on a composite cost matrix.
+   * Counts non-cancelled routes created today (Vietnam time, UTC+7) per driver
+   * to break ties fairly when multiple drivers have identical distance/capacity cost.
+   */
+  private async getTodayRouteCountByDriver(driverIds: string[]): Promise<Map<string, number>> {
+    const counts = new Map<string, number>();
+    if (driverIds.length === 0) return counts;
+
+    const VN_OFFSET_MS = 7 * 60 * 60 * 1000;
+    const vnNow = new Date(Date.now() + VN_OFFSET_MS);
+    vnNow.setUTCHours(0, 0, 0, 0);
+    const startOfVnDay = new Date(vnNow.getTime() - VN_OFFSET_MS);
+
+    const todayRoutes = await prisma.route.findMany({
+      where: {
+        createdAt: { gte: startOfVnDay },
+        status: { not: 'CANCELLED' },
+        driverVehicleAssignment: {
+          driverId: { in: driverIds },
+        },
+      },
+      select: {
+        driverVehicleAssignment: {
+          select: { driverId: true },
+        },
+      },
+    });
+
+    for (const r of todayRoutes) {
+      const dId = r.driverVehicleAssignment?.driverId;
+      if (dId) {
+        counts.set(dId, (counts.get(dId) ?? 0) + 1);
+      }
+    }
+    return counts;
+  }
+
+  /**
+   * Matches drivers to clusters using global minimum-cost bipartite matching over real clusters.
+   * Ties in cost (e.g. when drivers have no recent GPS) are broken by fewest routes today.
    */
   public async assignDriversToClusters(
     drivers: (Staff & {
@@ -177,22 +215,36 @@ export class AssignmentService {
       }
     }
 
-    // Solve Hungarian Algorithm
-    const matchings = this.solveHungarian(costMatrix);
+    // Global minimum-cost assignment over real (driver, cluster) pairs (no dummy-zero column bias).
+    // When cost is tied (e.g. no recent GPS), prefer the driver with fewer routes today.
+    const todayRouteCounts = await this.getTodayRouteCountByDriver(drivers.map((d) => d.id));
+    const candidates: Array<{ i: number; j: number; cost: number; routeCount: number }> = [];
+    for (let i = 0; i < N; i++) {
+      const routeCount = todayRouteCounts.get(drivers[i].id) ?? 0;
+      for (let j = 0; j < K; j++) {
+        candidates.push({ i, j, cost: costMatrix[i][j], routeCount });
+      }
+    }
+    candidates.sort((a, b) => {
+      if (a.cost !== b.cost) return a.cost - b.cost;
+      if (a.routeCount !== b.routeCount) return a.routeCount - b.routeCount;
+      if (a.i !== b.i) return a.i - b.i;
+      return a.j - b.j;
+    });
+
     const assignments: DriverAssignment[] = [];
     const assignedClusterIds = new Set<number>();
+    const assignedDriverIndices = new Set<number>();
 
-    // First pass: standard matching from Hungarian algorithm
-    for (let i = 0; i < N; i++) {
-      const assignedCol = matchings[i];
-      if (assignedCol !== -1 && assignedCol < K && !assignedClusterIds.has(assignedCol)) {
-        assignments.push({
-          driverId: drivers[i].id,
-          clusterId: assignedCol,
-          cost: costMatrix[i][assignedCol],
-        });
-        assignedClusterIds.add(assignedCol);
-      }
+    for (const pair of candidates) {
+      if (assignedDriverIndices.has(pair.i) || assignedClusterIds.has(pair.j)) continue;
+      assignments.push({
+        driverId: drivers[pair.i].id,
+        clusterId: pair.j,
+        cost: pair.cost,
+      });
+      assignedDriverIndices.add(pair.i);
+      assignedClusterIds.add(pair.j);
     }
 
     // Fallback pass: ensure any unassigned driver gets assigned to any remaining unassigned cluster
